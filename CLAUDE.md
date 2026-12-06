@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 저장소 성격
 
-- **Phase 1(수직 슬라이스) 구현 진행 중.** 설계 문서 + Rust 워크스페이스가 공존한다. **크레이트는 둘**(`Cargo.toml`의 `members`): `compiler/`(mlc — lex→parse→typeck→IR→codegen + `mlc build` CLI)와 `hosts/rust-oracle/`(kernel32 로더 + PE export 리더). `examples/`(`.mls` 소스)와 `runtime/`(C ABI 헤더)은 **크레이트가 아니라 디렉터리다** — `-p examples`는 존재하지 않는 패키지 에러를 낸다. 크레이트는 아니지만 **`hosts/c-host/`(동적 결합)** 와 **`hosts/c-host-link/`(링크 결합, 2026-09-03)** 두 C11 데모 호스트도 워크스페이스 테스트가 빌드·실행한다. 빌드/테스트 명령이 **있다**: `cargo build --workspace` / `cargo test --workspace`(Windows에서 **수용 A/B/C/D** 실행 — D는 실제 C 호스트다). CI는 **두 잡**: `windows-latest`가 정본, `ubuntu-latest`는 프런트엔드 보험. **CI가 require로 거는 게이트는 `.github/workflows/ci.yml`(windows 잡 Test 단계의 `env:`)이 정본이고 여기 복제하지 않는다** — 로컬에서도 거기 적힌 것을 전부 건다(명령은 `CONTRIBUTING.md`). **`MATHLESS_GATE_DELPHI`은 로컬 전용**이다(러너에 Delphi도 대화형 세션도 없다).
+- **Phase 1(수직 슬라이스) 구현 진행 중.** 설계 문서 + Rust 워크스페이스가 공존한다. **크레이트는 둘**(`Cargo.toml`의 `members`): `compiler/`(mlc — lex→parse→typeck→IR→codegen + `mlc build` CLI)와 `hosts/rust-oracle/`(kernel32 로더 + PE export 리더). `examples/`(`.mls` 소스)와 `runtime/`(C ABI 헤더)은 **크레이트가 아니라 디렉터리다** — `-p examples`는 존재하지 않는 패키지 에러를 낸다. 크레이트는 아니지만 **`hosts/c-host/`(동적 결합)** 와 **`hosts/c-host-link/`(링크 결합, 2026-09-03)** 두 C11 데모 호스트도 워크스페이스 테스트가 빌드·실행한다. 빌드/테스트 명령이 **있다**: `cargo build --workspace` / `cargo test --workspace`(Windows에서 **수용 A/B/C/D** 실행 — D는 실제 C 호스트다). CI는 **두 잡**: `windows-latest`가 정본, `ubuntu-latest`는 프런트엔드 보험. **CI가 require로 거는 게이트는 `.github/workflows/ci.yml`(windows 잡 Test 단계의 `env:`)이 정본이고 여기 복제하지 않는다** — 로컬에서도 거기 적힌 것을 전부 건다(명령은 `CONTRIBUTING.md`). **`MATHLESS_GATE_DELPHI`은 돌릴 머신이 없다**(러너에 Delphi가 없고, 2026-12-07부터 로컬에도 없다 — §9-77).
 - 설계 산출물은 여전히 `docs/*.md`와 루트의 `README.md` / `CLAUDE.md`이며, **개념을 깨지 않는 것**이 최우선이다(위 규칙 우선).
 - 작업은 이제 **문서 정합(모순 탐지·열린 질문)** 과 **SDD+WBS+TDD 구현**을 함께 한다. 코드 변경은 실패 테스트 → 구현 → 통과 → Grok 검증 → PR 순서를 따른다(아래 "개발 방법론").
 
@@ -108,14 +108,14 @@ Phase 1부터 모든 구현 작업의 기본 절차. 순서를 건너뛰지 않�
 
 ## 작업 우선순위
 
-Phase 0 항목(Q1~Q5 닫기 → D14~D18, 표면 MVP 범위, C ABI 초안, 최소 parse→IR→native 파이프라인)과 Phase 1 수용 **A/B/C/D**는 **완료**다 — 단 D의 Delphi 절반은 **로컬 게이트까지**다(아래 1번; 호스트별 게이트 현황의 정본은 `docs/STATUS.md`).
+Phase 0 항목(Q1~Q5 닫기 → D14~D18, 표면 MVP 범위, C ABI 초안, 최소 parse→IR→native 파이프라인)과 Phase 1 수용 **A/B/C/D**는 **완료**다 — 단 D의 Delphi 절반은 **로컬 게이트로 닫혔다가 지금은 돌릴 머신이 없다**(아래 1번; 호스트별 게이트 현황의 정본은 `docs/STATUS.md`).
 
 > **우선순위의 정본은 `docs/STATUS.md` §9다** — 이 목록은 슬라이스마다 낡는다. 착수 전 그 문서를 먼저 읽는다.
 > 완료된 슬라이스 이력은 `docs/slices/README.md` 색인, phase 단위 작업 분해는 `docs/phase1/WBS.md`.
 
 큰 줄기만 적는다:
 
-1. 수용 D의 Delphi 절반은 **로컬 게이트까지**이고 CI로는 여기서 못 닫는다(러너에 Delphi도 대화형 세션도 없다) — 현황은 `docs/STATUS.md`, 경위는 §9-20.
+1. 수용 D의 Delphi 절반은 **검증할 수단이 없다** — CI 러너에 Delphi가 없고, 2026-12-07부터 로컬에도 없다(라이선스 파기, 복구 계획 없음). 생성 `.pas`는 Free Pascal만 본다. 현황은 `docs/STATUS.md`, 경위는 §9-20 · §9-77.
 2. 다음 슬라이스는 `docs/STATUS.md` §9(**▶ 여기서 시작한다** 블록)에서 고른다. **닫힌 슬라이스를 다시 열지 않는다** — 닫힌 목록의 정본은 `docs/slices/README.md` 색인이다. **여기에 개수나 이름을 나열하지 않는다**(#133). 세려면 `ls docs/slices/SPEC-*.md | wc -l`.
 3. **이후 슬라이스 후보를 여기 나열하지 않는다** — 정본은 `docs/slices/README.md`의 "다음 슬라이스 (SPEC 미작성)" 절이고 가드는 그 절만 지킨다(`no_closed_slice_is_still_listed_as_a_candidate`, #260). **DP-H3(b)는 후보가 아니다** — *하지 않는다*로 닫혔고(`SPEC-symbol-embedded-hash.md`, #141), 재검토 조건 둘이 충족되기 전에는 다시 열지 않는다.
 

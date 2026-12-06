@@ -4,8 +4,9 @@
 //! What this test asserts is E2: the files exist, the `.dll` is a real PE, and the
 //! `.h`/`.pas` match the text contract. It does NOT itself compile or load them. A real C
 //! host does that in `hosts/rust-oracle/tests/c_host.rs` (acceptance D), and a real Delphi
-//! host does it in `hosts/rust-oracle/tests/delphi_host.rs` -- a gate that runs where a
-//! Delphi is installed, never in CI. Building the DLL needs `cargo`,
+//! host does it in `hosts/rust-oracle/tests/delphi_host.rs` -- a gate that needs a Delphi,
+//! which CI never had and no machine has had since 2026-12-07 (9-77); Free Pascal compiles
+//! the `.pas` in CI (`fpc_units.rs`). Building the DLL needs `cargo`,
 //! so the test is Windows-gated like the other acceptance tests.
 #![cfg(windows)]
 

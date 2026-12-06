@@ -1,21 +1,21 @@
-# `hosts/delphi-host` — gated locally, not in CI
+# `hosts/delphi-host` — built in CI by Free Pascal; no machine runs the Delphi gate
 
-**`MATHLESS_GATE_DELPHI` builds this host with `dcc64` and runs it, and it passes.** The
-edition available refuses command-line builds, so the gate drives the IDE instead
-(`bds.exe -b`), which that edition does allow. Free Pascal also builds and runs this host on
-every full local test — a different compiler answering a smaller question.
+**`MATHLESS_GATE_DELPHI` builds this host with `dcc64` and runs it. It last passed on
+2026-09-26, and since 2026-12-07 no machine has a Delphi to run it** — the only licence was
+revoked and the install removed, with no plan to restore it. The edition it last ran on
+refused command-line builds, so the gate drove the IDE instead (`bds.exe -b`), which that
+edition allowed. The gate is kept: whoever has a Delphi can run it.
 
-**The gate does not run in CI**: the runner has neither Delphi nor an interactive desktop
-session. **What that does and does not mean, separated:**
+**What that does and does not mean, separated:**
 
-- **`dcc64` does not run in CI.** Dialect differences — the ones `-Mdelphi` only emulates —
-  are caught by the local gate or not at all.
-- **This `host.dpr` IS built and run on every push.** `MATHLESS_GATE_FPC_HOST: require` has
-  Free Pascal compile it and load real x64 modules, so a syntax error or a broken check here
-  fails the windows job. Whoever edits this file gets told by CI; whoever changes something
-  only real Delphi would notice has to run `MATHLESS_GATE_DELPHI` themselves.
+- **`dcc64` runs nowhere.** Dialect differences — the ones `-Mdelphi` only emulates — are
+  caught by nothing today. CI never had a Delphi or an interactive desktop session.
+- **This `host.dpr` IS built and run in CI.** `MATHLESS_GATE_FPC_HOST: require` has Free
+  Pascal compile it and load real x64 modules, so a syntax error or a broken check here fails
+  the windows job. Whoever edits this file gets told by CI; a change that only real Delphi
+  would notice goes unnoticed unless someone with a Delphi runs `MATHLESS_GATE_DELPHI`.
 
-This file has twice described a state it had already left, so the record is kept below
+This file has three times described a state it had already left, so the record is kept below
 rather than rewritten:
 
 - **2026-09-02** — `dcc64` was not on this machine (measured: absent from PATH and disk).
@@ -23,6 +23,8 @@ rather than rewritten:
 - **2026-09-07** (§9-14, §9-15) — Free Pascal compiled it first and that run found a real
   defect in it; a Delphi IDE build then passed every check by hand (`GATE_DELPHI_OK`).
 - **2026-09-09** (§9-20) — the gate learned the `bds.exe -b` fallback, so the run repeats.
+- **2026-12-07** (§9-77) — the Delphi licence was revoked and the install removed; the gate's
+  last green run was 2026-09-26 (§9-71).
 
 ## Why it exists
 
@@ -50,9 +52,9 @@ MATHLESS_GATE_DELPHI=require cargo test -p ml_oracle --test delphi_host -- --noc
 ```
 
 `require` turns a missing compiler into a failure instead of a skip, and that is how this
-host is actually verified. **CI does not set it, and cannot**: the runner has neither Delphi
-nor an interactive desktop session, and the gate needs the IDE because the edition available
-refuses command-line builds.
+host was verified. **CI does not set it, and cannot**: the runner has neither Delphi nor an
+interactive desktop session. A Delphi that is installed but unlicensed does not skip: its IDE
+build waits on the desktop until the 300-second liveness deadline fails the test (§9-76).
 
 ## What it checks
 

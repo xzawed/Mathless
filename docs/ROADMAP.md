@@ -22,16 +22,17 @@
 - 네이티브 출력 (IR → `no_std`/`extern "C"` Rust → `cargo` cdylib) ✅
 - C ABI 로더 (Rust kernel32 오라클) ✅
 - `mlc build` CLI → `.dll` + `.h`(C 헤더) + `.pas`(Delphi unit) + `.lib`(MSVC 임포트 라이브러리) **네 가지** 산출 ✅
-- **C 데모 호스트 ✅**(MSVC `cl`, `hosts/c-host/host.c` — 수용 D 통과) · Delphi 데모 앱 **✅ 게이트**(2026-09-09, §9-20 — `bds.exe -b`로 IDE 빌드를 불러 `MATHLESS_GATE_DELPHI`가 통과한다. **CI는 아직 아니다**)
+- **C 데모 호스트 ✅**(MSVC `cl`, `hosts/c-host/host.c` — 수용 D 통과) · Delphi 데모 앱 **✅ 게이트, 지금은 돌릴 머신 없음**(2026-09-09, §9-20 — `bds.exe -b`로 IDE 빌드를 불러 `MATHLESS_GATE_DELPHI`가 통과했다. 마지막 초록 2026-09-26, 2026-12-07부터 Delphi가 없다 — §9-77. CI에도 없다)
 
 완료 조건: `discount(price, vip)` 같은 함수를 모듈에서 호출.
 → 수용 A/B/C/**D 완료**(컴파일 · 오라클 로드·호출 · export/크기 보호 프록시 · **실제 C 호스트 로드**).
 
 **자동 게이트는 CI에 둘이다**: C(`MATHLESS_GATE_D`)와 **Object Pascal**(`MATHLESS_GATE_FPC_HOST` —
-Free Pascal로 빌드한 호스트가 x64 모듈을 로드·호출한다). **Delphi 자신은 로컬 게이트까지** —
-`MATHLESS_GATE_DELPHI`가 2026-09-09부터 **반복 가능하게** 통과한다(에디션이 명령줄 빌드를 거부하면
-`bds.exe -b`로 IDE 빌드를 부른다, §9-20). **남은 한 칸은 Delphi의 CI 게이트뿐이고, 그것은 여기서
-닫을 수 없다** — 러너에 Delphi도 대화형 세션도 없다. `-Mdelphi`는 방언 에뮬레이션이라 대신하지 못한다.
+Free Pascal로 빌드한 호스트가 x64 모듈을 로드·호출한다). **Delphi 자신은 로컬 게이트로 검증했지만
+지금은 돌릴 머신이 없다** — `MATHLESS_GATE_DELPHI`가 2026-09-09부터 반복 가능하게 통과했고(에디션이
+명령줄 빌드를 거부하면 `bds.exe -b`로 IDE 빌드를 부른다, §9-20), 마지막 초록은 2026-09-26이다.
+2026-12-07부터 Delphi가 없다(§9-77). **그 칸은 여기서 닫을 수 없다** — 러너에 Delphi도 대화형 세션도
+없다. `-Mdelphi`는 방언 에뮬레이션이라 대신하지 못한다.
 
 > **그래서 Phase 1이 아직 "진행 중"인가.** 완료 조건(위 한 줄)은 **충족됐다.** 열어 두는 이유는
 > 하나뿐이다 — D14가 지목한 플래그십 호스트의 **CI 게이트**. 그 한 칸은 이 저장소 밖의 조건

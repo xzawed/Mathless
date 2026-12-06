@@ -230,9 +230,9 @@ end.
 ```
 
 바로 이 프로그램을 Free Pascal 3.2.2(`fpc -Px86_64 -Mdelphi -Sew app.dpr`)로 컴파일했고 `90.0`과
-`100.0`을 출력했습니다. 이것은 Object Pascal이지 Delphi가 아닙니다. 진짜 Delphi(`dcc64`)는 이 예제가
-아니라 [`hosts/delphi-host`](hosts/delphi-host/README.md)를 빌드하는 로컬 게이트
-`MATHLESS_GATE_DELPHI`가 확인합니다.
+`100.0`을 출력했습니다. 이것은 Object Pascal이지 Delphi가 아닙니다. 진짜 Delphi(`dcc64`)에는
+[`hosts/delphi-host`](hosts/delphi-host/README.md)를 빌드하는 별도 게이트 `MATHLESS_GATE_DELPHI`가
+있고, 지금은 그것을 돌릴 머신이 없습니다 — [검증 현황](#검증-현황)을 보세요.
 
 </details>
 
@@ -404,7 +404,7 @@ export 표에 나타나지 않습니다.
 | C 호스트, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + `.lib` | `MATHLESS_GATE_D` | CI |
 | Object Pascal 호스트, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | `.pas` 유닛, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
 | 생성된 `.pas` 전부 컴파일(Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
-| Delphi 호스트, 진짜 `dcc64`(`bds.exe -b` 경유) | `.pas` 유닛 | `MATHLESS_GATE_DELPHI` | **로컬에서만** |
+| Delphi 호스트, 진짜 `dcc64`(`bds.exe -b` 경유) | `.pas` 유닛 | `MATHLESS_GATE_DELPHI` | **지금은 없음** — 마지막 통과 2026-09-26 |
 | C# | — | — | 아직 검증하지 않음 |
 
 - **수용 A, B, C, D가 모두 통과합니다.** 컴파일되고, 오라클이 호출하고, export·크기 프록시가 유지되고,
@@ -416,9 +416,9 @@ export 표에 나타나지 않습니다.
   교차 확인했습니다.
 - **CI가 Pascal 쪽에서 확인하는 것은 Delphi가 아니라 Object Pascal입니다.** Free Pascal의
   `-Mdelphi`는 방언 에뮬레이션이고, 둘은 `string`이 무엇인지 같은 기본적인 것에서도 다릅니다 — 그래서
-  Delphi 게이트를 대신하지 못합니다. 가진 Delphi 에디션이 명령줄 빌드를 거부하므로
-  `MATHLESS_GATE_DELPHI`는 IDE 빌더를 대신 부릅니다. 개발 머신에서 통과하며, Delphi도 대화형
-  세션도 없는 CI에서는 돌 수 없습니다.
+  Delphi 게이트를 대신하지 못합니다. 그 게이트는 2026-09-26에 마지막으로 통과했고, 그 뒤 하나뿐이던
+  Delphi 라이선스가 파기되어 설치를 지웠으므로 지금은 돌릴 머신이 없습니다. CI는 처음부터 돌릴 수
+  없었습니다(Delphi도 대화형 세션도 없다). 그 뒤 `.pas` 생성기의 변경은 Free Pascal만 확인했습니다.
 
 최신 수치, 열린 결정, 다음 작업은 [docs/STATUS.md](docs/STATUS.md)에 있습니다.
 
@@ -512,7 +512,8 @@ import하는 Microsoft Visual C++ 런타임이 필요합니다 — [정직한 �
 
 C 함수를 부를 수 있는 호스트라면 어느 것이든 모듈에 결합할 수 있습니다. 경계가 C ABI이기 때문입니다.
 **검증된** 범위는 그보다 좁고 [검증 현황](#검증-현황)에 있습니다: CI에서 C(두 가지 방식)와
-Object Pascal, 로컬 게이트에서 진짜 Delphi. C#은 아직 검증하지 않았습니다.
+Object Pascal. 진짜 Delphi는 2026-09-26까지 로컬 게이트로 검증했고, 지금은 그 게이트를 돌릴 머신이
+없습니다. C#은 아직 검증하지 않았습니다.
 
 </details>
 

@@ -11,11 +11,12 @@
  * alone; the definitions here use the same `#ifndef` shape, so including both is safe.
  *
  * STATUS: the C binding IS verified in CI - a C11 host built with MSVC loads a module and
- * calls it (acceptance D, hosts/c-host). The DELPHI binding is verified too, but only on a
- * developer machine: MATHLESS_GATE_DELPHI builds hosts/delphi-host with dcc64 through the
- * IDE (bds.exe -b, since the edition here refuses command-line builds) and calls the
- * modules. That gate cannot run in CI - no Delphi, no interactive session - so the
- * Delphi-facing details are checked, but not on every push (SPEC section 3-D).
+ * calls it (acceptance D, hosts/c-host). The DELPHI binding was verified on a developer
+ * machine - MATHLESS_GATE_DELPHI built hosts/delphi-host with dcc64 through the IDE
+ * (bds.exe -b) and called the modules - last on 2026-09-26. Since 2026-12-07 no machine has
+ * a Delphi to run that gate, and CI never could (no Delphi, no interactive session). What CI
+ * checks on the Pascal side is Free Pascal in -Mdelphi mode (MATHLESS_GATE_FPC,
+ * MATHLESS_GATE_FPC_HOST), which only emulates the dialect (SPEC section 3-D).
  */
 #ifndef ML_ABI_H
 #define ML_ABI_H

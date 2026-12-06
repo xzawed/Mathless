@@ -258,8 +258,8 @@ fn every_generated_unit_is_valid_object_pascal() {
 /// Build and RUN `hosts/delphi-host/host.dpr` with Free Pascal, against real modules.
 ///
 /// **This is not the Delphi gate and must never be read as one.** D14 names `dcc64`;
-/// `-Mdelphi` is a dialect emulation. `delphi_host.rs` is the test that closes X1, and CI
-/// cannot run it.
+/// `-Mdelphi` is a dialect emulation. `delphi_host.rs` is the test that would close X1; CI
+/// cannot run it, and since 2026-12-07 no machine can (9-77).
 ///
 /// This used to say the hazard the generated units warn about — a `UnicodeString` passed where
 /// `PAnsiChar` is expected, which compiles and silently matches nothing — "cannot be shown

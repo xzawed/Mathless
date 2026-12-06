@@ -7,7 +7,7 @@
 //! `build` packages the module into four files in `<out_dir>` (default: current dir):
 //!   <name>.dll   native C-ABI module
 //!   <name>.h     C header       (verified against a real MSVC C host — acceptance D)
-//!   <name>.pas   Delphi import unit (gated by MATHLESS_GATE_DELPHI, which does not run in CI)
+//!   <name>.pas   Delphi import unit (CI checks it with Free Pascal, not Delphi)
 //!   <name>.lib   MSVC import library, for a host that links instead of GetProcAddress
 //! where `<name>` is the input file's stem.
 
@@ -103,7 +103,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         arts.header.display()
     );
     println!(
-        "  {}  (Delphi: checked by MATHLESS_GATE_DELPHI, which does not run in CI)",
+        "  {}  (Delphi: CI checks it with Free Pascal, not Delphi)",
         arts.delphi_unit.display()
     );
     println!(

@@ -140,7 +140,7 @@ export fn discount(price: f64, vip: bool) -> f64 {
 mlc: wrote
   out\discount.dll
   out\discount.h  (C header — verified against a real MSVC C host, acceptance D)
-  out\discount.pas  (Delphi: checked by MATHLESS_GATE_DELPHI, which does not run in CI)
+  out\discount.pas  (Delphi: CI checks it with Free Pascal, not Delphi)
   out\discount.lib  (MSVC import library — link against it instead of GetProcAddress)
 ```
 

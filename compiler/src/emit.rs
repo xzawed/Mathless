@@ -6,9 +6,10 @@
 //! Honesty split: producing the `.dll` and loading it via the Rust oracle is E2 (see
 //! `hosts/rust-oracle/tests/emit_artifacts.rs`). The **`.h` is now E2 as well** — a real C
 //! host built with MSVC compiles it and calls the module (`hosts/rust-oracle/tests/c_host.rs`,
-//! acceptance D). The **`.pas` is E2 as well**, but by a gate CI cannot run:
-//! `MATHLESS_GATE_DELPHI` builds `hosts/delphi-host` with `dcc64` through the IDE and calls
-//! the modules, and Free Pascal compiles every generated unit in CI (a smaller question).
+//! acceptance D). The **`.pas`** is checked in CI by Free Pascal: every generated unit
+//! compiles under `-Mdelphi`, and `hosts/delphi-host` is built with it and calls the modules.
+//! A real Delphi (`MATHLESS_GATE_DELPHI`) last checked it on 2026-09-26; since 2026-12-07 no
+//! machine has one (STATUS, 9-77).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

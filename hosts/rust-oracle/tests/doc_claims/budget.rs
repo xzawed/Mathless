@@ -377,11 +377,16 @@ fn the_history_archive_is_indexed_and_numbered() {
 ///
 /// Why: per-file caps left the four at 110.7 KB together. The set is derived from STATUS §9
 /// step 1, the total is the user's decision, and `CLAUDE.md` stays under 200 lines. (#313)
+/// `README.md` counts only its document map: the user exempted the rest of the page (#345).
 #[test]
 fn the_session_start_documents_fit_in_one_read() {
     const EACH: usize = 45_000;
     const TOTAL: usize = 100_000;
     const CLAUDE_LINES: usize = 200;
+    // `README.md` is the public front page, sized for readers rather than for sessions — the
+    // user's decision, 2026-12-06. What a session reads in it is the document map, so that
+    // section, and only that, still counts toward both caps.
+    const SECTION_ONLY: &[(&str, &str)] = &[("README.md", "## Documentation")];
 
     let status = read("docs/STATUS.md").replace('\r', "");
     // Inside §9 only: the first `1. 이 문서` anywhere in the file would do today, but a line of
@@ -408,7 +413,30 @@ fn the_session_start_documents_fit_in_one_read() {
 
     let mut total = 0usize;
     for doc in &docs {
-        let len = read(doc).replace('\r', "").len();
+        let text = read(doc).replace('\r', "");
+        let len = match SECTION_ONLY.iter().find(|(d, _)| d == doc) {
+            None => text.len(),
+            Some((_, heading)) => {
+                let at = text.find(&format!("\n{heading}\n")).unwrap_or_else(|| {
+                    panic!(
+                        "{doc} has no `{heading}` section. It is the part of {doc} a session \
+                         reads and the only part this budget counts, so without it the \
+                         exemption would cover the whole file"
+                    )
+                });
+                let section = &text[at + 1..];
+                let end = section[heading.len()..]
+                    .find("\n## ")
+                    .map_or(section.len(), |i| heading.len() + i + 1);
+                let section = &section[..end];
+                assert!(
+                    section.contains("](docs/STATUS.md)"),
+                    "{doc}'s `{heading}` section does not link docs/STATUS.md, so it is not the \
+                     document map — this guard would be measuring the wrong part of the file"
+                );
+                section.len()
+            }
+        };
         assert!(
             len <= EACH,
             "{doc} is {len} bytes (LF), over {EACH}: a session is told to read it first, and \
@@ -527,7 +555,6 @@ fn live_documents_do_not_accumulate_correction_notes() {
     const CEILINGS: &[(&str, usize)] = &[
         ("CLAUDE.md", 1),
         ("CONTRIBUTING.md", 2),
-        ("README.md", 1),
         ("docs/ARCHITECTURE.md", 2),
         ("docs/DECISIONS.md", 4),
         ("docs/GLOSSARY.md", 1),

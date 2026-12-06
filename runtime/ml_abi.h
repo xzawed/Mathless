@@ -37,9 +37,12 @@
  *              below, so this file teaches one naming rule rather than two.
  *     < 0      RESERVED for the runtime and the ABI. A module never invents one.
  *
- * DP-E2 said the reserved negative range would be standardised here. This is that: the
- * codes below are the whole allocation, and -2 .. -255 is held in reserve. A host may
- * treat any unknown negative value as "the call failed for a reason this host predates".
+ * DP-E2 said the reserved negative range would be standardised here. This is that, with
+ * one limit: this file defines ML_ST_OK and -1 only. -2 (ML_ST_INDEX_OUT_OF_RANGE) and
+ * -3 (ML_ST_OVERFLOW) are allocated too - compiler/src/abi.rs holds their values, and a
+ * generated header defines each one only for a module that can return it. -4 .. -255 is
+ * held in reserve. A host may treat any unknown negative value as "the call failed for a
+ * reason this host predates".
  *
  * DP-E3: when the status is not 0, the host does NOT read the out-parameter.
  */

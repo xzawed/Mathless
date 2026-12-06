@@ -761,7 +761,11 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 // writes no out-param, and `needed` is one.
                 let _ = writeln!(out, "{pad}return {code};");
             } else {
-                // Unreachable from source — `fail` requires a fallible function.
+                // An array return (`RetAbi::ArrayOut`). Like a string return its body returns
+                // the status directly, and typeck allows `fail` only BEFORE `result`, so
+                // neither the buffer nor `ml_needed` has been written yet (SPEC-array-return
+                // B6; mlprobe, §9-76: status 7, `needed` still at its -7 canary). A plain
+                // function never gets here — `fail` requires `-> T!`.
                 let _ = writeln!(out, "{pad}return {code};");
             }
         }

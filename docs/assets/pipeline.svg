@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="img" aria-labelledby="title desc">
+  <title id="title">How Mathless works: compile time, then run time</title>
+  <desc id="desc">At compile time mlc build reads the .mls source, parses it, type-checks it, lowers it to a backend-independent typed IR and generates a native module. At run time your application loads that module and calls it across the C ABI; there is no interpreter and no bytecode VM.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090E1D"/>
+      <stop offset="1" stop-color="#141B34"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.04"/>
+    </pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#94A3B8"/>
+    </marker>
+    <marker id="arrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#FBBF24"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#34D399"/>
+    </marker>
+  </defs>
+  <style>
+    .sans { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif; }
+    .mono { font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, Menlo, monospace; font-variant-ligatures: none; }
+    .label { font-size: 14px; font-weight: 700; letter-spacing: 2px; }
+    .title { font-size: 20px; font-weight: 700; fill: #F1F5F9; }
+    .desc { font-size: 15px; fill: #94A3B8; }
+  </style>
+
+  <rect width="1200" height="600" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="600" rx="28" fill="url(#grid)"/>
+  <rect x="0.5" y="0.5" width="1199" height="599" rx="27.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.09"/>
+
+  <!-- ================= COMPILE TIME ================= -->
+  <rect x="24" y="24" width="1152" height="276" rx="20" fill="#6366F1" fill-opacity="0.07" stroke="#818CF8" stroke-opacity="0.35"/>
+  <text x="52" y="62" class="sans"><tspan class="label" fill="#A5B4FC">COMPILE TIME</tspan><tspan font-size="15" fill="#94A3B8" dx="12">everything below happens inside </tspan><tspan class="mono" font-size="15" fill="#C7D2FE">mlc build</tspan></text>
+
+  <g class="sans">
+    <!-- 1 source -->
+    <g transform="translate(52 84)">
+      <rect width="196" height="184" rx="16" fill="#0F172A" stroke="#818CF8" stroke-opacity="0.6"/>
+      <circle cx="32" cy="36" r="17" fill="#818CF8" fill-opacity="0.2" stroke="#818CF8"/>
+      <text x="32" y="42" text-anchor="middle" font-size="17" font-weight="700" fill="#C7D2FE">1</text>
+      <text x="60" y="43" class="title">Source</text>
+      <rect x="20" y="66" width="156" height="32" rx="8" fill="#818CF8" fill-opacity="0.14"/>
+      <text x="98" y="88" text-anchor="middle" class="mono" font-size="15" fill="#C7D2FE">.mls</text>
+      <text x="20" y="132" class="desc">Your rules in a</text>
+      <text x="20" y="156" class="desc">small typed language</text>
+    </g>
+    <line x1="252" y1="176" x2="273" y2="176" stroke="#94A3B8" stroke-width="2" marker-end="url(#arr)"/>
+
+    <!-- 2 parse -->
+    <g transform="translate(277 84)">
+      <rect width="196" height="184" rx="16" fill="#0F172A" stroke="#A78BFA" stroke-opacity="0.6"/>
+      <circle cx="32" cy="36" r="17" fill="#A78BFA" fill-opacity="0.2" stroke="#A78BFA"/>
+      <text x="32" y="42" text-anchor="middle" font-size="17" font-weight="700" fill="#DDD6FE">2</text>
+      <text x="60" y="43" class="title">Parse</text>
+      <rect x="20" y="66" width="156" height="32" rx="8" fill="#A78BFA" fill-opacity="0.14"/>
+      <text x="98" y="88" text-anchor="middle" class="mono" font-size="15" fill="#DDD6FE">lexer · parser</text>
+      <text x="20" y="132" class="desc">Text becomes a</text>
+      <text x="20" y="156" class="desc">syntax tree</text>
+    </g>
+    <line x1="477" y1="176" x2="498" y2="176" stroke="#94A3B8" stroke-width="2" marker-end="url(#arr)"/>
+
+    <!-- 3 typecheck -->
+    <g transform="translate(502 84)">
+      <rect width="196" height="184" rx="16" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.6"/>
+      <circle cx="32" cy="36" r="17" fill="#38BDF8" fill-opacity="0.2" stroke="#38BDF8"/>
+      <text x="32" y="42" text-anchor="middle" font-size="17" font-weight="700" fill="#BAE6FD">3</text>
+      <text x="60" y="43" class="title">Typecheck</text>
+      <rect x="20" y="66" width="156" height="32" rx="8" fill="#38BDF8" fill-opacity="0.14"/>
+      <text x="98" y="88" text-anchor="middle" class="mono" font-size="15" fill="#BAE6FD">typeck</text>
+      <text x="20" y="132" class="desc">A type error stops</text>
+      <text x="20" y="156" class="desc">the build right here</text>
+    </g>
+    <line x1="702" y1="176" x2="723" y2="176" stroke="#94A3B8" stroke-width="2" marker-end="url(#arr)"/>
+
+    <!-- 4 IR -->
+    <g transform="translate(727 84)">
+      <rect width="196" height="184" rx="16" fill="#0F172A" stroke="#22D3EE" stroke-opacity="0.6"/>
+      <circle cx="32" cy="36" r="17" fill="#22D3EE" fill-opacity="0.2" stroke="#22D3EE"/>
+      <text x="32" y="42" text-anchor="middle" font-size="17" font-weight="700" fill="#A5F3FC">4</text>
+      <text x="60" y="43" class="title">Typed IR</text>
+      <rect x="20" y="66" width="156" height="32" rx="8" fill="#22D3EE" fill-opacity="0.14"/>
+      <text x="98" y="88" text-anchor="middle" class="mono" font-size="15" fill="#A5F3FC">ir</text>
+      <text x="20" y="132" class="desc">Backend-independent</text>
+      <text x="20" y="156" class="desc">intermediate form</text>
+    </g>
+    <line x1="927" y1="176" x2="948" y2="176" stroke="#94A3B8" stroke-width="2" marker-end="url(#arr)"/>
+
+    <!-- 5 codegen -->
+    <g transform="translate(952 84)">
+      <rect width="196" height="184" rx="16" fill="#0F172A" stroke="#34D399" stroke-opacity="0.6"/>
+      <circle cx="32" cy="36" r="17" fill="#34D399" fill-opacity="0.2" stroke="#34D399"/>
+      <text x="32" y="42" text-anchor="middle" font-size="17" font-weight="700" fill="#A7F3D0">5</text>
+      <text x="60" y="43" class="title">Codegen</text>
+      <rect x="20" y="66" width="156" height="32" rx="8" fill="#34D399" fill-opacity="0.14"/>
+      <text x="98" y="88" text-anchor="middle" class="mono" font-size="15" fill="#A7F3D0">native code</text>
+      <text x="20" y="132" class="desc">Builds the module</text>
+      <text x="20" y="156" class="desc">the host will load</text>
+    </g>
+  </g>
+
+  <!-- codegen produces the module -->
+  <path d="M1050 270V312H978V378" fill="none" stroke="#34D399" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#arrG)"/>
+  <text x="1062" y="298" class="sans" font-size="14" font-style="italic" fill="#6EE7B7">produces</text>
+
+  <!-- ================= RUN TIME ================= -->
+  <rect x="24" y="324" width="1152" height="252" rx="20" fill="#10B981" fill-opacity="0.06" stroke="#34D399" stroke-opacity="0.35"/>
+  <text x="52" y="362" class="sans"><tspan class="label" fill="#6EE7B7">RUN TIME</tspan><tspan font-size="15" fill="#94A3B8" dx="12">inside your application's process</tspan></text>
+
+  <g class="sans">
+    <!-- host -->
+    <rect x="52" y="384" width="340" height="164" rx="16" fill="#0F172A" stroke="#E2E8F0" stroke-opacity="0.45"/>
+    <text x="76" y="428" font-size="21" font-weight="700" fill="#F1F5F9">Your application</text>
+    <text x="76" y="458" font-size="15" font-weight="600" fill="#6EE7B7">host binary unchanged</text>
+    <text x="76" y="492" class="desc">loads the module once,</text>
+    <text x="76" y="516" class="desc">then calls it like any library</text>
+
+    <!-- ABI -->
+    <rect x="470" y="384" width="260" height="164" rx="16" fill="#F59E0B" fill-opacity="0.10" stroke="#FBBF24" stroke-opacity="0.85"/>
+    <text x="600" y="440" text-anchor="middle" font-size="30" font-weight="800" fill="#FDE68A">C ABI</text>
+    <text x="600" y="480" text-anchor="middle" class="desc">the one first-class</text>
+    <text x="600" y="504" text-anchor="middle" class="desc">boundary</text>
+
+    <!-- module -->
+    <rect x="808" y="384" width="340" height="164" rx="16" fill="#0F172A" stroke="#34D399" stroke-opacity="0.7"/>
+    <text x="832" y="428" class="mono" font-size="21" font-weight="700" fill="#A7F3D0">rules.dll</text>
+    <text x="832" y="458" font-size="15" font-weight="600" fill="#6EE7B7">native machine code</text>
+    <text x="832" y="492" class="desc">no interpreter, no bytecode VM</text>
+    <text x="832" y="516" class="desc">no source text inside</text>
+  </g>
+
+  <!-- calls across the boundary -->
+  <g class="sans" font-size="13" fill="#CBD5E1" text-anchor="middle">
+    <line x1="396" y1="446" x2="464" y2="446" stroke="#FBBF24" stroke-width="2" marker-end="url(#arrA)"/>
+    <line x1="734" y1="446" x2="802" y2="446" stroke="#FBBF24" stroke-width="2" marker-end="url(#arrA)"/>
+    <text x="431" y="436">call</text>
+    <text x="769" y="436">call</text>
+    <line x1="802" y1="486" x2="734" y2="486" stroke="#34D399" stroke-width="2" marker-end="url(#arrG)"/>
+    <line x1="464" y1="486" x2="396" y2="486" stroke="#34D399" stroke-width="2" marker-end="url(#arrG)"/>
+    <text x="769" y="506">result</text>
+    <text x="431" y="506">result</text>
+  </g>
+</svg>

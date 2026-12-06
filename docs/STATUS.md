@@ -217,9 +217,10 @@
 
 ## 9. 새 세션 시작 절차
 
-1. 이 문서 → `README.md`(문서 지도) → `docs/slices/README.md`(슬라이스 색인) → `CLAUDE.md`(규칙).
+1. 이 문서 → `README.md`의 `## Documentation` 절(문서 지도) → `docs/slices/README.md`(슬라이스 색인) → `CLAUDE.md`(규칙).
    이 줄이 세션 시작 문서의 정본이다 — 각각 Read 한 번, 합계 100 KB(`doc_claims.rs`의
-   `the_session_start_documents_fit_in_one_read`가 이 줄에서 목록을 뽑는다). 나머지는 지도에서 필요할 때 연다.
+   `the_session_start_documents_fit_in_one_read`가 이 줄에서 목록을 뽑는다). **`README.md`는 그 절만 읽고 그 절만
+   센다** — 나머지는 대외용 첫 화면이라 상한에서 뺐다(사용자 결정, 2026-12-06). 나머지 문서는 지도에서 필요할 때 연다.
 2. 실측부터 한다 — **CI가 요구하는 게이트 셋을 전부 건다.** 하나만 걸면 나머지는 skip되고
    스위트는 그대로 초록이라, Pascal 쪽 회귀를 못 본다(*a skipped gate is not a passed gate*).
 

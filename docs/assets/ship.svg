@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-labelledby="title desc">
+  <title id="title">What stays with you and what ships</title>
+  <desc id="desc">The .mls source, its comments and its file names stay on your build machine. mlc build turns it into a stripped native module with minimal exports and no source inside, plus .h, .pas and .lib bindings that carry declarations and no rule logic. Protection raises the cost of analysis and tampering and is measured, never promised as impossible.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090E1D"/>
+      <stop offset="1" stop-color="#141B34"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.04"/>
+    </pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#22D3EE"/>
+    </marker>
+  </defs>
+  <style>
+    .sans { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif; }
+    .mono { font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, Menlo, monospace; font-variant-ligatures: none; }
+    .kw { fill: #C084FC; }
+    .ty { fill: #FCD34D; }
+    .fn { fill: #7DD3FC; }
+    .nu { fill: #FDBA74; }
+    .tx { fill: #E2E8F0; }
+    .cm { fill: #64748B; }
+  </style>
+
+  <rect width="1200" height="500" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="500" rx="28" fill="url(#grid)"/>
+  <rect x="0.5" y="0.5" width="1199" height="499" rx="27.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.09"/>
+
+  <!-- ============ LEFT: stays ============ -->
+  <rect x="32" y="32" width="520" height="436" rx="20" fill="#6366F1" fill-opacity="0.06" stroke="#818CF8" stroke-opacity="0.35"/>
+  <g transform="translate(56 58)">
+    <rect x="2" y="12" width="28" height="22" rx="5" fill="#818CF8"/>
+    <path d="M8 13V8a8 8 0 0 1 16 0v5" fill="none" stroke="#818CF8" stroke-width="3.5"/>
+    <circle cx="16" cy="22" r="3" fill="#1E1B4B"/>
+  </g>
+  <text x="100" y="86" class="sans" font-size="24" font-weight="700" fill="#E0E7FF">Stays on your build machine</text>
+
+  <rect x="56" y="112" width="472" height="214" rx="14" fill="#0B1222" stroke="#334155"/>
+  <circle cx="78" cy="134" r="5.5" fill="#F87171"/>
+  <circle cx="96" cy="134" r="5.5" fill="#FBBF24"/>
+  <circle cx="114" cy="134" r="5.5" fill="#34D399"/>
+  <text x="138" y="139" class="mono" font-size="14" fill="#94A3B8">discount.mls</text>
+  <line x1="56" y1="152" x2="528" y2="152" stroke="#334155"/>
+  <g class="mono" font-size="14" style="white-space:pre">
+    <text x="76" y="182" class="cm">// pricing rule for VIP customers</text>
+    <text x="76" y="210"><tspan class="kw">export fn</tspan><tspan class="fn"> discount</tspan><tspan class="tx">(price: </tspan><tspan class="ty">f64</tspan><tspan class="tx">, vip: </tspan><tspan class="ty">bool</tspan><tspan class="tx">) -&gt; </tspan><tspan class="ty">f64</tspan><tspan class="tx"> {</tspan></text>
+    <text x="96" y="238"><tspan class="kw">if</tspan><tspan class="tx"> vip { </tspan><tspan class="kw">return</tspan><tspan class="tx"> price * </tspan><tspan class="nu">0.9</tspan><tspan class="tx"> }</tspan></text>
+    <text x="96" y="266"><tspan class="kw">return</tspan><tspan class="tx"> price</tspan></text>
+    <text x="76" y="294" class="tx">}</text>
+  </g>
+
+  <g class="sans" font-size="16" fill="#CBD5E1">
+    <circle cx="66" cy="365" r="4" fill="#818CF8"/>
+    <text x="82" y="371">The source text and its comments</text>
+    <circle cx="66" cy="397" r="4" fill="#818CF8"/>
+    <text x="82" y="403">Original file names</text>
+    <circle cx="66" cy="429" r="4" fill="#818CF8"/>
+    <text x="82" y="435">The rule as you wrote it</text>
+  </g>
+
+  <!-- ============ MIDDLE: mlc build ============ -->
+  <text x="600" y="224" text-anchor="middle" class="mono" font-size="15" font-weight="700" fill="#A5F3FC">mlc build</text>
+  <line x1="560" y1="246" x2="638" y2="246" stroke="#22D3EE" stroke-width="3" marker-end="url(#arr)"/>
+  <text x="600" y="276" text-anchor="middle" class="sans" font-size="12" fill="#64748B">compile time</text>
+
+  <!-- ============ RIGHT: ships ============ -->
+  <rect x="648" y="32" width="520" height="436" rx="20" fill="#10B981" fill-opacity="0.06" stroke="#34D399" stroke-opacity="0.35"/>
+  <g transform="translate(672 60)">
+    <path d="M16 0L32 8V26L16 34L0 26V8z" fill="#34D399" fill-opacity="0.2" stroke="#34D399" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M0 8L16 16L32 8M16 16V34" fill="none" stroke="#34D399" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+  <text x="716" y="86" class="sans" font-size="24" font-weight="700" fill="#D1FAE5">Ships to your customer</text>
+
+  <g class="sans">
+    <rect x="672" y="112" width="472" height="156" rx="14" fill="#0F172A" stroke="#34D399" stroke-opacity="0.8"/>
+    <rect x="692" y="132" width="56" height="56" rx="12" fill="#10B981" fill-opacity="0.18" stroke="#34D399" stroke-opacity="0.6"/>
+    <text x="720" y="166" text-anchor="middle" class="mono" font-size="14" font-weight="700" fill="#A7F3D0">DLL</text>
+    <text x="766" y="158" class="mono" font-size="20" font-weight="700" fill="#A7F3D0">discount.dll</text>
+    <text x="766" y="182" font-size="15" fill="#E2E8F0">native machine code</text>
+    <g font-size="13" font-weight="600" text-anchor="middle" fill="#D1FAE5">
+      <rect x="692" y="214" width="140" height="30" rx="15" fill="#10B981" fill-opacity="0.16" stroke="#34D399" stroke-opacity="0.5"/>
+      <text x="762" y="234">symbols stripped</text>
+      <rect x="842" y="214" width="140" height="30" rx="15" fill="#10B981" fill-opacity="0.16" stroke="#34D399" stroke-opacity="0.5"/>
+      <text x="912" y="234">minimal exports</text>
+      <rect x="992" y="214" width="132" height="30" rx="15" fill="#10B981" fill-opacity="0.16" stroke="#34D399" stroke-opacity="0.5"/>
+      <text x="1058" y="234">no source inside</text>
+    </g>
+
+    <rect x="672" y="284" width="472" height="76" rx="14" fill="#0F172A" stroke="#475569"/>
+    <text x="692" y="316" font-size="16" font-weight="700" fill="#E2E8F0">Bindings for the host</text>
+    <text x="692" y="340" font-size="13" fill="#94A3B8">declarations only, no rule logic</text>
+    <g class="mono" font-size="15" font-weight="600" text-anchor="middle">
+      <rect x="926" y="304" width="58" height="34" rx="9" fill="#3B82F6" fill-opacity="0.18"/>
+      <text x="955" y="327" fill="#BFDBFE">.h</text>
+      <rect x="994" y="304" width="66" height="34" rx="9" fill="#EF4444" fill-opacity="0.16"/>
+      <text x="1027" y="327" fill="#FECACA">.pas</text>
+      <rect x="1070" y="304" width="62" height="34" rx="9" fill="#3B82F6" fill-opacity="0.18"/>
+      <text x="1101" y="327" fill="#BFDBFE">.lib</text>
+    </g>
+
+    <text x="676" y="404" font-size="15" font-style="italic" fill="#6EE7B7">Protection raises the cost of analysis and tampering.</text>
+    <text x="676" y="430" font-size="15" font-style="italic" fill="#6EE7B7">It is measured, and never promised as impossible.</text>
+  </g>
+</svg>

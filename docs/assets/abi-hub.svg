@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="644" viewBox="0 0 1200 644" role="img" aria-labelledby="title desc">
+  <title id="title">One boundary for every host: the C ABI</title>
+  <desc id="desc">A Mathless module exports plain C functions. A C or C++ host binds through the generated .h header and either links the .lib import library or calls LoadLibrary. A Delphi or Object Pascal host binds through the generated .pas import unit. C# and other hosts that can call C functions use the same boundary but are not verified yet.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090E1D"/>
+      <stop offset="1" stop-color="#141B34"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.04"/>
+    </pattern>
+    <radialGradient id="core" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#F59E0B" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#F59E0B" stop-opacity="0.02"/>
+    </radialGradient>
+  </defs>
+  <style>
+    .sans { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif; }
+    .mono { font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, Menlo, monospace; font-variant-ligatures: none; }
+  </style>
+
+  <rect width="1200" height="644" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="644" rx="28" fill="url(#grid)"/>
+  <rect x="0.5" y="0.5" width="1199" height="643" rx="27.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.09"/>
+
+  <text x="600" y="58" text-anchor="middle" class="sans" font-size="26" font-weight="700" fill="#F1F5F9">One boundary for every host</text>
+  <text x="600" y="90" text-anchor="middle" class="sans" font-size="16" fill="#94A3B8">Every host binds to the same exported C functions. The per-language files are thin wrappers.</text>
+
+  <!-- spokes (drawn first, under the cards) -->
+  <g stroke-width="2.5" stroke-dasharray="7 6" fill="none">
+    <line x1="340" y1="350" x2="425" y2="350" stroke="#93C5FD"/>
+    <line x1="775" y1="350" x2="860" y2="350" stroke="#F87171"/>
+    <line x1="600" y1="525" x2="600" y2="550" stroke="#64748B"/>
+  </g>
+  <g class="sans" font-size="13" font-style="italic" text-anchor="middle">
+    <text x="382" y="340" fill="#BFDBFE">thin binding</text>
+    <text x="818" y="340" fill="#FECACA">thin binding</text>
+  </g>
+
+  <!-- the C ABI ring -->
+  <circle cx="600" cy="350" r="175" fill="url(#core)" stroke="#FBBF24" stroke-width="3" stroke-dasharray="12 8"/>
+  <text x="600" y="216" text-anchor="middle" class="sans" font-size="18" font-weight="800" letter-spacing="3" fill="#FDE68A">C ABI</text>
+  <text x="600" y="490" text-anchor="middle" class="sans" font-size="14" fill="#FCD34D" fill-opacity="0.85">plain C types · plain C calls</text>
+
+  <!-- the module -->
+  <g class="sans">
+    <rect x="455" y="288" width="290" height="128" rx="18" fill="#0F172A" stroke="#34D399" stroke-width="1.5"/>
+    <text x="600" y="331" text-anchor="middle" class="mono" font-size="24" font-weight="700" fill="#A7F3D0">rules.dll</text>
+    <text x="600" y="361" text-anchor="middle" font-size="16" fill="#E2E8F0">your exported functions</text>
+    <text x="600" y="389" text-anchor="middle" font-size="14" fill="#94A3B8">+ ABI version · interface fingerprint</text>
+  </g>
+
+  <!-- C / C++ host -->
+  <g class="sans">
+    <rect x="36" y="268" width="304" height="164" rx="18" fill="#0F172A" stroke="#93C5FD" stroke-opacity="0.7"/>
+    <text x="60" y="308" font-size="22" font-weight="700" fill="#DBEAFE">C / C++</text>
+    <rect x="60" y="326" width="112" height="32" rx="8" fill="#3B82F6" fill-opacity="0.18"/>
+    <text x="116" y="348" text-anchor="middle" class="mono" font-size="15" fill="#BFDBFE">.h header</text>
+    <rect x="182" y="326" width="134" height="32" rx="8" fill="#3B82F6" fill-opacity="0.18"/>
+    <text x="249" y="348" text-anchor="middle" class="mono" font-size="15" fill="#BFDBFE">.lib import</text>
+    <text x="60" y="390" font-size="14" fill="#94A3B8">link against the .lib, or</text>
+    <text x="60" y="412" font-size="14" fill="#94A3B8">LoadLibrary at run time</text>
+  </g>
+
+  <!-- Delphi / Object Pascal host -->
+  <g class="sans">
+    <rect x="860" y="268" width="304" height="164" rx="18" fill="#0F172A" stroke="#F87171" stroke-opacity="0.7"/>
+    <text x="884" y="308" font-size="21" font-weight="700" fill="#FEE2E2">Delphi / Object Pascal</text>
+    <rect x="884" y="326" width="170" height="32" rx="8" fill="#EF4444" fill-opacity="0.16"/>
+    <text x="969" y="348" text-anchor="middle" class="mono" font-size="15" fill="#FECACA">.pas import unit</text>
+    <text x="884" y="390" font-size="14" fill="#94A3B8">add the unit to uses;</text>
+    <text x="884" y="412" font-size="14" fill="#94A3B8">its functions are cdecl externals</text>
+  </g>
+
+  <!-- other hosts -->
+  <g class="sans">
+    <rect x="430" y="550" width="340" height="74" rx="16" fill="#0F172A" stroke="#64748B" stroke-dasharray="6 6"/>
+    <text x="600" y="581" text-anchor="middle" font-size="17" font-weight="700" fill="#CBD5E1">C# and other C-FFI hosts</text>
+    <text x="600" y="606" text-anchor="middle" font-size="14" fill="#94A3B8">same boundary · not yet verified</text>
+  </g>
+</svg>

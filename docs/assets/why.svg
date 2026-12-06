@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="img" aria-labelledby="title desc">
+  <title id="title">Why Mathless: changing a business rule, before and after</title>
+  <desc id="desc">Without Mathless a rule change means either rebuilding and redeploying the whole host, or shipping the rule as readable, loosely typed script source. With Mathless the rule is edited in a small typed language, compiled ahead of time by mlc build into one native module, and the host loads it with its own binary unchanged.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090E1D"/>
+      <stop offset="1" stop-color="#141B34"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.04"/>
+    </pattern>
+    <marker id="arrR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#FB7185"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#34D399"/>
+    </marker>
+  </defs>
+  <style>
+    .sans { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif; }
+    .mono { font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, Menlo, monospace; font-variant-ligatures: none; }
+  </style>
+
+  <rect width="1200" height="600" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="600" rx="28" fill="url(#grid)"/>
+  <rect x="0.5" y="0.5" width="1199" height="599" rx="27.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.09"/>
+
+  <!-- ============ LEFT: without ============ -->
+  <rect x="32" y="32" width="552" height="536" rx="20" fill="#FB7185" fill-opacity="0.06" stroke="#FB7185" stroke-opacity="0.35"/>
+  <circle cx="72" cy="78" r="18" fill="#FB7185" fill-opacity="0.18" stroke="#FB7185"/>
+  <path d="M65 71l14 14M79 71l-14 14" stroke="#FB7185" stroke-width="3" stroke-linecap="round"/>
+  <text x="102" y="86" class="sans" font-size="26" font-weight="700" fill="#FECDD3">Without Mathless</text>
+  <text x="64" y="128" class="sans" font-size="17" fill="#94A3B8">A business rule changes. There are two familiar options.</text>
+
+  <!-- option A -->
+  <text x="64" y="172" class="sans" font-size="17" font-weight="700" fill="#F1F5F9">A · Compile the rule into the host</text>
+  <g class="sans" font-size="16" fill="#E2E8F0" text-anchor="middle">
+    <rect x="64" y="188" width="152" height="80" rx="14" fill="#0F172A" stroke="#FB7185" stroke-opacity="0.45"/>
+    <text x="140" y="223">Edit the rule</text>
+    <text x="140" y="245" fill="#94A3B8" font-size="14">in host source</text>
+    <rect x="232" y="188" width="152" height="80" rx="14" fill="#0F172A" stroke="#FB7185" stroke-opacity="0.45"/>
+    <text x="308" y="223">Rebuild the</text>
+    <text x="308" y="245">whole host</text>
+    <rect x="400" y="188" width="152" height="80" rx="14" fill="#0F172A" stroke="#FB7185" stroke-opacity="0.45"/>
+    <text x="476" y="223">Re-test and</text>
+    <text x="476" y="245">redeploy it all</text>
+  </g>
+  <line x1="217" y1="228" x2="229" y2="228" stroke="#FB7185" stroke-width="2" marker-end="url(#arrR)"/>
+  <line x1="385" y1="228" x2="397" y2="228" stroke="#FB7185" stroke-width="2" marker-end="url(#arrR)"/>
+  <text x="64" y="298" class="sans" font-size="16" font-style="italic" fill="#FDA4AF">Every rule change becomes a full release.</text>
+
+  <!-- option B -->
+  <text x="64" y="356" class="sans" font-size="17" font-weight="700" fill="#F1F5F9">B · Ship the rule as a script</text>
+  <g class="sans" font-size="16" fill="#E2E8F0" text-anchor="middle">
+    <rect x="64" y="372" width="152" height="80" rx="14" fill="#0F172A" stroke="#FB7185" stroke-opacity="0.45"/>
+    <text x="140" y="407">Ship the</text>
+    <text x="140" y="429">source text</text>
+    <rect x="232" y="372" width="152" height="80" rx="14" fill="#0F172A" stroke="#FB7185" stroke-opacity="0.45"/>
+    <text x="308" y="407">Customer can</text>
+    <text x="308" y="429">read and edit it</text>
+    <rect x="400" y="372" width="152" height="80" rx="14" fill="#0F172A" stroke="#FB7185" stroke-opacity="0.45"/>
+    <text x="476" y="407">Type mistakes</text>
+    <text x="476" y="429">surface at run time</text>
+  </g>
+  <line x1="217" y1="412" x2="229" y2="412" stroke="#FB7185" stroke-width="2" marker-end="url(#arrR)"/>
+  <line x1="385" y1="412" x2="397" y2="412" stroke="#FB7185" stroke-width="2" marker-end="url(#arrR)"/>
+  <text x="64" y="482" class="sans" font-size="16" font-style="italic" fill="#FDA4AF">Flexible, but readable and loosely typed.</text>
+  <text x="64" y="532" class="sans" font-size="15" fill="#64748B">Neither keeps the rule typed and native without shipping its source.</text>
+
+  <!-- ============ RIGHT: with ============ -->
+  <rect x="616" y="32" width="552" height="536" rx="20" fill="#10B981" fill-opacity="0.07" stroke="#34D399" stroke-opacity="0.4"/>
+  <circle cx="656" cy="78" r="18" fill="#34D399" fill-opacity="0.18" stroke="#34D399"/>
+  <path d="M648 78.5l5.5 5.5L665 72" fill="none" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="686" y="86" class="sans" font-size="26" font-weight="700" fill="#D1FAE5">With Mathless</text>
+  <text x="648" y="128" class="sans" font-size="17" fill="#94A3B8">The rule becomes a native module the host loads.</text>
+
+  <g class="sans">
+    <!-- step 1 -->
+    <rect x="648" y="150" width="488" height="68" rx="14" fill="#0F172A" stroke="#818CF8" stroke-opacity="0.6"/>
+    <rect x="664" y="167" width="128" height="34" rx="9" fill="#6366F1" fill-opacity="0.18"/>
+    <text x="728" y="190" text-anchor="middle" class="mono" font-size="16" font-weight="600" fill="#C7D2FE">rules.mls</text>
+    <text x="810" y="182" font-size="16" font-weight="600" fill="#F1F5F9">Edit the rule</text>
+    <text x="810" y="204" font-size="14" fill="#94A3B8">in a small, statically typed language</text>
+    <line x1="892" y1="220" x2="892" y2="236" stroke="#34D399" stroke-width="2" marker-end="url(#arrG)"/>
+
+    <!-- step 2 -->
+    <rect x="648" y="240" width="488" height="68" rx="14" fill="#0F172A" stroke="#22D3EE" stroke-opacity="0.6"/>
+    <rect x="664" y="257" width="128" height="34" rx="9" fill="#06B6D4" fill-opacity="0.18"/>
+    <text x="728" y="280" text-anchor="middle" class="mono" font-size="16" font-weight="600" fill="#A5F3FC">mlc build</text>
+    <text x="810" y="272" font-size="16" font-weight="600" fill="#F1F5F9">Type-checked, compiled ahead of time</text>
+    <text x="810" y="294" font-size="14" fill="#94A3B8">a type error stops the build, not the customer</text>
+    <line x1="892" y1="310" x2="892" y2="326" stroke="#34D399" stroke-width="2" marker-end="url(#arrG)"/>
+
+    <!-- step 3 -->
+    <rect x="648" y="330" width="488" height="68" rx="14" fill="#0F172A" stroke="#34D399" stroke-opacity="0.6"/>
+    <rect x="664" y="347" width="128" height="34" rx="9" fill="#10B981" fill-opacity="0.18"/>
+    <text x="728" y="370" text-anchor="middle" class="mono" font-size="16" font-weight="600" fill="#A7F3D0">rules.dll</text>
+    <text x="810" y="362" font-size="16" font-weight="600" fill="#F1F5F9">Ship one native module</text>
+    <text x="810" y="384" font-size="14" fill="#94A3B8">no source text inside the artifact</text>
+    <line x1="892" y1="400" x2="892" y2="416" stroke="#34D399" stroke-width="2" marker-end="url(#arrG)"/>
+
+    <!-- step 4 -->
+    <rect x="648" y="420" width="488" height="68" rx="14" fill="#0F172A" stroke="#FBBF24" stroke-opacity="0.7"/>
+    <rect x="664" y="437" width="128" height="34" rx="9" fill="#F59E0B" fill-opacity="0.18"/>
+    <text x="728" y="460" text-anchor="middle" class="mono" font-size="16" font-weight="600" fill="#FDE68A">C ABI</text>
+    <text x="810" y="452" font-size="16" font-weight="600" fill="#F1F5F9">The host loads it and calls it</text>
+    <text x="810" y="474" font-size="14" fill="#94A3B8">its own binary is never rebuilt</text>
+  </g>
+  <text x="648" y="532" class="sans" font-size="16" font-style="italic" fill="#6EE7B7">Change a rule, ship a module, not a release.</text>
+</svg>

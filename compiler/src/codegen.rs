@@ -701,7 +701,8 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             // buffer, which `result[i] = v` fills. Typeck refuses the statement, so reaching
             // here means the IR was built by hand with a shape the surface cannot express.
             RetAbi::ArrayOut(_) => unreachable!(
-                "`return <expr>` in an array-returning function -- typeck refuses it, because                  the value is the caller's buffer"
+                "`return <expr>` in an array-returning function -- typeck refuses it, because \
+                 the value is the caller's buffer"
             ),
             // A string return IS the write into the caller's buffer.
             RetAbi::StringOut => match &e.kind {
@@ -840,11 +841,7 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             // The host contract is that the pointer is valid for the duration of the call
             // (D16); a NULL is undefined behaviour here exactly as it already is for
             // `out_value` (SPEC-out-params section 5.1 — inherited, not introduced).
-            let _ = writeln!(
-                out,
-                "{pad}unsafe {{ *{name} = {}; }}",
-                emit_expr(value, cx)
-            );
+            let _ = writeln!(out, "{pad}unsafe {{ *{name} = {}; }}", emit_expr(value, cx));
         }
         IrStmt::Assign { name, value } => {
             // Reassign an in-scope `let mut`. Inside an `if` this mutates the OUTER binding,

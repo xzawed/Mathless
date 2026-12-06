@@ -214,6 +214,21 @@ fn failing_after_the_result_statement_is_refused() {
     );
 }
 
+/// §2.4 — the value IS the host's buffer, so there is no `return <value>` to give. Typeck did
+/// not refuse it: after `result`, returning an array parameter type-checked and the backend
+/// panicked on an `unreachable!` that assumed typeck had (§9-76, found by Grok verify).
+#[test]
+fn returning_a_value_from_an_array_function_is_refused() {
+    refused(
+        "return the input array after result",
+        "export fn f(xs: [i32]) -> [i32]! {\n\
+         \x20 result 1\n\
+         \x20 return xs\n\
+         }",
+        "`result[i]",
+    );
+}
+
 /// §2.4 — `result` is the host's buffer. There is nothing to read back out of it, exactly as
 /// an `out` parameter is write-only.
 #[test]

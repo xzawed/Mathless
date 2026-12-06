@@ -140,7 +140,7 @@ export fn discount(price: f64, vip: bool) -> f64 {
 mlc: wrote
   out\discount.dll
   out\discount.h  (C header — verified against a real MSVC C host, acceptance D)
-  out\discount.pas  (Delphi: checked by MATHLESS_GATE_DELPHI, which does not run in CI)
+  out\discount.pas  (Delphi: CI checks it with Free Pascal, not Delphi)
   out\discount.lib  (MSVC import library — link against it instead of GetProcAddress)
 ```
 
@@ -234,9 +234,9 @@ end.
 ```
 
 This exact program was compiled with Free Pascal 3.2.2 (`fpc -Px86_64 -Mdelphi -Sew app.dpr`)
-and printed `90.0` and `100.0`. That is Object Pascal, not Delphi: real Delphi (`dcc64`) is
-covered by the local `MATHLESS_GATE_DELPHI` gate on [`hosts/delphi-host`](hosts/delphi-host/README.md),
-not by this snippet.
+and printed `90.0` and `100.0`. That is Object Pascal, not Delphi. Real Delphi (`dcc64`) has
+its own gate, `MATHLESS_GATE_DELPHI` on [`hosts/delphi-host`](hosts/delphi-host/README.md), and
+no machine runs it now — see [Status](#status).
 
 </details>
 
@@ -413,7 +413,7 @@ push to `main`, CI runs `fmt`, `clippy` and the test suite on two jobs: `windows
 | C host, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + the `.lib` | `MATHLESS_GATE_D` | CI |
 | Object Pascal host, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | the `.pas` unit, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
 | Every generated `.pas` compiles (Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
-| Delphi host, real `dcc64` (through `bds.exe -b`) | the `.pas` unit | `MATHLESS_GATE_DELPHI` | **local only** |
+| Delphi host, real `dcc64` (through `bds.exe -b`) | the `.pas` unit | `MATHLESS_GATE_DELPHI` | **nowhere now** — last passed 2026-09-26 |
 | C# | — | — | not verified yet |
 
 - **Acceptance A, B, C and D all pass.** It compiles, the oracle calls it, the export and size
@@ -426,9 +426,10 @@ push to `main`, CI runs `fmt`, `clippy` and the test suite on two jobs: `windows
   reader alone.
 - **What CI checks on the Pascal side is Object Pascal, not Delphi.** Free Pascal's `-Mdelphi`
   is dialect emulation, and the two disagree on something as basic as what `string` means — so
-  it is not a stand-in for the Delphi gate. The edition of Delphi available refuses
-  command-line builds, so `MATHLESS_GATE_DELPHI` drives the IDE builder instead; it passes on the
-  development machine and cannot run in CI, which has neither Delphi nor an interactive session.
+  it is not a stand-in for the Delphi gate. That gate last passed on 2026-09-26; since then the
+  only Delphi licence was revoked and the install removed, so no machine runs it, and CI never
+  could (no Delphi, no interactive session). Every change to the `.pas` generator since then
+  has been checked by Free Pascal alone.
 
 For current numbers, open decisions and the next piece of work, see
 [docs/STATUS.md](docs/STATUS.md).
@@ -527,7 +528,8 @@ obfuscation are later stages (P1 and P2) and are not implemented. See [Protectio
 
 Any host that can call a C function can bind to the module, because the C ABI is the boundary.
 What is **verified** is narrower and is listed under [Status](#status): C (two ways) and Object
-Pascal in CI, and real Delphi in a local gate. C# is not verified yet.
+Pascal in CI. Real Delphi was verified by a local gate until 2026-09-26, and no machine runs
+that gate now. C# is not verified yet.
 
 </details>
 

@@ -18,7 +18,8 @@ each item is what a gate actually shells out to.
 **Optional, and a skip-gate when absent:** **Free Pascal 3.2.2** (`winget install
 FreePascal.FreePascalCompiler`) compiles every generated `.pas` under `-Mdelphi -Sew`.
 It is **not** the Delphi gate — D14 names `dcc64`, and that arm has its own gate
-(`MATHLESS_GATE_DELPHI`, which runs locally, never in CI). This one proves only that the
+(`MATHLESS_GATE_DELPHI`, which needs a Delphi — never in CI, and on no machine since
+2026-12-07). This one proves only that the
 generated text is valid Object Pascal, the same kind of claim the C++ gate makes about the
 header. `MATHLESS_GATE_FPC=require` turns a missing compiler
 into a failure, and **CI sets it** — the windows job installs Free Pascal first, so the
@@ -37,14 +38,16 @@ Rust dependencies are **zero** (`Cargo.lock` holds the two local crates and noth
 edition **refuses command-line builds** — it prints "does not support command line compiling",
 writes nothing, and exits 0. **That no longer blocks the gate.** When `dcc64` refuses,
 `MATHLESS_GATE_DELPHI` falls back to `bds.exe -b` (the IDE builder, which the same edition
-allows) and builds a Win64 host in about twelve seconds; it passes on the development machine
-(2026-09-09). The generated `.pas` is compiled by **Free Pascal on every push**
-(`MATHLESS_GATE_FPC`, above) and by **real `dcc64` locally**, and it does not ship marked DRAFT
-— the banner it carries names the gate that checks it.
+allows) and builds a Win64 host in about twelve seconds. It passed on the development machine
+from 2026-09-09; the last green run was 2026-09-26. **On 2026-12-07 that machine's Delphi
+licence was revoked and the install removed, with no plan to restore it, so no machine runs
+the gate now.** The generated `.pas` is compiled by **Free Pascal in CI** (`MATHLESS_GATE_FPC`,
+above), and it does not ship marked DRAFT — the banner it carries names the gate that checks it
+and the day a real Delphi last did.
 
-**What is left is CI, and that is a different problem**: the runner has neither Delphi nor an
-interactive session, so `MATHLESS_GATE_DELPHI` cannot run there. Installing Delphi on your own
-machine is therefore not "fixing the setup" — it lets you run one more local gate.
+**CI cannot run it either**: the runner has neither Delphi nor an interactive session. If you
+have a Delphi, installing it is not "fixing the setup" — it lets you run the one gate nobody
+else can. Say in your PR whether you ran it.
 
 > Until 2026-09-22 this paragraph said the opposite on all three counts — that nothing had
 > ever compiled the generated unit, that the Delphi arm was blocked, and that the unit shipped
@@ -198,7 +201,7 @@ Never describe the protection as "impossible to reverse". The honest phrasing is
 **선택 사항이고, 없으면 skip-게이트다:** **Free Pascal 3.2.2**
 (`winget install FreePascal.FreePascalCompiler`)가 생성 `.pas` 전부를 `-Mdelphi -Sew`로
 컴파일한다. **Delphi 게이트가 아니다** — D14는 `dcc64`를 지목하고, 그 반쪽에는 별도 게이트가
-있다(`MATHLESS_GATE_DELPHI` — 로컬에서만 돌고 CI에서는 돌지 않는다). 이쪽이 증명하는 것은
+있다(`MATHLESS_GATE_DELPHI` — Delphi가 있어야 돌고, CI에서는 돌지 않으며, 2026-12-07부터는 돌릴 머신이 없다). 이쪽이 증명하는 것은
 **생성 텍스트가 유효한 Object Pascal인가**까지이며, C++ 게이트가 헤더에 대해 하는 주장과 같은 종류다. `MATHLESS_GATE_FPC=require`가 부재를 실패로 바꾸고,
 **CI는 그것을 설정한다** — windows 잡이 Free Pascal을 먼저 설치하므로 거기서는 게이트가 조용히
 멈출 수 없다. 로컬에서는 fpc가 없으면 **시끄럽게** skip한다. 확인: `cargo test -p ml_oracle --test fpc_units -- --nocapture`가
@@ -215,14 +218,14 @@ Rust 의존성은 **0개**다(`Cargo.lock`에 로컬 크레이트 둘뿐).
 `dcc64`(Delphi)는 2026-09-07까지 어느 머신에도 없었고, 지금 있는 것은 에디션이 **명령줄 빌드를
 거부한다**("does not support command line compiling"을 찍고 아무것도 만들지 않으면서 exit 0).
 **그러나 그것이 게이트를 막지 않는다.** `dcc64`가 거부하면 `MATHLESS_GATE_DELPHI`가
-`bds.exe -b`(같은 에디션이 허용하는 IDE 빌더)로 넘어가 약 12초에 Win64 호스트를 빌드하고,
-개발 머신에서 **통과한다**(2026-09-09). 생성 `.pas`는 **매 푸시마다 Free Pascal이**
-(위 `MATHLESS_GATE_FPC`), 그리고 **로컬에서는 진짜 `dcc64`가** 컴파일하며, DRAFT로 나가지
-않는다 — 유닛이 달고 나가는 배너는 자기를 검사하는 게이트 이름을 적는다.
+`bds.exe -b`(같은 에디션이 허용하는 IDE 빌더)로 넘어가 약 12초에 Win64 호스트를 빌드했고,
+개발 머신에서 2026-09-09부터 **통과했다** — 마지막 초록은 2026-09-26이다. **2026-12-07에 그 머신의
+Delphi 라이선스가 파기되어 설치를 지웠고 복구 계획이 없으므로, 지금은 이 게이트를 돌릴 머신이 없다.**
+생성 `.pas`는 **CI에서 Free Pascal이**(위 `MATHLESS_GATE_FPC`) 컴파일하며, DRAFT로 나가지
+않는다 — 유닛이 달고 나가는 배너는 자기를 검사하는 게이트와 진짜 Delphi가 마지막으로 검사한 날을 적는다.
 
-**남은 것은 CI이고, 그것은 다른 문제다**: 러너에 Delphi도 대화형 세션도 없어
-`MATHLESS_GATE_DELPHI`가 거기서 돌 수 없다. 따라서 Delphi를 설치하는 것은 "환경을 맞추는 일"이
-아니라 **로컬 게이트를 하나 더 돌릴 수 있게 되는 일**이다.
+**CI도 돌릴 수 없다**: 러너에 Delphi도 대화형 세션도 없다. Delphi가 있다면 그것을 설치하는 것은
+"환경을 맞추는 일"이 아니라 **아무도 못 돌리는 게이트를 돌릴 수 있게 되는 일**이다. 돌렸는지 PR에 적어 달라.
 
 > 2026-09-22까지 이 문단은 세 가지 모두에서 정반대를 적었다 — 생성 유닛을 컴파일한 것이 하나도
 > 없다고, Delphi 쪽이 막혀 있다고, 유닛이 초안 표시를 달고 나간다고. **셋 다 거짓이었고**,

@@ -4,8 +4,9 @@
 //! What this test asserts is E2: the files exist, the `.dll` is a real PE, and the
 //! `.h`/`.pas` match the text contract. It does NOT itself compile or load them. A real C
 //! host does that in `hosts/rust-oracle/tests/c_host.rs` (acceptance D), and a real Delphi
-//! host does it in `hosts/rust-oracle/tests/delphi_host.rs` -- a gate that runs where a
-//! Delphi is installed, never in CI. Building the DLL needs `cargo`,
+//! host does it in `hosts/rust-oracle/tests/delphi_host.rs` -- a gate that needs a Delphi,
+//! which CI never had and no machine has had since 2026-12-07 (9-77); Free Pascal compiles
+//! the `.pas` in CI (`fpc_units.rs`). Building the DLL needs `cargo`,
 //! so the test is Windows-gated like the other acceptance tests.
 #![cfg(windows)]
 
@@ -83,24 +84,39 @@ fn emit_artifacts_writes_the_four_consumable_files() {
     //   2. the unit says that gate does not run in CI.
     // Asserting a phrase like "NOT GATED in CI" instead would keep the old substring green
     // while proving neither half.
+    //
+    // The facts changed a THIRD time on 2026-12-07 (9-77): the only Delphi licence was revoked
+    // and the install removed, so `MATHLESS_GATE_DELPHI` runs on no machine. What checks this
+    // generator now is Free Pascal in CI. Asserted by meaning again:
+    //   1. the unit names the CI gate that checks it, as a whole word -- `MATHLESS_GATE_FPC`
+    //      begins `MATHLESS_GATE_FPC_HOST`, so a substring test would pass on either,
+    //   2. it still names the Delphi gate, so whoever has a Delphi can run it,
+    //   3. it says when a real Delphi last checked it, and
+    //   4. it no longer claims, in the present tense, that a real Delphi checks it.
     let pas = std::fs::read_to_string(&arts.delphi_unit).unwrap();
     assert!(pas.contains("unit discount;"), "{pas}");
     assert!(pas.contains("function mlx_discount"), "{pas}");
     assert!(pas.contains("external ML_MODULE"), "{pas}");
     assert!(
+        pas.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| w == "MATHLESS_GATE_FPC"),
+        "the Delphi unit must name MATHLESS_GATE_FPC, the CI gate that compiles every \
+         generated unit -- it is what checks this generator now: {pas}"
+    );
+    assert!(
         pas.contains("MATHLESS_GATE_DELPHI"),
-        "the Delphi unit must name the gate that verifies this generator, so a reader can \
-         run it. The gate exists since 9-20 and passes on a developer machine: {pas}"
+        "the Delphi unit must still name the real-Delphi gate, so a reader with a Delphi \
+         can run it: {pas}"
     );
     assert!(
-        pas.contains("not in CI"),
-        "the Delphi unit must say the gate does NOT run in CI -- the runner has neither \
-         Delphi nor an interactive session, so CI cannot catch a broken generator: {pas}"
+        pas.contains("last checked"),
+        "the Delphi unit must say when a real Delphi last checked this generator -- since \
+         2026-12-07 no machine runs that gate (9-77): {pas}"
     );
     assert!(
-        !pas.contains("nothing repeats"),
-        "the Delphi unit still claims the Delphi verification does not repeat. It does: \
-         `MATHLESS_GATE_DELPHI=require` passes locally (9-20): {pas}"
+        !pas.contains("checked against a real Delphi host by") && !pas.contains("nothing repeats"),
+        "the Delphi unit still carries a superseded claim about its Delphi verification. \
+         No machine has run MATHLESS_GATE_DELPHI since 2026-12-07 (9-77): {pas}"
     );
     assert!(
         pas.is_ascii(),

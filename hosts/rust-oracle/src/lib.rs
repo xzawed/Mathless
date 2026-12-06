@@ -2,8 +2,9 @@
 //!
 //! Per D21 this is NOT the D14 done-gate. A green test here means the C-ABI module loads
 //! and calls correctly from *a* host. The **C** arm of the gate is closed separately by
-//! `tests/c_host.rs` (a real MSVC-built host); the **Delphi** arm is still open — there is
-//! no `dcc64` here, so nothing has compiled the generated `.pas`.
+//! `tests/c_host.rs` (a real MSVC-built host); the **Delphi** arm is open — CI has no
+//! `dcc64`, and since 2026-12-07 no machine does (9-77). Free Pascal compiles the generated
+//! `.pas` and builds a Pascal host in CI (`tests/fpc_units.rs`), which only emulates the dialect.
 //!
 //! Dependency-free: uses Win32 `LoadLibraryW`/`GetProcAddress` directly.
 #![cfg(windows)]

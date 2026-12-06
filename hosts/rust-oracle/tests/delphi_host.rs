@@ -1,10 +1,14 @@
 //! The Delphi half of D14 — gated here, never in CI.
 //!
-//! **This runs, and it is what verifies the Delphi arm.** `MATHLESS_GATE_DELPHI=require`
-//! builds `hosts/delphi-host/host.dpr` against the generated units and calls the modules
-//! across the C ABI. The `dcc64` on this machine refuses command-line builds (an EDITION
-//! limit, measured), so the gate falls back to driving the IDE with `bds.exe -b`, which the
-//! same edition allows — see `bds_exe` below for how that correction came about.
+//! **No machine runs this any more.** It last passed on 2026-09-26 (9-71); on 2026-12-07 the
+//! only Delphi licence was revoked and the install removed, with no plan to restore it (9-77).
+//! It is kept so that whoever has a Delphi can run it: `MATHLESS_GATE_DELPHI=require` builds
+//! `hosts/delphi-host/host.dpr` against the generated units and calls the modules across the
+//! C ABI. The `dcc64` it last ran with refused command-line builds (an EDITION limit,
+//! measured), so the gate falls back to driving the IDE with `bds.exe -b`, which that edition
+//! allowed — see `bds_exe` below for how that correction came about. With a Delphi installed
+//! but unlicensed, that IDE build waits on the desktop and the liveness deadline fails it
+//! after 300 s (measured twice, 9-76).
 //!
 //! Without a Delphi it prints `GATE_DELPHI_SKIPPED` and returns: **a skipped gate is not a
 //! passed gate.** CI does not and cannot set `require` — the runner has neither Delphi nor
@@ -189,9 +193,9 @@ fn a_real_delphi_host_loads_and_calls_the_module() {
         // Deliberately loud, and deliberately not a pass.
         println!(
             "GATE_DELPHI_SKIPPED: no dcc64 found, so THIS RUN proves nothing about Delphi \
-             -- a skipped gate is not a passed gate. The arm itself is not open: the gate \
-             passes where a Delphi is installed (STATUS 9-20). It is this environment \
-             that cannot check it, which is also why CI never can."
+             -- a skipped gate is not a passed gate. A real Delphi last passed this gate on \
+             2026-09-26 (9-71); since 2026-12-07 no machine has one to run it (9-77), and \
+             CI never could."
         );
         return;
     };
@@ -421,29 +425,37 @@ fn the_staged_host_exists_and_says_it_is_unverified() {
     // second lie. Both times the guard was green while the file was wrong, because it pinned
     // a PHRASE rather than a FACT.
     //
-    // What is durable is the SHAPE of the limit, not its current wording: this host is
-    // checked by a gate that runs on a developer machine and not in CI. Assert that, and
-    // assert the superseded claim is gone -- a substring like "NOT GATED in CI" would keep
-    // the old pin green while proving nothing.
+    // What is durable is the SHAPE of the limit, not its current wording. A third change came
+    // on 2026-12-07 (9-77): the only Delphi licence was revoked and the install removed, so
+    // the real-Delphi gate runs on no machine and Free Pascal in CI is what builds this file.
+    // Assert that shape: the CI gate that builds it, the Delphi gate a reader with a Delphi
+    // could run, when a real Delphi last ran it -- and that the superseded claims are gone.
+    assert!(
+        text.contains("MATHLESS_GATE_FPC_HOST"),
+        "the staged host must name MATHLESS_GATE_FPC_HOST, the CI gate that builds and runs \
+         it: {}",
+        host_dpr.display()
+    );
     assert!(
         text.contains("MATHLESS_GATE_DELPHI"),
-        "the staged host must name the gate that builds and runs it, so a reader knows what \
-         to run: {}",
+        "the staged host must still name the real-Delphi gate, so a reader with a Delphi \
+         knows what to run: {}",
         host_dpr.display()
     );
     assert!(
-        text.contains("not in CI"),
-        "the staged host must say its gate does not run in CI -- the runner has neither \
-         Delphi nor an interactive session: {}",
+        text.contains("last ran"),
+        "the staged host must say when a real Delphi last ran it -- since 2026-12-07 no \
+         machine runs that gate (9-77): {}",
         host_dpr.display()
     );
-    // Both halves are needed. Verification review caught that asserting only the two above
-    // still let a file saying "NOT GATED" through, which is the very phrase this guard used
-    // to demand -- the old lie could have walked straight back in beside the new truth.
+    // Verification review caught that asserting only the positives still let a superseded
+    // phrase through beside the new truth, so each old claim is refused by name.
     assert!(
-        !text.contains("NOT GATED") && !text.contains("nothing repeats"),
-        "the staged host still carries a superseded claim that its Delphi verification does \
-         not repeat. It does: this very test drives it via `bds.exe -b` (9-20): {}",
+        !text.contains("NOT GATED")
+            && !text.contains("nothing repeats")
+            && !text.contains("and it passes"),
+        "the staged host still carries a superseded claim about its Delphi verification. \
+         No machine has run MATHLESS_GATE_DELPHI since 2026-12-07 (9-77): {}",
         host_dpr.display()
     );
     assert!(

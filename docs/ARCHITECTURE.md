@@ -23,7 +23,7 @@
 [배포 모듈 .dll  (⏳ .so/ELF·.mll 컨테이너는 미구현)]
         │  C ABI
         ▼
-[호스트 앱: C ✅ CI 게이트 / Delphi ✅ 로컬 게이트 / C++ ✅ 헤더 컴파일만 / C# ⏳ 미검증]
+[호스트 앱: C ✅ CI 게이트 / Delphi — 게이트는 있으나 돌릴 머신이 없다(Free Pascal만 CI) / C++ ✅ 헤더 컴파일만 / C# ⏳ 미검증]
 ```
 
 파일 확장자는 가칭이다. 확정 전.
@@ -129,6 +129,6 @@ MVP는 compiler 최소 + C ABI + Delphi 또는 C 호스트 하나면 충분하�
 | `hosts/rust-oracle/` | kernel32 로더 + PE export 리더 (테스트 오라클) | 있음 |
 | `examples/` | `.mls` 예제 | 있음 |
 | `backend/` · `packager/` | — | **미생성**(실측: 두 디렉터리 모두 없다) |
-| `host/delphi` | `hosts/delphi-host/` | **실재하고, 로컬 게이트가 있다.** `MATHLESS_GATE_DELPHI`가 `dcc64`로 빌드해 호출한다 — 에디션이 명령줄 빌드를 거부하므로 게이트가 IDE(`bds.exe -b`)를 부른다(STATUS §9-20). **CI 게이트는 아니다**: 러너에 Delphi도 대화형 세션도 없다. Free Pascal은 CI에서 매번 돈다(`MATHLESS_GATE_FPC`·`MATHLESS_GATE_FPC_HOST`) |
+| `host/delphi` | `hosts/delphi-host/` | **실재하고, 게이트가 있으나 돌릴 머신이 없다.** `MATHLESS_GATE_DELPHI`가 `dcc64`로 빌드해 호출한다 — 에디션이 명령줄 빌드를 거부하므로 게이트가 IDE(`bds.exe -b`)를 부른다(STATUS §9-20). 마지막 초록 2026-09-26(§9-71), 2026-12-07부터 Delphi가 없다(§9-77). **CI 게이트도 아니다**: 러너에 Delphi도 대화형 세션도 없다. Free Pascal은 CI에서 매번 돈다(`MATHLESS_GATE_FPC`·`MATHLESS_GATE_FPC_HOST`) |
 | `hosts/c-host-link/` | — | **있음** — 헤더를 include하고 `.lib`을 링크하는 두 번째 소비 경로. `GetProcAddress`가 한 번도 나오지 않는다(#126) |
 | `host/c` | `hosts/c-host/` | **이름만 다르다 — 실재한다.** MSVC로 빌드하는 C11 호스트가 수용 D를 닫고 CI의 정본 잡이 이를 실행한다(`.github/workflows/ci.yml`). 이 표는 권장 경계를 기준으로 쓰였고, 실제 디렉터리는 `hosts/` 아래에 있다 |

@@ -1,14 +1,16 @@
-{ Mathless Delphi host — the OTHER half of D14. Gated locally, not in CI.
+{ Mathless Delphi host — the OTHER half of D14. Built in CI by Free Pascal only.
 
-  STATUS: GATED ON A DEVELOPER MACHINE. MATHLESS_GATE_DELPHI builds this file with dcc64
-  and runs it, and it passes. The dcc64 on this machine is an edition that refuses
-  command-line builds (measured: dcc64, dcc32 and msbuild all print "does not support
-  command line compiling", write nothing, and exit 0), so the gate drives bds.exe -b
-  instead, which the same edition DOES allow.
+  STATUS: NO MACHINE RUNS THE REAL-DELPHI GATE. MATHLESS_GATE_DELPHI builds this file with
+  dcc64 and runs it; a real Delphi last ran it on 2026-09-26, and it passed (9-71). On
+  2026-12-07 the only Delphi licence was revoked and the install removed, with no plan to
+  restore it (9-77). The gate is kept so that whoever has a Delphi can still run it. The
+  edition it last ran on refused command-line builds (measured: dcc64, dcc32 and msbuild
+  all print "does not support command line compiling", write nothing, and exit 0), so the
+  gate drives bds.exe -b instead, which that edition allowed.
 
-  The gate does not run in CI: the runner has neither Delphi nor an interactive desktop
-  session. So CI cannot catch a break here -- whoever changes the generator or this host
-  has to run the gate themselves.
+  What CI does run: MATHLESS_GATE_FPC_HOST builds this file with Free Pascal and runs it
+  against real modules. -Mdelphi only emulates the Delphi dialect, so a break that only a
+  real Delphi would notice is caught by nothing today.
 
   History, because this header has twice said something that had stopped being true:
   Free Pascal 3.2.2 in -Mdelphi mode built and ran this file first, on 2026-09-07
@@ -26,7 +28,8 @@
   right there. This paragraph used to say Free Pascal cannot show that part. It can:
   -Mdelphiunicode gives `string` Delphi's meaning, and the Free Pascal gate now builds this
   file a second time in that mode, where the line answers status 1 exactly as Delphi does
-  (2026-09-25). It is still Free Pascal -- the Delphi gate remains the one that counts.
+  (2026-09-25). It is still Free Pascal -- the Delphi gate was the one that counts, and no
+  machine runs it now (see the top).
 
   WHAT IT IS MEANT TO PROVE, once it compiles and runs:
     - the GENERATED `.pas` units are valid Object Pascal and their declarations are

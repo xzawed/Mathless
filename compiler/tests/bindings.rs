@@ -1,7 +1,8 @@
 //! W7 acceptance (WBS W7): generate a C header + Delphi import unit that match the
 //! module's D18 ABI. These tests check the generated *text*. The C header is separately
 //! compiled and used for real by `hosts/rust-oracle/tests/c_host.rs` (acceptance D); the
-//! Delphi unit still has no host — there is no `dcc64` here.
+//! Delphi unit is compiled by Free Pascal in `hosts/rust-oracle/tests/fpc_units.rs`, and by a
+//! real Delphi only in `delphi_host.rs`, which no machine has run since 2026-12-07 (9-77).
 
 use mlc::compile_to_ir;
 use mlc::header::{emit_c_header, emit_delphi_unit};

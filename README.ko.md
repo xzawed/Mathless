@@ -207,7 +207,7 @@ int main(void) {
 ```
 
 `cl /nologo /W4 /WX /std:c11 app.c`로 빌드해 `discount.dll` 옆에서 실행하면 `90.0`을 출력합니다.
-[`hosts/c-host`](hosts/c-host/README.md)가 매 푸시마다 게이트하는 경로가 이것입니다.
+[`hosts/c-host`](hosts/c-host/README.md)가 CI에서 게이트하는 경로가 이것입니다.
 
 </details>
 
@@ -296,8 +296,9 @@ sequenceDiagram
 | `export fn how_many(flags: [bool]) -> i32` | `int32_t mlx_how_many(const bool* flags, int32_t flags_len)` |
 | `export fn allocate(stock: [i32], want: i32) -> [i32]!` | `int32_t mlx_allocate(const int32_t* stock, int32_t stock_len, int32_t want, int32_t* ml_buf, int32_t ml_cap, int32_t* ml_needed)` |
 
-- **실패 가능 함수**(`-> T!`)는 `int32_t` status를 반환하고, 값은 언제나 맨 마지막 파라미터인
-  `out_value`로 나갑니다.
+- **실패 가능 함수**(`-> T!`)는 `int32_t` status를 반환합니다. 스칼라 결과는 언제나 맨 마지막
+  파라미터인 `out_value`로 나가고, 문자열·배열 결과는 그 대신 `ml_buf`·`ml_cap`·`ml_needed`로 호스트
+  버퍼에 들어갑니다.
 - **배열 파라미터**는 빌린 포인터와 컴파일러가 덧붙이는 길이로 들어오므로, `.mls` 파라미터 하나가
   C 파라미터 둘이 됩니다.
 - `bool`은 양쪽 모두 1바이트입니다. Delphi에서는 `Boolean`이고, `LongBool`이 아닙니다.
@@ -314,7 +315,7 @@ sequenceDiagram
 
 음수는 ABI 예약이며 모듈이 새로 만들지 않습니다. 호스트는 모르는 음수를 "이 호스트보다 나중에 생긴
 이유로 호출이 실패했다"로 다뤄도 됩니다. 생성 헤더는 자기 모듈이 낼 수 있는 음수 코드를 정의하고,
-`ML_ST_OK`는 손으로 쓴 [`runtime/ml_abi.h`](runtime/README.md)에 있으며, 예약 코드 전체의 참조는
+`ML_ST_OK`는 손으로 쓴 [`runtime/ml_abi.h`](runtime/ml_abi.h)에 있으며, 예약 코드 전체의 참조는
 [docs/HOST_ABI.md](docs/HOST_ABI.md)입니다.
 
 ### 문자열과 배열: 버퍼는 호출자가 할당한다
@@ -375,7 +376,7 @@ export 표에 나타나지 않습니다.
 | **제어 흐름** | `if`, `while`, `return`. `else`, `for`, `break`, `continue`는 아직 없습니다. |
 | **연산자** | `+ - * /`, `i32`의 `%`, 비교, 단항 `-`와 `!`, 단락 평가하는 `&&`와 `\|\|` |
 | **변환** | 숫자 타입 사이의 명시적 `as`. `i32 as string`은 숫자를 글자로 바꿉니다 |
-| **문자열** | 파라미터와 `-> string!` 반환. `==`와 `!=`는 바이트를 비교합니다. `+`로 이어 붙이지만, 모듈에 할당자가 없으므로 그 결과는 `return`만 담을 수 있습니다. |
+| **문자열** | 파라미터와 `-> string!` 반환. `==`와 `!=`는 바이트를 비교합니다. `+`로 이어 붙이고 `byte_slice`로 자르지만, 모듈에 할당자가 없으므로 어느 결과에도 이름을 붙일 수 없습니다 — 연결은 반환만, 부분문자열은 반환이나 비교만 할 수 있습니다. |
 | **배열** | 읽기 전용으로 빌린 파라미터, `len(xs)`, 경계 검사하는 `xs[i]` — 그래서 인덱싱하는 함수는 `-> T!`여야 합니다. 반환은 `result <n>`으로 길이를 정한 뒤 `result[i] = e`로 씁니다. |
 | **에러** | `-> T!`, `error NAME = N`, `fail NAME`. `try f(x)`는 피호출자의 실패를 그대로 올려 보냅니다 |
 | **여러 결과** | export 함수의 `out` 파라미터 |
@@ -392,17 +393,17 @@ export 표에 나타나지 않습니다.
 
 ## 검증 현황
 
-`main`에서, 고정된 툴체인으로 Windows x64에서 측정한 것입니다. CI는 두 잡에서 `fmt`, `clippy`,
-테스트 스위트를 돌립니다. 수용 테스트가 실제로 실행되는 `windows-latest`가 정본이고,
+`main`에서, 고정된 툴체인으로 Windows x64에서 측정한 것입니다. CI는 모든 PR과 `main` 푸시마다 두
+잡에서 `fmt`, `clippy`, 테스트 스위트를 돌립니다. 수용 테스트가 실제로 실행되는 `windows-latest`가 정본이고,
 `ubuntu-latest`는 플랫폼 독립 프런트엔드를 컴파일하는 보험입니다.
 
 | 호스트 경로 | 결합 방식 | 게이트 | 어디서 도는가 |
 |---|---|---|---|
-| Rust 오라클(`kernel32`) | `LoadLibraryW` | 수용 A–C | CI, 매 푸시 |
-| C 호스트, MSVC — [`hosts/c-host`](hosts/c-host/README.md) | `LoadLibrary` + `GetProcAddress` | `MATHLESS_GATE_D` | CI, 매 푸시 |
-| C 호스트, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + `.lib` | `MATHLESS_GATE_D` | CI, 매 푸시 |
-| Object Pascal 호스트, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | `.pas` 유닛, x64 | `MATHLESS_GATE_FPC_HOST` | CI, 매 푸시 |
-| 생성된 `.pas` 전부 컴파일(Free Pascal) | — | `MATHLESS_GATE_FPC` | CI, 매 푸시 |
+| Rust 오라클(`kernel32`) | `LoadLibraryW` | 수용 A–C | CI |
+| C 호스트, MSVC — [`hosts/c-host`](hosts/c-host/README.md) | `LoadLibrary` + `GetProcAddress` | `MATHLESS_GATE_D` | CI |
+| C 호스트, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + `.lib` | `MATHLESS_GATE_D` | CI |
+| Object Pascal 호스트, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | `.pas` 유닛, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
+| 생성된 `.pas` 전부 컴파일(Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
 | Delphi 호스트, 진짜 `dcc64`(`bds.exe -b` 경유) | `.pas` 유닛 | `MATHLESS_GATE_DELPHI` | **로컬에서만** |
 | C# | — | — | 아직 검증하지 않음 |
 
@@ -510,7 +511,7 @@ import하는 Microsoft Visual C++ 런타임이 필요합니다 — [정직한 �
 <summary><b>어떤 호스트가 쓸 수 있나요?</b></summary>
 
 C 함수를 부를 수 있는 호스트라면 어느 것이든 모듈에 결합할 수 있습니다. 경계가 C ABI이기 때문입니다.
-**검증된** 범위는 그보다 좁고 [검증 현황](#검증-현황)에 있습니다: C(두 가지 방식), 매 푸시마다
+**검증된** 범위는 그보다 좁고 [검증 현황](#검증-현황)에 있습니다: CI에서 C(두 가지 방식)와
 Object Pascal, 로컬 게이트에서 진짜 Delphi. C#은 아직 검증하지 않았습니다.
 
 </details>

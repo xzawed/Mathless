@@ -211,7 +211,7 @@ int main(void) {
 ```
 
 Built with `cl /nologo /W4 /WX /std:c11 app.c` and run beside `discount.dll`: prints `90.0`.
-This is the path [`hosts/c-host`](hosts/c-host/README.md) gates on every push.
+This is the path [`hosts/c-host`](hosts/c-host/README.md) gates in CI.
 
 </details>
 
@@ -301,8 +301,9 @@ Every row below is copied from a header `mlc` generated from the [examples](exam
 | `export fn how_many(flags: [bool]) -> i32` | `int32_t mlx_how_many(const bool* flags, int32_t flags_len)` |
 | `export fn allocate(stock: [i32], want: i32) -> [i32]!` | `int32_t mlx_allocate(const int32_t* stock, int32_t stock_len, int32_t want, int32_t* ml_buf, int32_t ml_cap, int32_t* ml_needed)` |
 
-- A **fallible** function (`-> T!`) returns an `int32_t` status, and its value goes through
-  `out_value`, always the last parameter.
+- A **fallible** function (`-> T!`) returns an `int32_t` status. A scalar result goes through
+  `out_value`, always the last parameter; a string or array result goes into the host's buffer
+  through `ml_buf`, `ml_cap` and `ml_needed` instead.
 - An **array parameter** arrives as a borrowed pointer plus a length the compiler appends, so one
   `.mls` parameter becomes two C parameters.
 - `bool` is one byte on both sides. In Delphi that is `Boolean`, never `LongBool`.
@@ -320,7 +321,7 @@ Every row below is copied from a header `mlc` generated from the [examples](exam
 Negative values are reserved for the ABI; a module never invents one. A host may treat any
 negative value it does not know as "the call failed for a reason this host predates". A
 generated header defines the negative codes its own module can return, `ML_ST_OK` lives in the
-hand-written [`runtime/ml_abi.h`](runtime/README.md), and [docs/HOST_ABI.md](docs/HOST_ABI.md) is
+hand-written [`runtime/ml_abi.h`](runtime/ml_abi.h), and [docs/HOST_ABI.md](docs/HOST_ABI.md) is
 the reference for every reserved code.
 
 ### Strings and arrays: the caller allocates
@@ -383,7 +384,7 @@ Neither helper reaches the export table.
 | **Control flow** | `if`, `while`, `return`. There is no `else`, `for`, `break` or `continue` yet. |
 | **Operators** | `+ - * /`, `%` on `i32`, comparisons, unary `-` and `!`, short-circuit `&&` and `\|\|` |
 | **Conversions** | Explicit `as` between the numeric types; `i32 as string` renders a number |
-| **Strings** | Parameters and `-> string!` returns. `==` and `!=` compare bytes. `+` concatenates, but only a `return` may hold the result, since the module has no allocator. |
+| **Strings** | Parameters and `-> string!` returns. `==` and `!=` compare bytes. `+` concatenates and `byte_slice` cuts, but neither result can be named, since the module has no allocator: a concatenation can only be returned, and a slice returned or compared. |
 | **Arrays** | Read-only borrowed parameters; `len(xs)`; bounds-checked `xs[i]`, so a function that indexes must be `-> T!`. Returned with `result <n>`, then `result[i] = e`. |
 | **Errors** | `-> T!`, `error NAME = N`, `fail NAME`; `try f(x)` passes a callee's failure straight up |
 | **Several results** | `out` parameters on exported functions |
@@ -401,17 +402,17 @@ including what does **not** compile.
 
 ## Status
 
-Measured on `main`, on Windows x64 with the pinned toolchain. CI runs `fmt`, `clippy` and the
-test suite on two jobs: `windows-latest`, where the acceptance tests actually execute, and
+Measured on `main`, on Windows x64 with the pinned toolchain. On every pull request and every
+push to `main`, CI runs `fmt`, `clippy` and the test suite on two jobs: `windows-latest`, where the acceptance tests actually execute, and
 `ubuntu-latest`, which compiles the platform-independent frontend as insurance.
 
 | Host path | How it binds | Gate | Where it runs |
 |---|---|---|---|
-| Rust oracle (`kernel32`) | `LoadLibraryW` | acceptance A–C | CI, every push |
-| C host, MSVC — [`hosts/c-host`](hosts/c-host/README.md) | `LoadLibrary` + `GetProcAddress` | `MATHLESS_GATE_D` | CI, every push |
-| C host, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + the `.lib` | `MATHLESS_GATE_D` | CI, every push |
-| Object Pascal host, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | the `.pas` unit, x64 | `MATHLESS_GATE_FPC_HOST` | CI, every push |
-| Every generated `.pas` compiles (Free Pascal) | — | `MATHLESS_GATE_FPC` | CI, every push |
+| Rust oracle (`kernel32`) | `LoadLibraryW` | acceptance A–C | CI |
+| C host, MSVC — [`hosts/c-host`](hosts/c-host/README.md) | `LoadLibrary` + `GetProcAddress` | `MATHLESS_GATE_D` | CI |
+| C host, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + the `.lib` | `MATHLESS_GATE_D` | CI |
+| Object Pascal host, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | the `.pas` unit, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
+| Every generated `.pas` compiles (Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
 | Delphi host, real `dcc64` (through `bds.exe -b`) | the `.pas` unit | `MATHLESS_GATE_DELPHI` | **local only** |
 | C# | — | — | not verified yet |
 
@@ -525,8 +526,8 @@ obfuscation are later stages (P1 and P2) and are not implemented. See [Protectio
 <summary><b>Which hosts can use it?</b></summary>
 
 Any host that can call a C function can bind to the module, because the C ABI is the boundary.
-What is **verified** is narrower and is listed under [Status](#status): C (two ways), Object
-Pascal on every push, and real Delphi in a local gate. C# is not verified yet.
+What is **verified** is narrower and is listed under [Status](#status): C (two ways) and Object
+Pascal in CI, and real Delphi in a local gate. C# is not verified yet.
 
 </details>
 

@@ -53,8 +53,9 @@ MATHLESS_GATE_DELPHI=require cargo test -p ml_oracle --test delphi_host -- --noc
 
 `require` turns a missing compiler into a failure instead of a skip, and that is how this
 host was verified. **CI does not set it, and cannot**: the runner has neither Delphi nor an
-interactive desktop session. A Delphi that is installed but unlicensed does not skip: its IDE
-build waits on the desktop until the 300-second liveness deadline fails the test (§9-76).
+interactive desktop session. While the install with the revoked licence was still present, the
+test did not skip: the IDE build made no progress and the 300-second liveness deadline failed
+it, twice (§9-76.5). What the IDE was waiting for was never seen.
 
 ## What it checks
 

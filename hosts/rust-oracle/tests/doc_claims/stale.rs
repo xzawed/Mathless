@@ -147,11 +147,23 @@ fn no_document_says_the_generated_unit_is_unbuilt_while_the_gates_build_it() {
 ///
 /// Why: three items said "you cannot" — string return, `try` on exports, non-ASCII literals —
 /// while the same file documented them. Each denial is checked against its evidence. (#275)
+/// The string row's first needle was the old wording only, so the input item kept denying a
+/// return in new words for months; the input items for strings and arrays both did (§9-76).
 #[test]
 fn the_language_reference_does_not_deny_what_it_documents() {
     let lang = flatten_prose(&read("docs/LANGUAGE.md"));
     for (evidence, denial, what) in [
         ("-> string! 반환", "파라미터 위치 전용", "string return"),
+        (
+            "-> string! 반환",
+            "반환·지역 변수·out은 거부한다",
+            "string return",
+        ),
+        (
+            "배열 반환 export fn schedule",
+            "반환·지역·리터럴·중첩·out은 거부한다",
+            "array return",
+        ),
         (
             "export도 try로 부를 수 있다",
             "v1의 피호출자는 내부 fn만",

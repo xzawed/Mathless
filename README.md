@@ -385,7 +385,7 @@ Neither helper reaches the export table.
 | **Operators** | `+ - * /`, `%` on `i32`, comparisons, unary `-` and `!`, short-circuit `&&` and `\|\|` |
 | **Conversions** | Explicit `as` between the numeric types; `i32 as string` renders a number |
 | **Strings** | Parameters and `-> string!` returns. `==` and `!=` compare bytes. `+` concatenates and `byte_slice` cuts, but neither result can be named, since the module has no allocator: a concatenation can only be returned, and a slice returned or compared. |
-| **Arrays** | Read-only borrowed parameters; `len(xs)`; bounds-checked `xs[i]`, so a function that indexes must be `-> T!`. Returned with `result <n>`, then `result[i] = e`. |
+| **Arrays** | Read-only borrowed parameters; `len(xs)`; bounds-checked `xs[i]`, so a function that indexes must be `-> T!`. Returned by declaring the length first, `result n`, then writing `result[i] = e`; the function has no `return`. |
 | **Errors** | `-> T!`, `error NAME = N`, `fail NAME`; `try f(x)` passes a callee's failure straight up |
 | **Several results** | `out` parameters on exported functions |
 | **Constants** | `const` stays inside the module; `export const` is an `i32` the header names `ML_<MODULE>_CONST_<NAME>`, and the fingerprint covers it |

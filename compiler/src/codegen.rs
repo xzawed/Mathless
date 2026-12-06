@@ -701,7 +701,8 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             // buffer, which `result[i] = v` fills. Typeck refuses the statement, so reaching
             // here means the IR was built by hand with a shape the surface cannot express.
             RetAbi::ArrayOut(_) => unreachable!(
-                "`return <expr>` in an array-returning function -- typeck refuses it, because                  the value is the caller's buffer"
+                "`return <expr>` in an array-returning function -- typeck refuses it, because \
+                 the value is the caller's buffer"
             ),
             // A string return IS the write into the caller's buffer.
             RetAbi::StringOut => match &e.kind {
@@ -760,7 +761,11 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 // writes no out-param, and `needed` is one.
                 let _ = writeln!(out, "{pad}return {code};");
             } else {
-                // Unreachable from source — `fail` requires a fallible function.
+                // An array return (`RetAbi::ArrayOut`). Like a string return its body returns
+                // the status directly, and typeck allows `fail` only BEFORE `result`, so
+                // neither the buffer nor `ml_needed` has been written yet (SPEC-array-return
+                // B6; mlprobe, §9-76: status 7, `needed` still at its -7 canary). A plain
+                // function never gets here — `fail` requires `-> T!`.
                 let _ = writeln!(out, "{pad}return {code};");
             }
         }
@@ -840,11 +845,7 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             // The host contract is that the pointer is valid for the duration of the call
             // (D16); a NULL is undefined behaviour here exactly as it already is for
             // `out_value` (SPEC-out-params section 5.1 — inherited, not introduced).
-            let _ = writeln!(
-                out,
-                "{pad}unsafe {{ *{name} = {}; }}",
-                emit_expr(value, cx)
-            );
+            let _ = writeln!(out, "{pad}unsafe {{ *{name} = {}; }}", emit_expr(value, cx));
         }
         IrStmt::Assign { name, value } => {
             // Reassign an in-scope `let mut`. Inside an `if` this mutates the OUTER binding,

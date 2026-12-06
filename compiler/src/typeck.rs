@@ -1504,6 +1504,17 @@ fn check_stmt(
             Ok(IrStmt::While { cond, body })
         }
         Stmt::Return(e) => {
+            // A function returning an array has no `return <value>`: its value IS the host's
+            // buffer, which `result[i] = v` fills (SPEC-array-return §2.4). The backend has no
+            // arm for one, so this is the only place that can refuse it — and an array
+            // parameter has exactly the type the check below would accept (§9-76).
+            if matches!(ret, IrType::Array(_)) {
+                return Err(TypeError::new(format!(
+                    "function '{fname}': a function returning an array has no `return <value>` \
+                     — its value is the host's buffer, which `result[i] = v` fills. Let the \
+                     body end instead"
+                )));
+            }
             let e = check_expr(e, scope, fname, sigs)?;
             if e.ty != ret {
                 return Err(TypeError::new(format!(

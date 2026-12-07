@@ -331,16 +331,19 @@ fn the_capacity_check_precedes_every_write() {
 
     assert!(
         needed < check,
-        "*ml_needed must be written BEFORE the capacity test: Q12's truncation row says the          host learns the size it needs, and returning first would deny it that"
+        "*ml_needed must be written BEFORE the capacity test: Q12's truncation row says the \
+         host learns the size it needs, and returning first would deny it that"
     );
     assert!(
         check < fill,
-        "the capacity test must come BEFORE the zero fill, or a truncated call has already          written into a buffer it just decided was too small"
+        "the capacity test must come BEFORE the zero fill, or a truncated call has already \
+         written into a buffer it just decided was too small"
     );
     assert!(fill < write, "the fill precedes the author's writes");
     assert!(
         rust.contains("if __n < 0 { 0 }") && rust.contains("if ml_cap < 0 { 0 }"),
-        "both negatives are clamped to zero rather than read as huge unsigned values          (§2.7, the _snprintf(count < 0) hazard):
+        "both negatives are clamped to zero rather than read as huge unsigned values \
+         (§2.7, the _snprintf(count < 0) hazard):
 {rust}"
     );
 }
@@ -429,7 +432,8 @@ fn the_header_states_the_element_unit_and_the_allocation_size() {
     );
     assert!(
         h.contains("sizeof"),
-        "and it must show the allocation size, because copying the string idiom          (malloc(*ml_needed)) under-allocates by sizeof(T):
+        "and it must show the allocation size, because copying the string idiom \
+         (malloc(*ml_needed)) under-allocates by sizeof(T):
 {h}"
     );
 }
@@ -468,7 +472,8 @@ fn the_delphi_unit_declares_the_triple() {
     assert!(unit.contains("ml_needed"), "{unit}");
     assert!(
         unit.to_lowercase().contains("element"),
-        "the unit must state the element unit too -- a Delphi host allocating by bytes          over-promises exactly as a C one does:
+        "the unit must state the element unit too -- a Delphi host allocating by bytes \
+         over-promises exactly as a C one does:
 {unit}"
     );
 }

@@ -257,7 +257,8 @@ fn the_delphi_fingerprint_does_not_rely_on_literal_type_inference() {
         let p = mlc::header::emit_delphi_unit(&ir, "m");
         assert!(
             p.contains(&format!("UInt64(${hash:016X})")),
-            "a fingerprint with the top bit set must be cast, not left to the compiler to              type — Free Pascal reads the bare literal as a negative Int64 and warns:
+            "a fingerprint with the top bit set must be cast, not left to the compiler to \
+             type — Free Pascal reads the bare literal as a negative Int64 and warns:
 {p}"
         );
     }

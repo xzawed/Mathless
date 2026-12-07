@@ -50,7 +50,7 @@ Free Pascal로 빌드한 호스트가 x64 모듈을 로드·호출한다).
 - 기본 LSP (진단만이라도)
 - 예제 2~3개 (비즈니스 룰, 계산, 상태 머신) — 셋 다 `examples/`에 있다(상태 머신은 `order.mls`)
 
-## Phase 4 — 두 번째 호스트
+## Phase 4 — 다음 호스트 (C#, D07 3차)
 
 - C# P/Invoke ⏳ 또는 C++ 헤더 — **C++는 헤더 컴파일까지 ✅**: 생성 헤더가 `cl /TP`로 컴파일된다
   (`hosts/rust-oracle/tests/c_host.rs`). 모듈을 부르는 C++ 호스트는 없다

@@ -613,7 +613,7 @@ fn every_module_building_test_is_windows_gated() {
 /// **No string literal in the Rust sources holds a collapsed line continuation.**
 ///
 /// Why: a script edit that eats a `\`-newline leaves the next line's indentation inside the
-/// string. Eight assertion messages and one `unreachable!` carried it unnoticed. (9-76, 9-77)
+/// string. Eight assertion messages and one `unreachable!` carried it unnoticed. (#349)
 #[test]
 fn no_rust_string_holds_a_collapsed_line_continuation() {
     // Runs that are meant: emitted C laid out for a reader, and the indented second line of a

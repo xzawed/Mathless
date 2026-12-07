@@ -403,10 +403,13 @@ fn a_real_delphi_host_loads_and_calls_the_module() {
     // This transcript IS the evidence, exactly as acceptance D's is.
     println!("{stdout}");
     assert!(
-        run.status.success() && stdout.contains("GATE_DELPHI_OK"),
+        run.status.success() && stdout.contains("PASCAL_HOST_OK"),
         "the Delphi host did not pass:\n{stdout}\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
+    // The host does not know which compiler built it, so it no longer names a gate (9-77.4).
+    // This test does: it reached here through dcc64 or `bds.exe -b`, never Free Pascal.
+    println!("GATE_DELPHI_OK");
 }
 
 #[test]
@@ -458,9 +461,17 @@ fn the_staged_host_exists_and_says_it_is_unverified() {
          No machine has run MATHLESS_GATE_DELPHI since 2026-12-07 (9-77): {}",
         host_dpr.display()
     );
+    // The host's markers must not name a compiler's gate: Free Pascal builds this file in CI,
+    // and until 2026-12-07 every CI log showed GATE_DELPHI_OK from that build (9-77.4).
     assert!(
-        text.contains("GATE_DELPHI_OK"),
+        text.contains("Writeln('PASCAL_HOST_OK')"),
         "the success marker is missing"
+    );
+    assert!(
+        !text.contains("Writeln('GATE_DELPHI"),
+        "the staged host prints a Delphi gate marker, but Free Pascal builds it in CI -- the \
+         gate's marker belongs to the test that ran the gate: {}",
+        host_dpr.display()
     );
 }
 

@@ -6,8 +6,8 @@
 > 진행(2026-08-31 실측): **W0~W7 ✅** · **STEP1 CLI ✅** · **W8~W17 ✅**. 아래 "W7 이후" 표가 정본이다 —
 > D17 에러 경로 · `let` · `i32` · `let mut` · 수용 D(C 호스트) · `while` · 단항 · `&&`/`||` ·
 > 내부 함수와 호출 · `as`까지 전부 머지됐다. (이 줄이 W10에서 멈춰 있었다 — 2026-08-31 정정.)
-> **수용 A/B/C 완료 + D는 C 호스트로 통과**(2026-08-29). **Delphi는 로컬 게이트로 검증했으나 지금은 돌릴 머신이 없다**
-> (`MATHLESS_GATE_DELPHI`, 아래 게이트/블로커) — X1로 남았다.
+> **수용 A/B/C 완료 + D는 C 호스트로 통과**(2026-08-29). **Phase 1은 2026-12-07에 완료됐다** — D14가 C + Object
+> Pascal(Free Pascal)로 번복되어 두 호스트가 모두 CI 게이트이고, Delphi는 호환 목표다(아래 게이트/블로커, §9-78).
 > 테스트 수·CI 구성의 정본은 `docs/STATUS.md`다(여기 숫자를 복제하면 곧 낡는다 — 실제로 두 번 낡았다).
 > 잔여 작업 목록의 정본은 `docs/STATUS.md` §9(**▶ 여기서 시작한다** 블록)다.
 >
@@ -63,12 +63,13 @@ W0~W7은 원래 SPEC의 계획이었다. 아래는 그 뒤에 **별도 SPEC + �
 
 ## 게이트/블로커
 
-- ~~**BLOCKED (툴체인)**~~ → **C 쪽 해소(2026-08-29).** 실제 원인은 툴체인 부재가 아니라 **PATH 미설정**이었다: MSVC Build Tools 2022가 이미 설치돼 있었고(`cl` 19.44 / `dumpbin` / `link`) `vcvars64.bat`으로 잡으면 동작한다. 수용 D는 C 호스트로 닫혔다(`hosts/c-host/host.c`, W12). **Delphi(`dcc64`)는 여전히 미확보** — D14의 플래그십이므로 호스트 서사는 절반이다.
+- ~~**BLOCKED (툴체인)**~~ → **C 쪽 해소(2026-08-29).** 실제 원인은 툴체인 부재가 아니라 **PATH 미설정**이었다: MSVC Build Tools 2022가 이미 설치돼 있었고(`cl` 19.44 / `dumpbin` / `link`) `vcvars64.bat`으로 잡으면 동작한다. 수용 D는 C 호스트로 닫혔다(`hosts/c-host/host.c`, W12). **Delphi(`dcc64`)는 여전히 미확보** — 당시 D14의 플래그십이었으므로 호스트 서사는 절반이었다.
   **→ 그것도 닫혔다(2026-09-07 첫 실측, 2026-09-09 반복 가능한 로컬 게이트).** `dcc64`가 명령줄
   빌드를 거부하면 게이트가 `bds.exe -b`로 IDE 빌드를 부른다(`MATHLESS_GATE_DELPHI`).
   **그 게이트를 돌릴 머신이 이제 없다** — 러너에 Delphi도 대화형 세션도 없고, 2026-12-07부터 로컬에도
-  Delphi가 없다. `-Mdelphi`는 방언 에뮬레이션이라 대신하지 못한다. 현재 상태의 정본은 `docs/STATUS.md`다.
-  - 해소안 — **결정됨(2026-08-29): (b) MSVC Build Tools.** 기각: (a) Delphi/BDS CLI(`dcc64`) — 플래그십 호스트지만 설치 비용이 크고 C ABI 기준 검증이 먼저다, (c) MinGW/LLVM — rustc host triple이 `x86_64-pc-windows-msvc`라 CRT/링커 계열이 갈린다. **이 선택은 D22를 바꾸지 않는다**(D22 = 모듈 포맷에 "msvc"를 못박지 않음 / 이것 = Gate-D 검증용 호스트 툴체인).
+  Delphi가 없다. **그래서 D14가 번복됐다(2026-12-07)**: 두 번째 공식 호스트는 Free Pascal이고
+  (`MATHLESS_GATE_FPC_HOST`, CI), Delphi는 호환 목표다. 현재 상태의 정본은 `docs/STATUS.md`다.
+  - 해소안 — **결정됨(2026-08-29): (b) MSVC Build Tools.** 기각: (a) Delphi/BDS CLI(`dcc64`) — 당시 플래그십 호스트였지만 설치 비용이 크고 C ABI 기준 검증이 먼저다, (c) MinGW/LLVM — rustc host triple이 `x86_64-pc-windows-msvc`라 CRT/링커 계열이 갈린다. **이 선택은 D22를 바꾸지 않는다**(D22 = 모듈 포맷에 "msvc"를 못박지 않음 / 이것 = Gate-D 검증용 호스트 툴체인).
   - 설치 후 할 일: `hosts/`에 실제 C 호스트를 두고 산출 `.h`+`.dll`로 로드·호출(수용 D), `dumpbin /exports`로 자체 PE 리더 측정치를 교차 확인. 설치 전까지는 skip-게이트(툴체인 있을 때만 컴파일)로 준비만 한다.
 - W6 export 측정 도구가 없으면(dumpbin 미설치) llvm-objdump 또는 Rust PE 리더로 대체 — W0에서 확정.
 - **W4 필수(Grok 지적) — 처리됨(강화):** 초기에는 codegen이 마지막 문이 `return`이 아니면 거부했으나(`block_always_returns`), 이후 **typeck로 올려** "모든 경로 return"을 프런트엔드에서 강제한다(PR #20) — 진단이 소스에 가까워짐.

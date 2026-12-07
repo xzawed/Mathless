@@ -29,7 +29,7 @@
 - **CI 두 잡:** `windows-latest`가 **정본**(수용 A/B/C/D 실행, `MATHLESS_GATE_D=require`로 skip 금지),
   `ubuntu-latest`는 프런트엔드 보험(수용 테스트는 `cfg(windows)`라 거기선 컴파일되지 않는다).
   툴체인 핀 `rust-toolchain.toml` = 1.97.1.
-- **코드:** 비테스트 Rust(`compiler/src` + `hosts/rust-oracle/src`) + C·Delphi 호스트
+- **코드:** 비테스트 Rust(`compiler/src` + `hosts/rust-oracle/src`) + C·Object Pascal 호스트
   (`c-host` · `c-host-link` · `delphi-host`) + `runtime/ml_abi.h`, 그리고 테스트.
   `src`에 TODO/FIXME 없음. 서드파티 의존성 **0개**(`Cargo.lock`에 로컬 크레이트 둘뿐).
   > **세는 명령을 함께 적는다** — 구성을 안 적으면 다음 사람이 다른 것을 세고 "낡았다"고 판단한다
@@ -39,7 +39,8 @@
   > wc -l hosts/c-host/host.c hosts/c-host-link/host.c hosts/delphi-host/host.dpr | tail -1
   > find compiler/tests hosts/rust-oracle/tests -name '*.rs' | xargs wc -l | tail -1
   > ```
-- **수용 A/B/C/D 전부 통과.** **CI가 강제하는 호스트 게이트는 C와 Free Pascal 둘이고, 진짜 Delphi 게이트는 돌릴 머신이 없다**(2026-12-07부터)
+- **수용 A/B/C/D 전부 통과.** **D14의 공식 호스트 둘 — C와 Object Pascal(Free Pascal) — 이 모두 CI 게이트다**
+  (2026-12-07 D14 번복: Delphi 검증 수단이 사라져 두 번째 호스트가 Free Pascal이 됐다, §9-78)
   — MSVC로 빌드한 C11 호스트가 산출 DLL을
   `LoadLibrary`/`GetProcAddress`로 로드·호출한다(`hosts/c-host/host.c`, **로드하는 모듈 전부**에
   지문 게이트가 붙는다 — 개수는 `host.c`가 정본이라 여기 적지 않는다).
@@ -47,18 +48,14 @@
   > 체크 수는 호스트가 **실제로 찍은 줄**을 센다 — `grep -c '^  ok   '`. 소스의 `grep -c 'check('`는
   > 루프 안의 한 호출·정의부·주석까지 걸려 **다른 값**을 준다. 재현 명령을 적을 때는 그 명령을 실제로
   > 돌려 값을 옮긴다(경위는 [`history/status-1.md`](history/status-1.md)).
-  **Delphi는 2026-09-07에 처음 실측됐고**(§9-15 — 한 번, 손으로), **2026-09-09에 로컬 게이트가 됐다**(§9-20):
-  `dcc64`가 명령줄 빌드를 거부하면 게이트가 `bds.exe -b`로 IDE 빌드를 부르고, Community Edition이
-  그것은 막지 않았다. **마지막 초록은 2026-09-26이다**(§9-71). **2026-12-07부터 그 게이트를 돌릴 머신이
-  없다** — 라이선스가 파기됐고, Delphi는 제거하며 복구 계획이 없다(사용자, §9-77). 그날 설치는 남은 채
-  IDE 빌드가 300초 무진행으로 두 번 실패했다(§9-76.5). 게이트 코드와 `host.dpr`는 남긴다 — Delphi가 있는
-  사람은 돌릴 수 있다.
-  **Free Pascal은 CI 게이트다**(§9-21·§9-22): `MATHLESS_GATE_FPC`가 생성 유닛을, `MATHLESS_GATE_FPC_HOST`가
-  Pascal 호스트의 로드·호출을 `windows-latest`에서 required로 지킨다. **그러나 `-Mdelphi`는 방언
-  에뮬레이션이라 Delphi 게이트를 대신하지 못한다**(§9-23이 그 증거를 가장 선명하게 적는다 — `string`의
-  기본 뜻이 갈린다). **그 갈림은 이제 CI에서도 잰다(2026-09-25)** — 같은 호스트가 `-Mdelphiunicode`로 한 번
-  더 돌아 Delphi의 답(status 1)을 낸다. **CI에 도는 Delphi 게이트는 없고, 여기서 닫을 수도 없다** — 러너에 Delphi도
-  대화형 세션도 없다. 생성 `.pas`의 문구는 그 사실들을 함께 적는다.
+  **Object Pascal 쪽은 Free Pascal이 CI에서 지킨다**(§9-21·§9-22): `MATHLESS_GATE_FPC`가 생성 유닛 전부를,
+  `MATHLESS_GATE_FPC_HOST`가 Pascal 호스트의 로드·호출을 `windows-latest`에서 required로 지킨다. 같은 호스트가
+  `-Mdelphiunicode`로 한 번 더 돌아 `string`의 기본 뜻이 갈리는 지점(§9-23)도 잰다.
+  **Delphi는 호환 목표이고 공식 호스트가 아니다.** 2026-09-07에 처음 실측됐고(§9-15), 2026-09-09에 로컬
+  게이트가 됐으며(§9-20, `bds.exe -b`), **마지막 초록은 2026-09-26이다**(§9-71). 2026-12-07 라이선스가
+  파기되어 그 게이트를 돌릴 머신이 없다(§9-77). `-Mdelphi`는 방언 에뮬레이션이라 Delphi에 대해서는
+  아무것도 증명하지 않는다. 게이트 코드와 `host.dpr`는 남긴다 — Delphi가 있는 사람은 돌릴 수 있다.
+  생성 `.pas`의 문구는 그 사실들을 함께 적는다.
 - **코퍼스:** **예제 전부**의 헤더가 `cl /W4 /WX`로 컴파일되고(C11 한 번역 단위 + C++ `/TP` 헤더당
   한 TU), 그중 **일부**만 로드까지 되어 게이트를 통과한다. **두 수치가 다른 것은 의도적이다** —
   N1은 "헤더가 유효한 C인가"를 전부로 넓혔고, 동작은 여전히 Rust 오라클이 덮는다.
@@ -258,7 +255,6 @@
 >    귀속이 `i64` 타입이나 다른 후보를 가리키면 그때 SPEC을 쓴다.
 > 2. **작은 부채 — 한 PR씩**: §5-7(`ml_abi.h`에 `-2`·`-3`, 대조를 세 코드로) · §5-8(`-D warnings` — 방향은 사용자 결정).
 > 3. **작은 항목**: C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
-> 4. **외부**: `X1`·`X2` — Delphi가 있는 머신. 2026-12-07부터 없고 복구 계획도 없다(§9-77). 이 저장소 안에서는 닫히지 않는다.
 >
 > ⚠ **이 머신의 전체 게이트는 6회 중 2회 실패한다**(§9-63.5) — 실패를 보면 먼저 원인을 읽는다.
 > 강한 신호는 CI 두 잡이다.
@@ -283,13 +279,6 @@
 
 > **읽는 법.** "바로"는 *사용자 결정도 SPEC도 없이 오늘 시작할 수 있다*는 뜻이다.
 > 크기는 이 저장소의 기존 PR에 견준 것이다(#80 = 하루치 슬라이스, #113 = 반나절 수정).
-
-#### 외부 조건이 선행하는 것
-
-| # | 무엇 | 조건 |
-|---|---|---|
-| **X1** | **Delphi 검증 — D14의 나머지 절반** | **닫을 길이 없다.** CI 러너에는 Delphi도 대화형 세션도 없고, **2026-12-07부터는 로컬에도 Delphi가 없다** — 라이선스가 파기됐고, Delphi는 제거하며 복구 계획이 없다(사용자, §9-77). 실체는 2026-09-07에 측정됐고(§9-15), 로컬 게이트가 섰으며(§9-20: `dcc64`가 명령줄 빌드를 거부하면 `bds.exe -b`로 IDE 빌드), **마지막 초록은 2026-09-26이다**(§9-71). 그 뒤 생성 `.pas`의 변화는 Free Pascal만 본다. **D14가 Delphi를 공식 호스트로 지목한 것은 그대로다** — 바꿀지는 사용자 결정이다. **이 개발 PC를 자체 호스팅 러너로 쓰는 안은 쓰지 않는다**(2026-09-24, Grok 동의·사용자 확인 — 공개 저장소라 포크 PR이 그 러너에서 코드를 실행할 수 있다). **CI가 볼 수 있는 몫은 넓혔다**(2026-09-25, #306): FPC 호스트 게이트가 `-Mdelphiunicode`로 한 번 더 돌아 Delphi의 `string` 함정(§9-23)을 잰다 — 그래도 Free Pascal이므로 **X1은 닫히지 않는다**. 경위 → [`history/status-9.md`](history/status-9.md) |
-| **X2** | **생성 `.pas`의 Delphi 하류 게이트** | **X1과 같은 조건이다.** 생성 유닛은 FPC가 CI에서 컴파일하고(§9-11), Delphi는 로컬 게이트에서 컴파일했다(§9-15·§9-20, 마지막 2026-09-26 §9-71). **2026-12-07부터 Delphi 쪽을 돌릴 머신이 없다**(§9-77). 경위 → [`history/status-9.md`](history/status-9.md) |
 
 ## 9-N 세션 기록 — [`HISTORY.md`](HISTORY.md)로 옮겼다 (2026-09-22)
 

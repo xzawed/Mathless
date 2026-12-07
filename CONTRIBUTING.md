@@ -17,7 +17,8 @@ each item is what a gate actually shells out to.
 
 **Optional, and a skip-gate when absent:** **Free Pascal 3.2.2** (`winget install
 FreePascal.FreePascalCompiler`) compiles every generated `.pas` under `-Mdelphi -Sew`.
-It is **not** the Delphi gate — D14 names `dcc64`, and that arm has its own gate
+Free Pascal is D14's Object Pascal host in its own right (since 2026-12-07), and this gate says
+nothing about Delphi: real Delphi, a compatibility target now, has its own gate
 (`MATHLESS_GATE_DELPHI`, which needs a Delphi — never in CI, and on no machine since
 2026-12-07). This one proves only that the
 generated text is valid Object Pascal, the same kind of claim the C++ gate makes about the
@@ -29,7 +30,8 @@ gate can never quietly stop running there. Locally it skips, loudly, when fpc is
 x86_64 (the official win32.and.win64 installer; chocolatey's package delivers an
 i386-only fpc, which is why the windows job installs that file directly), so it has its
 own `MATHLESS_GATE_FPC_HOST` — and **CI sets that to `require` too**, so it prints
-`GATE_FPC_HOST_LOADBIND_OK` rather than skipping. It is not the Delphi gate either.
+`GATE_FPC_HOST_LOADBIND_OK` rather than skipping. This is D14's Object Pascal gate; it is not a
+Delphi gate either.
 
 Nothing else. The suite shells out to **no other tool** — no node, no python, no make. Third-party
 Rust dependencies are **zero** (`Cargo.lock` holds the two local crates and nothing more).
@@ -200,7 +202,8 @@ Never describe the protection as "impossible to reverse". The honest phrasing is
 
 **선택 사항이고, 없으면 skip-게이트다:** **Free Pascal 3.2.2**
 (`winget install FreePascal.FreePascalCompiler`)가 생성 `.pas` 전부를 `-Mdelphi -Sew`로
-컴파일한다. **Delphi 게이트가 아니다** — D14는 `dcc64`를 지목하고, 그 반쪽에는 별도 게이트가
+컴파일한다. Free Pascal은 그 자체로 D14의 Object Pascal 호스트이고(2026-12-07부터), 이 게이트는
+Delphi에 대해 아무것도 말하지 않는다 — 진짜 Delphi(이제 호환 목표)에는 별도 게이트가
 있다(`MATHLESS_GATE_DELPHI` — Delphi가 있어야 돌고, CI에서는 돌지 않으며, 2026-12-07부터는 돌릴 머신이 없다). 이쪽이 증명하는 것은
 **생성 텍스트가 유효한 Object Pascal인가**까지이며, C++ 게이트가 헤더에 대해 하는 주장과 같은 종류다. `MATHLESS_GATE_FPC=require`가 부재를 실패로 바꾸고,
 **CI는 그것을 설정한다** — windows 잡이 Free Pascal을 먼저 설치하므로 거기서는 게이트가 조용히
@@ -210,7 +213,7 @@ Never describe the protection as "impossible to reverse". The honest phrasing is
 (공식 win32.and.win64 설치본. chocolatey 패키지는 i386 전용 fpc를 깔기 때문에
 windows 잡이 그 파일을 직접 설치한다) **별도 변수 `MATHLESS_GATE_FPC_HOST`** 를 쓰고,
 **CI도 그것을 `require`로 설정한다** — skip이 아니라 `GATE_FPC_HOST_LOADBIND_OK`를 찍는다.
-이것도 Delphi 게이트가 아니다.
+이것이 D14의 Object Pascal 게이트이고, 이것도 Delphi 게이트는 아니다.
 
 그 외에는 없다. 스위트가 호출하는 **다른 도구는 하나도 없다** — node도, python도, make도. 서드파티
 Rust 의존성은 **0개**다(`Cargo.lock`에 로컬 크레이트 둘뿐).

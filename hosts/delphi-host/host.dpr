@@ -1,6 +1,9 @@
-{ Mathless Delphi host — the OTHER half of D14. Built in CI by Free Pascal only.
+{ Mathless Object Pascal host — the Object Pascal half of D14 (C + Object Pascal since
+  2026-12-07, 9-78). Built and run in CI by Free Pascal (MATHLESS_GATE_FPC_HOST).
 
-  STATUS: NO MACHINE RUNS THE REAL-DELPHI GATE. MATHLESS_GATE_DELPHI builds this file with
+  DELPHI IS A COMPATIBILITY TARGET, NOT AN OFFICIAL HOST, AND NO MACHINE RUNS THE REAL-DELPHI
+  GATE. Until 2026-12-07 D14 named Delphi; it was reversed because nothing could verify Delphi
+  any more. MATHLESS_GATE_DELPHI builds this file with
   dcc64 and runs it; a real Delphi last ran it on 2026-09-26, and it passed (9-71). On
   2026-12-07 the only Delphi licence was revoked and the install removed, with no plan to
   restore it (9-77). The gate is kept so that whoever has a Delphi can still run it. The
@@ -16,7 +19,7 @@
   Free Pascal 3.2.2 in -Mdelphi mode built and ran this file first, on 2026-09-07
   (GATE_DELPHI_OK) -- the first time any compiler had read it, and that run found a real
   defect in it, see GateOk below. FPC is NOT the Delphi verification: -Mdelphi is a dialect
-  emulation and D14 names dcc64. Delphi itself followed on 2026-09-07 by hand (9-15), and
+  emulation and only dcc64 verifies Delphi. Delphi itself followed on 2026-09-07 by hand (9-15), and
   the gate that repeats it arrived on 2026-09-09 (9-20).
 
   The last line this host prints is PASCAL_HOST_OK or PASCAL_HOST_REFUSED -- never a gate's
@@ -39,8 +42,8 @@
   WHAT IT IS MEANT TO PROVE, once it compiles and runs:
     - the GENERATED `.pas` units are valid Object Pascal and their declarations are
       correct, which is the half of D14 that `hosts/c-host` cannot speak to;
-    - a Delphi host reads the same values across the same C ABI as the C host does;
-    - the load-time gate (abi version + interface fingerprint) works from Delphi too.
+    - an Object Pascal host reads the same values across the same C ABI as the C host does;
+    - the load-time gate (abi version + interface fingerprint) works from Object Pascal too.
 
   HOW IT DIFFERS FROM THE C HOST, ON PURPOSE. `hosts/c-host` resolves every symbol
   with LoadLibrary/GetProcAddress, so a missing module is data it can report: it prints

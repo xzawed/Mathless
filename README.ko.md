@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/xzawed/Mathless/actions/workflows/ci.yml/badge.svg)](https://github.com/xzawed/Mathless/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/rust-1.97.1-orange?logo=rust&logoColor=white)
-![Status](https://img.shields.io/badge/status-Phase%201%20complete%20except%20Delphi-blue)
+![Status](https://img.shields.io/badge/status-Phase%201%20complete-blue)
 ![Target](https://img.shields.io/badge/target-Windows%20x64-informational)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue)
 
@@ -42,7 +42,7 @@
 
 > [!NOTE]
 > Mathless는 개발 중입니다. Phase 1 — 소스에서 실제 호스트가 호출하는 모듈까지 잇는 수직
-> 슬라이스 — 은 끝났고, Delphi 쪽에 문서화된 빈자리가 하나 있습니다. 표면 문법은 일부러
+> 슬라이스 — 은 끝났고, 공식 호스트 둘(C, Object Pascal)이 모두 CI에서 게이트됩니다. 표면 문법은 일부러
 > 작게 두었으며, 어디서 멈추는지는 [정직한 한계](#정직한-한계)에 그대로 적었습니다.
 
 ---
@@ -212,7 +212,7 @@ int main(void) {
 </details>
 
 <details>
-<summary><b>변형: Delphi / Object Pascal</b> — 생성된 <code>.pas</code> 유닛으로</summary>
+<summary><b>변형: Object Pascal (Free Pascal)</b> — 생성된 <code>.pas</code> 유닛으로</summary>
 
 ```pascal
 program app;
@@ -230,9 +230,10 @@ end.
 ```
 
 바로 이 프로그램을 Free Pascal 3.2.2(`fpc -Px86_64 -Mdelphi -Sew app.dpr`)로 컴파일했고 `90.0`과
-`100.0`을 출력했습니다. 이것은 Object Pascal이지 Delphi가 아닙니다. 진짜 Delphi(`dcc64`)에는
-[`hosts/delphi-host`](hosts/delphi-host/README.md)를 빌드하는 별도 게이트 `MATHLESS_GATE_DELPHI`가
-있고, 지금은 그것을 돌릴 머신이 없습니다 — [검증 현황](#검증-현황)을 보세요.
+`100.0`을 출력했습니다. 유닛은 Delphi 방언으로 쓰여 있어 Delphi는 호환 목표이지만 공식 호스트는
+아닙니다. 진짜 Delphi 게이트([`hosts/delphi-host`](hosts/delphi-host/README.md)의
+`MATHLESS_GATE_DELPHI`)는 2026-09-26에 마지막으로 통과했고 지금은 돌릴 머신이 없습니다 —
+[검증 현황](#검증-현황)을 보세요.
 
 </details>
 
@@ -242,7 +243,7 @@ end.
 |---|---|---|
 | `discount.dll` | 네이티브 모듈 — 규칙이 기계어가 된 것 | 애플리케이션과 함께 배포되어 실행 시점에 로드됩니다 |
 | `discount.h` | C 헤더: 선언, 인터페이스 지문, 에러·상수 매크로 | C·C++ 호스트가 컴파일할 때 |
-| `discount.pas` | Delphi import unit: 같은 선언을 `cdecl` external로 | Delphi·Object Pascal 호스트가 컴파일할 때 |
+| `discount.pas` | Object Pascal import unit(Delphi 방언): 같은 선언을 `cdecl` external로 | Object Pascal 호스트가 컴파일할 때 |
 | `discount.lib` | MSVC 임포트 라이브러리 | `GetProcAddress` 대신 링크하는 C 호스트 |
 
 ---
@@ -404,19 +405,24 @@ export 표에 나타나지 않습니다.
 | C 호스트, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + `.lib` | `MATHLESS_GATE_D` | CI |
 | Object Pascal 호스트, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | `.pas` 유닛, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
 | 생성된 `.pas` 전부 컴파일(Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
-| Delphi 호스트, 진짜 `dcc64`(`bds.exe -b` 경유) | `.pas` 유닛 | `MATHLESS_GATE_DELPHI` | **지금은 없음** — 마지막 통과 2026-09-26 |
+| Delphi, 진짜 `dcc64`(`bds.exe -b` 경유) — 호환 목표, 공식 호스트 아님 | `.pas` 유닛 | `MATHLESS_GATE_DELPHI` | **지금은 없음** — 마지막 통과 2026-09-26 |
 | C# | — | — | 아직 검증하지 않음 |
 
 - **수용 A, B, C, D가 모두 통과합니다.** 컴파일되고, 오라클이 호출하고, export·크기 프록시가 유지되고,
   실제 C 호스트가 같은 모듈을 로드합니다. 두 C 호스트는 먼저 모듈의 인터페이스 지문을 확인하고
   드리프트한 모듈을 거부합니다.
+- **공식 호스트 둘이 모두 CI에서 게이트됩니다.** 결정 D14의 공식 호스트는 C와 Object Pascal이고,
+  각각 CI가 require로 거는 게이트가 있습니다(C는 `MATHLESS_GATE_D`, Object Pascal은
+  `MATHLESS_GATE_FPC_HOST`). Delphi는 2026-12-07까지 두 번째 공식 호스트였고, 검증할 수단이 사라져
+  바뀌었습니다.
 - **모듈은 작습니다.** `discount`의 strip된 `no_std` 빌드는 약 9.0–9.5 KB입니다. 정확한 바이트 수는
   머신의 링커에 따라 달라서 측정값은 [docs/SECURITY.md](docs/SECURITY.md)가 보관합니다. 모듈은 선언한
   함수와 ABI가 정한 예약 심볼만 export하며, 자체 PE 리더에만 기대지 않도록 `dumpbin /exports`로
   교차 확인했습니다.
-- **CI가 Pascal 쪽에서 확인하는 것은 Delphi가 아니라 Object Pascal입니다.** Free Pascal의
-  `-Mdelphi`는 방언 에뮬레이션이고, 둘은 `string`이 무엇인지 같은 기본적인 것에서도 다릅니다 — 그래서
-  Delphi 게이트를 대신하지 못합니다. 그 게이트는 2026-09-26에 마지막으로 통과했고, 그 뒤 하나뿐이던
+- **Free Pascal은 Delphi에 대해 아무것도 증명하지 않습니다.** Free Pascal의 `-Mdelphi`는 방언
+  에뮬레이션이고, 둘은 `string`이 무엇인지 같은 기본적인 것에서도 다릅니다 — CI 호스트가
+  `-Mdelphiunicode`로 한 번 더 도는 것은 바로 그 차이를 재기 위해서입니다. 진짜 Delphi 게이트는
+  2026-09-26에 마지막으로 통과했고, 그 뒤 하나뿐이던
   Delphi 라이선스가 파기되어 설치를 지웠으므로 지금은 돌릴 머신이 없습니다. CI는 처음부터 돌릴 수
   없었습니다(Delphi도 대화형 세션도 없다). 그 뒤 `.pas` 생성기의 변경은 Free Pascal만 확인했습니다.
 
@@ -511,9 +517,9 @@ import하는 Microsoft Visual C++ 런타임이 필요합니다 — [정직한 �
 <summary><b>어떤 호스트가 쓸 수 있나요?</b></summary>
 
 C 함수를 부를 수 있는 호스트라면 어느 것이든 모듈에 결합할 수 있습니다. 경계가 C ABI이기 때문입니다.
-**검증된** 범위는 그보다 좁고 [검증 현황](#검증-현황)에 있습니다: CI에서 C(두 가지 방식)와
-Object Pascal. 진짜 Delphi는 2026-09-26까지 로컬 게이트로 검증했고, 지금은 그 게이트를 돌릴 머신이
-없습니다. C#은 아직 검증하지 않았습니다.
+**검증된** 범위는 그보다 좁고 [검증 현황](#검증-현황)에 있습니다: 공식 호스트 둘 — C(두 가지 방식)와
+Object Pascal(Free Pascal) — 이 CI에서 게이트됩니다. Delphi는 호환 목표로, 2026-09-26까지 로컬
+게이트로 검증했고 지금은 그 게이트를 돌릴 머신이 없습니다. C#은 아직 검증하지 않았습니다.
 
 </details>
 

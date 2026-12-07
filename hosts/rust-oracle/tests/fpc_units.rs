@@ -1,7 +1,9 @@
 //! Are the generated `.pas` units valid Object Pascal at all?
 //!
-//! **This is NOT the Delphi gate.** D14's Delphi arm needs `dcc64` — see `delphi_host.rs`,
-//! which is the test that drives it, and which runs locally rather than in CI. This
+//! **This is NOT the Delphi gate.** Delphi — a compatibility target since D14 was reversed
+//! (2026-12-07) — needs `dcc64`; see `delphi_host.rs`, which is the test that drives it, and
+//! which runs locally rather than in CI. The host test further down is D14's Object Pascal
+//! gate. This
 //! one asks a strictly smaller question, the same one the C++ gate asks of the header: does a
 //! compiler accept the text? Nothing here loads a module, calls a function, or observes the
 //! ABI, and a green run says nothing about Delphi.
@@ -258,9 +260,10 @@ fn every_generated_unit_is_valid_object_pascal() {
 
 /// Build and RUN `hosts/delphi-host/host.dpr` with Free Pascal, against real modules.
 ///
-/// **This is not the Delphi gate and must never be read as one.** D14 names `dcc64`;
-/// `-Mdelphi` is a dialect emulation. `delphi_host.rs` is the test that would close X1; CI
-/// cannot run it, and since 2026-12-07 no machine can (9-77).
+/// **This is D14's Object Pascal gate** (C + Object Pascal since 2026-12-07, 9-78). **It is not
+/// the Delphi gate and must never be read as one**: `-Mdelphi` is a dialect emulation.
+/// `delphi_host.rs` is the test that verifies Delphi, now a compatibility target; CI cannot run
+/// it, and since 2026-12-07 no machine can (9-77).
 ///
 /// This used to say the hazard the generated units warn about — a `UnicodeString` passed where
 /// `PAnsiChar` is expected, which compiles and silently matches nothing — "cannot be shown
@@ -480,8 +483,8 @@ fn the_staged_pascal_host_builds_and_calls_the_modules() {
     // meaning too — -Mdelphiunicode defines FPC_UNICODESTRINGS, and host.dpr expects status 0
     // only for `FPC AND NOT FPC_UNICODESTRINGS`, not for FPC alone (Delphi, which defines
     // neither, takes the status-1 branch). Measured 2026-09-25: this pass answers status 1, as
-    // Delphi does. So CI, which has no Delphi (X1), now sees the trap. It is still Free
-    // Pascal; `delphi_host.rs` remains what closes X1.
+    // Delphi does. So CI, which has no Delphi, now sees the trap. It is still Free Pascal;
+    // only `delphi_host.rs` speaks for Delphi.
     let uni_units = work.path().join("units-unicode");
     std::fs::create_dir(&uni_units).expect("create the -Mdelphiunicode unit dir");
     let uni_exe = work.path().join("host_unicode.exe");

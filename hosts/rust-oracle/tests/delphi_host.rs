@@ -1,4 +1,5 @@
-//! The Delphi half of D14 — gated here, never in CI.
+//! Real Delphi — a compatibility target since D14 was reversed (2026-12-07, 9-78). Gated here,
+//! never in CI. D14's Object Pascal host is Free Pascal, gated in CI by `fpc_units.rs`.
 //!
 //! **No machine runs this any more.** It last passed on 2026-09-26 (9-71); on 2026-12-07 the
 //! only Delphi licence was revoked and the install removed, with no plan to restore it (9-77).
@@ -98,7 +99,7 @@ fn dcc_can_compile(dcc: &Path) -> Result<(), String> {
     if text.contains("does not support command line compiling") {
         return Err(format!(
             "this dcc64 refuses command-line builds -- an EDITION limit, not a defect here. \
-             Community Edition compiles only from the IDE; D14 needs an edition whose dcc64 \
+             Community Edition compiles only from the IDE; this gate needs an edition whose dcc64 \
              builds from a command line. It exited {}: {}",
             out.status,
             text.trim()
@@ -185,8 +186,8 @@ fn a_real_delphi_host_loads_and_calls_the_module() {
     let Some(dcc) = dcc64() else {
         if std::env::var("MATHLESS_GATE_DELPHI").as_deref() == Ok("require") {
             panic!(
-                "MATHLESS_GATE_DELPHI=require but dcc64 was not found — the Delphi half of \
-                 D14 cannot be verified. Install RAD Studio / Delphi with the Win64 \
+                "MATHLESS_GATE_DELPHI=require but dcc64 was not found — Delphi, D14's \
+                 compatibility target, cannot be verified. Install RAD Studio / Delphi with the Win64 \
                  compiler, or unset the variable."
             );
         }

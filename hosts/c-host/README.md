@@ -30,11 +30,11 @@ against the **generated** headers, runs the resulting executable, and asserts on
 
 ## What it does NOT prove
 
-- **Anything about Delphi.** That arm has its own gate — `MATHLESS_GATE_DELPHI`, which
-  builds `hosts/delphi-host` with `dcc64` through the IDE (`bds.exe -b`). It last passed on
-  2026-09-26, and since 2026-12-07 no machine has a Delphi to run it; CI never had one. So of
-  D14's official pair, **C is the only half its own compiler gates today** (Free Pascal checks
-  the Delphi half only as far as `-Mdelphi` emulates it), and this host is what does that.
+- **Anything about the Object Pascal host or Delphi.** D14's official pair is C and Object
+  Pascal (since 2026-12-07). This host gates the C half; `hosts/delphi-host`, built by Free
+  Pascal (`MATHLESS_GATE_FPC_HOST`), gates the other. Delphi is a compatibility target with its
+  own gate, `MATHLESS_GATE_DELPHI`, which last passed on 2026-09-26; no machine has a Delphi
+  to run it now, and CI never had one.
 - Any C compiler other than MSVC, and any target other than Windows x64 (D22).
 - That a *third-party* host rejects an ABI major-version mismatch. This host does reject —
   `gate()` refuses on a version or fingerprint mismatch before the first call, on every

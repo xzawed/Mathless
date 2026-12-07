@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/xzawed/Mathless/actions/workflows/ci.yml/badge.svg)](https://github.com/xzawed/Mathless/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/rust-1.97.1-orange?logo=rust&logoColor=white)
-![Status](https://img.shields.io/badge/status-Phase%201%20complete%20except%20Delphi-blue)
+![Status](https://img.shields.io/badge/status-Phase%201%20complete-blue)
 ![Target](https://img.shields.io/badge/target-Windows%20x64-informational)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue)
 
@@ -43,8 +43,8 @@ that module over a plain **C ABI**. What you ship is the binary.
 
 > [!NOTE]
 > Mathless is in active development. Phase 1 — the vertical slice from source to a module a real
-> host calls — is complete, with one documented gap on the Delphi side. The surface is small on
-> purpose, and [Honest limits](#honest-limits) says exactly where it stops.
+> host calls — is complete, and both official hosts, C and Object Pascal, are gated in CI. The
+> surface is small on purpose, and [Honest limits](#honest-limits) says exactly where it stops.
 
 ---
 
@@ -216,7 +216,7 @@ This is the path [`hosts/c-host`](hosts/c-host/README.md) gates in CI.
 </details>
 
 <details>
-<summary><b>Variant: Delphi / Object Pascal</b> — through the generated <code>.pas</code> unit</summary>
+<summary><b>Variant: Object Pascal (Free Pascal)</b> — through the generated <code>.pas</code> unit</summary>
 
 ```pascal
 program app;
@@ -234,9 +234,10 @@ end.
 ```
 
 This exact program was compiled with Free Pascal 3.2.2 (`fpc -Px86_64 -Mdelphi -Sew app.dpr`)
-and printed `90.0` and `100.0`. That is Object Pascal, not Delphi. Real Delphi (`dcc64`) has
-its own gate, `MATHLESS_GATE_DELPHI` on [`hosts/delphi-host`](hosts/delphi-host/README.md), and
-no machine runs it now — see [Status](#status).
+and printed `90.0` and `100.0`. The unit is written in the Delphi dialect, so Delphi is a
+compatibility target, but it is not an official host: the real-Delphi gate
+(`MATHLESS_GATE_DELPHI` on [`hosts/delphi-host`](hosts/delphi-host/README.md)) last passed on
+2026-09-26 and no machine runs it now — see [Status](#status).
 
 </details>
 
@@ -246,7 +247,7 @@ no machine runs it now — see [Status](#status).
 |---|---|---|
 | `discount.dll` | The native module — your rules as machine code | Shipped with your application and loaded at run time |
 | `discount.h` | C header: declarations, the interface fingerprint, error and constant macros | A C or C++ host, at compile time |
-| `discount.pas` | Delphi import unit: the same declarations as `cdecl` externals | A Delphi or Object Pascal host, at compile time |
+| `discount.pas` | Object Pascal import unit (Delphi dialect): the same declarations as `cdecl` externals | An Object Pascal host, at compile time |
 | `discount.lib` | MSVC import library | A C host that links instead of calling `GetProcAddress` |
 
 ---
@@ -413,23 +414,27 @@ push to `main`, CI runs `fmt`, `clippy` and the test suite on two jobs: `windows
 | C host, MSVC — [`hosts/c-host-link`](hosts/c-host-link/README.md) | `#include` + the `.lib` | `MATHLESS_GATE_D` | CI |
 | Object Pascal host, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | the `.pas` unit, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
 | Every generated `.pas` compiles (Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
-| Delphi host, real `dcc64` (through `bds.exe -b`) | the `.pas` unit | `MATHLESS_GATE_DELPHI` | **nowhere now** — last passed 2026-09-26 |
+| Delphi, real `dcc64` (through `bds.exe -b`) — a compatibility target, not an official host | the `.pas` unit | `MATHLESS_GATE_DELPHI` | **nowhere now** — last passed 2026-09-26 |
 | C# | — | — | not verified yet |
 
 - **Acceptance A, B, C and D all pass.** It compiles, the oracle calls it, the export and size
   proxies hold, and a real C host loads the same module. Both C hosts check the module's
   interface fingerprint first and refuse one that drifted.
+- **Both official hosts are gated in CI.** The two official hosts (decision D14) are C and Object
+  Pascal, and each has a required CI gate: `MATHLESS_GATE_D` for C, `MATHLESS_GATE_FPC_HOST` for
+  Object Pascal. Delphi was the second official host until 2026-12-07. It was replaced because
+  nothing could verify it any more.
 - **The module is small.** The stripped `no_std` build of `discount` is about 9.0–9.5 KB; the
   exact byte count depends on the machine's linker, so [docs/SECURITY.md](docs/SECURITY.md)
   keeps the measurements. It exports only the functions you declare plus the reserved symbols
   the ABI defines, cross-checked against `dumpbin /exports` so it does not rest on our own PE
   reader alone.
-- **What CI checks on the Pascal side is Object Pascal, not Delphi.** Free Pascal's `-Mdelphi`
-  is dialect emulation, and the two disagree on something as basic as what `string` means — so
-  it is not a stand-in for the Delphi gate. That gate last passed on 2026-09-26; since then the
-  only Delphi licence was revoked and the install removed, so no machine runs it, and CI never
-  could (no Delphi, no interactive session). Every change to the `.pas` generator since then
-  has been checked by Free Pascal alone.
+- **Free Pascal proves nothing about Delphi.** Free Pascal's `-Mdelphi` is dialect emulation,
+  and the two disagree on something as basic as what `string` means. The CI host also runs a
+  second time under `-Mdelphiunicode` to measure exactly that difference. The real-Delphi gate
+  last passed on 2026-09-26. Since then the only Delphi licence was revoked and the install
+  removed, so no machine runs it, and CI never could (no Delphi, no interactive session). Every
+  change to the `.pas` generator since then has been checked by Free Pascal alone.
 
 For current numbers, open decisions and the next piece of work, see
 [docs/STATUS.md](docs/STATUS.md).
@@ -527,9 +532,10 @@ obfuscation are later stages (P1 and P2) and are not implemented. See [Protectio
 <summary><b>Which hosts can use it?</b></summary>
 
 Any host that can call a C function can bind to the module, because the C ABI is the boundary.
-What is **verified** is narrower and is listed under [Status](#status): C (two ways) and Object
-Pascal in CI. Real Delphi was verified by a local gate until 2026-09-26, and no machine runs
-that gate now. C# is not verified yet.
+What is **verified** is narrower and is listed under [Status](#status). The two official hosts are
+both gated in CI: C (two ways) and Object Pascal (Free Pascal). Delphi is a compatibility target.
+A local gate verified it until 2026-09-26, and no machine runs that gate now. C# is not verified
+yet.
 
 </details>
 

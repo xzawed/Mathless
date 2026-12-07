@@ -136,7 +136,7 @@ fn the_c_headers_are_frozen() {
 
 #[test]
 fn the_delphi_units_are_frozen() {
-    // The corpus-wide pin for the binding of D14's flagship host.
+    // The corpus-wide pin for the binding of D14's Object Pascal host.
     //
     // It used to build each unit under a name of its own invention, `Mlx_<name>`, while
     // `mlc build` writes `unit <name>` into `<name>.pas` -- so the repository's only

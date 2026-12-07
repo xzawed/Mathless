@@ -1,6 +1,6 @@
 # ROADMAP
 
-구현은 문서의 열린 질문 중 MVP에 필요한 것만 닫은 뒤에 시작한다 — **그 게이트는 2026-08-28에 닫혔고(Q1~Q5 → D14~D18) Phase 1 구현이 진행 중이다.** 현재 상태의 정본은 [docs/STATUS.md](STATUS.md)다.
+구현은 문서의 열린 질문 중 MVP에 필요한 것만 닫은 뒤에 시작한다 — **그 게이트는 2026-08-28에 닫혔고(Q1~Q5 → D14~D18), Phase 1은 2026-12-07에 완료됐다.** 다음 작업과 현재 상태의 정본은 [docs/STATUS.md](STATUS.md)다.
 
 ## Phase 0 — 설계 고정 (완료)
 
@@ -11,7 +11,7 @@
 
 완료 조건: `OPEN_QUESTIONS.md`의 Q1~Q5가 닫힘. → **닫힘(2026-08-28, D14~D18)**. Phase 1 툴체인 결정 D19~D22 확정.
 
-## Phase 1 — 수직 슬라이스 (진행 중)
+## Phase 1 — 수직 슬라이스 (완료, 2026-12-07)
 
 목표: 한 호스트에서 모듈 로드 → 함수 호출.
 
@@ -21,23 +21,19 @@
 - 타입체크 ✅ (모든 경로 return·혼합 타입·예약어·중복 식별자 거부 포함)
 - 네이티브 출력 (IR → `no_std`/`extern "C"` Rust → `cargo` cdylib) ✅
 - C ABI 로더 (Rust kernel32 오라클) ✅
-- `mlc build` CLI → `.dll` + `.h`(C 헤더) + `.pas`(Delphi unit) + `.lib`(MSVC 임포트 라이브러리) **네 가지** 산출 ✅
-- **C 데모 호스트 ✅**(MSVC `cl`, `hosts/c-host/host.c` — 수용 D 통과) · Delphi 데모 앱 **✅ 게이트, 지금은 돌릴 머신 없음**(2026-09-09, §9-20 — `bds.exe -b`로 IDE 빌드를 불러 `MATHLESS_GATE_DELPHI`가 통과했다. 마지막 초록 2026-09-26, 2026-12-07부터 Delphi가 없다 — §9-77. CI에도 없다)
+- `mlc build` CLI → `.dll` + `.h`(C 헤더) + `.pas`(Object Pascal unit, Delphi 방언) + `.lib`(MSVC 임포트 라이브러리) **네 가지** 산출 ✅
+- **C 데모 호스트 ✅**(MSVC `cl`, `hosts/c-host/host.c` — 수용 D 통과) · **Object Pascal 데모 호스트 ✅**(Free Pascal, `hosts/delphi-host/host.dpr` — `MATHLESS_GATE_FPC_HOST`, CI) · Delphi는 호환 목표(2026-09-09 로컬 게이트 §9-20, 마지막 초록 2026-09-26, 2026-12-07부터 돌릴 머신 없음 — §9-77)
 
 완료 조건: `discount(price, vip)` 같은 함수를 모듈에서 호출.
 → 수용 A/B/C/**D 완료**(컴파일 · 오라클 로드·호출 · export/크기 보호 프록시 · **실제 C 호스트 로드**).
 
-**자동 게이트는 CI에 둘이다**: C(`MATHLESS_GATE_D`)와 **Object Pascal**(`MATHLESS_GATE_FPC_HOST` —
-Free Pascal로 빌드한 호스트가 x64 모듈을 로드·호출한다). **Delphi 자신은 로컬 게이트로 검증했지만
-지금은 돌릴 머신이 없다** — `MATHLESS_GATE_DELPHI`가 2026-09-09부터 반복 가능하게 통과했고(에디션이
-명령줄 빌드를 거부하면 `bds.exe -b`로 IDE 빌드를 부른다, §9-20), 마지막 초록은 2026-09-26이다.
-2026-12-07부터 Delphi가 없다(§9-77). **그 칸은 여기서 닫을 수 없다** — 러너에 Delphi도 대화형 세션도
-없다. `-Mdelphi`는 방언 에뮬레이션이라 대신하지 못한다.
+**D14의 두 호스트가 모두 CI 게이트다**: C(`MATHLESS_GATE_D`)와 **Object Pascal**(`MATHLESS_GATE_FPC_HOST` —
+Free Pascal로 빌드한 호스트가 x64 모듈을 로드·호출한다).
 
-> **그래서 Phase 1이 아직 "진행 중"인가.** 완료 조건(위 한 줄)은 **충족됐다.** 열어 두는 이유는
-> 하나뿐이다 — D14가 지목한 플래그십 호스트의 **CI 게이트**. 그 한 칸은 이 저장소 밖의 조건
-> (러너에 Delphi)이 풀려야 닫힌다. 언어 표면은 그동안 계속 넓어지고 있고, 그것은 Phase 1의
-> 완료 조건이 아니다.
+> **왜 2026-12-07에 닫혔나.** 완료 조건(위 한 줄)은 수용 D 때 이미 충족됐다. 열어 두었던 이유는 하나였다 —
+> D14가 지목한 플래그십 호스트 Delphi의 **CI 게이트**. 2026-12-07 Delphi 라이선스가 파기되어 그 게이트를
+> 돌릴 머신이 사라졌고, D14가 두 번째 호스트를 Free Pascal로 바꿨다(§9-78). 남은 칸이 없어졌다.
+> 언어 표면은 그동안 계속 넓어졌고, 그것은 Phase 1의 완료 조건이 아니었다.
 
 세부는 `docs/phase1/WBS.md`, 현재 상태·잔여 작업은 `docs/STATUS.md`.
 

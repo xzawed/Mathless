@@ -249,7 +249,8 @@ fn every_generated_unit_is_valid_object_pascal() {
         targets.join(" + ")
     };
     println!(
-        "GATE_FPC_OK: {example_count} generated units compiled with -Mdelphi -Sew at {} width(s), target {shown},          using {}",
+        "GATE_FPC_OK: {example_count} generated units compiled with -Mdelphi -Sew at {} width(s), target {shown}, \
+         using {}",
         passes.len(),
         fpc.display()
     );

@@ -390,7 +390,8 @@ fn a_real_delphi_host_loads_and_calls_the_module() {
         .collect();
     assert!(
         unexpected.is_empty(),
-        "dcc64 reported W1044 (Suspicious typecast of string to PAnsiChar) on a line this          host does not mark with `{{ ML_W1044 }}`. The marked ones are deliberate — they          demonstrate the spelling that is wrong but not silent — and an unmarked one is an          accidental cast, which is the encoding bug HOST_ABI.md's string rule 5 exists for.          If the new site is also deliberate, mark it:
+        "dcc64 reported W1044 (Suspicious typecast of string to PAnsiChar) on a line this \
+         host does not mark with `{{ ML_W1044 }}`. The marked ones are deliberate — they          demonstrate the spelling that is wrong but not silent — and an unmarked one is an          accidental cast, which is the encoding bug HOST_ABI.md's string rule 5 exists for.          If the new site is also deliberate, mark it:
 {unexpected:#?}"
     );
 

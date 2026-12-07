@@ -609,3 +609,104 @@ fn every_module_building_test_is_windows_gated() {
          is passing by checking almost nothing"
     );
 }
+
+/// **No string literal in the Rust sources holds a collapsed line continuation.**
+///
+/// Why: a script edit that eats a `\`-newline leaves the next line's indentation inside the
+/// string. Eight assertion messages and one `unreachable!` carried it unnoticed. (#349)
+#[test]
+fn no_rust_string_holds_a_collapsed_line_continuation() {
+    // Runs that are meant: emitted C laid out for a reader, and the indented second line of a
+    // diagnostic after an explicit `\n`. Each is (file, text before the run, text after it),
+    // written in two halves so this list does not hold the runs it excuses; and each must
+    // still be in its file, so an entry cannot outlive the line it was written for.
+    const MEANT: [(&str, &str, &str); 3] = [
+        (
+            "compiler/src/header.rs",
+            "return -1;",
+            "// built against a different interface",
+        ),
+        (
+            "compiler/src/main.rs",
+            "{msg}\\n",
+            "the module name is the input file's stem",
+        ),
+        (
+            "compiler/tests/iface_hash.rs",
+            "let bad = \"/* note",
+            "/* do not call */",
+        ),
+    ];
+    let mut found = Vec::new();
+    let mut files = 0;
+    for (rel, text) in every_file_ending_in(&[".rs"]) {
+        files += 1;
+        for (i, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            if MEANT
+                .iter()
+                .any(|(f, a, b)| *f == rel && line.contains(a) && line.contains(b))
+            {
+                continue;
+            }
+            if let Some(excerpt) = run_inside_a_string(line) {
+                found.push(format!("  {rel}:{}: {excerpt}", i + 1));
+            }
+        }
+    }
+    for (f, a, b) in MEANT {
+        assert!(
+            read(f).lines().any(|l| l.contains(a) && l.contains(b)),
+            "{f} no longer has the laid-out line MEANT excuses ({a:?} … {b:?}) — remove the entry"
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "{} string literal(s) hold a run of spaces where a `\\`-newline continuation collapsed: \
+         a script edit ate the backslash and the line break, and the next line's indentation \
+         became part of the text. Put the `\\` and the line break back:\n{}\nIf a run is meant \
+         (laid-out emitted code), add it to MEANT with the text on either side.",
+        found.len(),
+        found.join("\n")
+    );
+    assert!(
+        files >= 90,
+        "only {files} .rs files were read; the tree had 102 when this guard was written"
+    );
+}
+
+/// The first run of six or more spaces that follows a word and precedes more text inside a
+/// `"…"` on this line, shown with a little context; `None` if there is none. Inside means an
+/// odd number of unescaped quotes before it — a line-local test, which is what a collapsed
+/// continuation produces: the run lands on the line where the literal is being written.
+fn run_inside_a_string(line: &str) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut quotes = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' && (i == 0 || chars[i - 1] != '\\') {
+            quotes += 1;
+        }
+        // After a word, not after the opening quote: a run right after `"` is indentation the
+        // text means to carry (a usage line, a needle matched against indented source), and a
+        // collapsed continuation always follows the last word of the line it ended.
+        if chars[i] == ' ' && i > 0 && !matches!(chars[i - 1], ' ' | '"') && quotes % 2 == 1 {
+            let start = i;
+            while i < chars.len() && chars[i] == ' ' {
+                i += 1;
+            }
+            if i - start >= 6 && i < chars.len() {
+                let from = start.saturating_sub(24);
+                let to = (i + 24).min(chars.len());
+                let before: String = chars[from..start].iter().collect();
+                let after: String = chars[i..to].iter().collect();
+                return Some(format!("…{before}⟨{} spaces⟩{after}…", i - start));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    None
+}

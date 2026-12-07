@@ -39,7 +39,7 @@ that module over a plain **C ABI**. What you ship is the binary.
 | **You ship** | One native Windows x64 module (`.dll`) and thin bindings for the host — never the source |
 | **Your host does** | Loads the module and calls typed functions across the C ABI — the host is never rebuilt |
 | **At run time** | Native machine code and nothing else — no interpreter, no bytecode VM |
-| **Built for** | Native hosts: C, C++, Delphi, C# — [which are verified today](#status) |
+| **Built for** | Native hosts: C and C++ first, then Object Pascal, then C# — [which are verified today](#status) |
 
 > [!NOTE]
 > Mathless is in active development. Phase 1 — the vertical slice from source to a module a real
@@ -54,17 +54,19 @@ that module over a plain **C ABI**. What you ship is the binary.
   <img src="docs/assets/why.svg" width="100%" alt="Without Mathless a rule change means rebuilding and redeploying the whole host, or shipping the rule as readable, loosely typed script source. With Mathless the rule is edited in a typed language, compiled by mlc build into one native module, and loaded by a host whose binary does not change.">
 </p>
 
-Delphi and Object Pascal give you strong static types and native speed, inside a closed
-ecosystem with a dated story for extensions. Scripting languages solve the flexibility problem,
-but they are weak on typing and weaker still on protecting what you hand to a customer.
-Mathless takes the typed, native side and makes it loadable. Four commitments hold throughout,
+A native product has no safe way to take logic written outside it — by a customer, another
+team, or an AI — and run it. Rebuilding the host for every rule change is slow. Embedding a
+scripting language is flexible, but it is weak on typing and weaker still on protecting what
+you hand to a customer. Writing plugin DLLs in the host's own language means every plugin
+re-learns the boundary rules by hand. Mathless keeps the typed, native side and makes it
+loadable. Four commitments hold throughout,
 and the rest of this file is measured against them:
 
 | Commitment | What it means in practice |
 |---|---|
 | **Native only** | No default VM and no bytecode runtime. The module is machine code. |
 | **No source shipped** | What you distribute is a native shared library. The `.mls` stays on your build machine. |
-| **The C ABI is the one first-class boundary** | Per-language bindings are thin wrappers over it — which is why this is not a Delphi-only tool. |
+| **The C ABI is the one first-class boundary** | Per-language bindings are thin wrappers over it — no host language is privileged. |
 | **Protection is reported as cost, never as impossibility** | We measure the exported-symbol set, the stripped size and the absence of source in the artifact, and never translate those into "reversing difficulty". |
 
 ---
@@ -255,7 +257,7 @@ compatibility target, but it is not an official host: the real-Delphi gate
 ## Host integration
 
 <p align="center">
-  <img src="docs/assets/abi-hub.svg" width="100%" alt="A Mathless module exports plain C functions. C and C++ hosts bind through the generated header and import library or through LoadLibrary; Delphi and Object Pascal hosts bind through the generated import unit. C# and other C-FFI hosts use the same boundary but are not verified yet.">
+  <img src="docs/assets/abi-hub.svg" width="100%" alt="A Mathless module exports plain C functions. C and C++ hosts bind through the generated header and import library or through LoadLibrary; Object Pascal hosts bind through the generated import unit. C# and other C-FFI hosts use the same boundary but are not verified yet.">
 </p>
 
 Every module exports the functions you mark `export`, plus two reserved symbols, and nothing
@@ -307,7 +309,7 @@ Every row below is copied from a header `mlc` generated from the [examples](exam
   through `ml_buf`, `ml_cap` and `ml_needed` instead.
 - An **array parameter** arrives as a borrowed pointer plus a length the compiler appends, so one
   `.mls` parameter becomes two C parameters.
-- `bool` is one byte on both sides. In Delphi that is `Boolean`, never `LongBool`.
+- `bool` is one byte on both sides. In Object Pascal that is `Boolean`, never `LongBool`.
 
 ### Status codes
 
@@ -550,7 +552,7 @@ Mathless/
 │   ├── rust-oracle/     loads modules through kernel32; holds the acceptance tests and doc guards
 │   ├── c-host/          C11 host that binds at run time (LoadLibrary / GetProcAddress)
 │   ├── c-host-link/     C11 host that binds at link time (#include + .lib)
-│   └── delphi-host/     Delphi / Object Pascal host
+│   └── delphi-host/     Object Pascal host, built by Free Pascal (named from when Delphi was official)
 ├── runtime/             ml_abi.h — the reserved half of the C ABI, written as a contract
 ├── examples/            .mls programs the tests compile
 └── docs/                design, decisions, status and history

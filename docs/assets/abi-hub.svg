@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="644" viewBox="0 0 1200 644" role="img" aria-labelledby="title desc">
   <title id="title">One boundary for every host: the C ABI</title>
-  <desc id="desc">A Mathless module exports plain C functions. A C or C++ host binds through the generated .h header and either links the .lib import library or calls LoadLibrary. A Delphi or Object Pascal host binds through the generated .pas import unit. C# and other hosts that can call C functions use the same boundary but are not verified yet.</desc>
+  <desc id="desc">A Mathless module exports plain C functions. A C or C++ host binds through the generated .h header and either links the .lib import library or calls LoadLibrary. An Object Pascal host binds through the generated .pas import unit. C# and other hosts that can call C functions use the same boundary but are not verified yet.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#090E1D"/>
@@ -62,10 +62,10 @@
     <text x="60" y="412" font-size="14" fill="#94A3B8">LoadLibrary at run time</text>
   </g>
 
-  <!-- Delphi / Object Pascal host -->
+  <!-- Object Pascal host -->
   <g class="sans">
     <rect x="860" y="268" width="304" height="164" rx="18" fill="#0F172A" stroke="#F87171" stroke-opacity="0.7"/>
-    <text x="884" y="308" font-size="21" font-weight="700" fill="#FEE2E2">Delphi / Object Pascal</text>
+    <text x="884" y="308" font-size="21" font-weight="700" fill="#FEE2E2">Object Pascal</text>
     <rect x="884" y="326" width="170" height="32" rx="8" fill="#EF4444" fill-opacity="0.16"/>
     <text x="969" y="348" text-anchor="middle" class="mono" font-size="15" fill="#FECACA">.pas import unit</text>
     <text x="884" y="390" font-size="14" fill="#94A3B8">add the unit to uses;</text>

@@ -24,7 +24,6 @@
 | **Q12 / caller-allocates** | 가변 길이 데이터의 소유권 규약 — **호스트가 버퍼와 용량을 주고 모듈이 채운다.** 모듈은 할당하지 않는다 | `docs/HOST_ABI.md` "가변 길이 데이터" |
 | **프록시 (protection proxy)** | 보호를 **직접** 잴 수 없으므로 대신 재는 관측값. 무엇을 재는지는 정본이 열거한다. **"리버싱 난이도"로 환산하지 않는다** | `docs/SECURITY.md` |
 | **P0 / P1 / P2** | 보호 강도 단계 | `docs/SECURITY.md` |
-| **Galapagos** | Delphi 생태계가 바깥 흐름과 단절된 상태를 가리키는 표현 | `docs/COMPETITIVE.md` |
 
 ## 프로세스 — 이 저장소가 일하는 방식
 

@@ -427,12 +427,12 @@ int32_t mlx_basket_total(const int32_t* qty, int32_t qty_len,
 | 순위 | 호스트 | 방식 |
 |------|--------|------|
 | 1 | C / C++ | 직접 C ABI |
-| 1 | Delphi | `external` / cdecl 래퍼 |
+| 1 | Object Pascal (Free Pascal — Delphi는 호환 목표) | `external` / cdecl 래퍼 |
 | 2 | Rust | `extern "C"` |
 | 3 | C# | P/Invoke |
 | 4 | Python | ctypes/cffi |
 
-초기 공식 지원은 **Delphi + C** 두 개만 권장.
+초기 공식 지원은 **C + Object Pascal(Free Pascal)** 두 개다(D14 — 2026-12-07에 Delphi + C에서 번복됐다. Delphi는 호환 목표).
 
 ## 버전
 

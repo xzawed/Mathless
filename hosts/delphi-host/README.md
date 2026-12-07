@@ -81,8 +81,8 @@ before acceptance E closed it. Array input and array return are in the list belo
 ## One real difference from the C host
 
 `hosts/c-host` resolves every symbol with `LoadLibrary`/`GetProcAddress`. The generated `.pas`
-instead declares `external ML_MODULE`, which Delphi binds when the **program** loads. So a
-Delphi host cannot decline to start when a module is missing — the loader refuses first and
-the process never reaches `begin`. The fingerprint check is therefore written as *refuse to
+instead declares `external ML_MODULE`, which is bound when the **program** loads. So this
+host cannot decline to start when a module is missing — the loader refuses first and the
+process never reaches `begin` (measured in CI with Free Pascal: no output, exit `0xC0000135`). The fingerprint check is therefore written as *refuse to
 use*, not *refuse to load*. That difference between the two official hosts is worth knowing
 before anyone writes a binding for a third language.

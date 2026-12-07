@@ -19,6 +19,11 @@
   emulation and D14 names dcc64. Delphi itself followed on 2026-09-07 by hand (9-15), and
   the gate that repeats it arrived on 2026-09-09 (9-20).
 
+  The last line this host prints is PASCAL_HOST_OK or PASCAL_HOST_REFUSED -- never a gate's
+  name, because the host cannot tell which compiler built it. Until 2026-12-07 it printed
+  GATE_DELPHI_OK, so every CI log showed a Delphi marker from a Free Pascal build (9-77.4).
+  The test that ran a gate prints that gate's marker.
+
   The UnicodeString-vs-PAnsiChar hazard is no longer unmeasured: this file writes all three
   spellings on purpose and pins what each one sends (see the section near the end). That
   measurement corrected HOST_ABI.md rather than confirming it. It also showed the hazard is
@@ -225,7 +230,7 @@ begin
 
   if not GateOk(ExpectedAbi) then
   begin
-    Writeln('GATE_DELPHI_REFUSED');
+    Writeln('PASCAL_HOST_REFUSED');
     Halt(1);
   end;
   Check(True, 'discount.dll passed the abi + interface gate');
@@ -526,7 +531,7 @@ begin
 
   if Failures = 0 then
   begin
-    Writeln('GATE_DELPHI_OK');
+    Writeln('PASCAL_HOST_OK');
     Halt(0);
   end;
   Writeln('FAILURES: ', Failures);

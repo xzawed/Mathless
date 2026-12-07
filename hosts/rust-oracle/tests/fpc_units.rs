@@ -396,9 +396,17 @@ fn the_staged_pascal_host_builds_and_calls_the_modules() {
     // The transcript IS the evidence, exactly as acceptance D's is.
     println!("{stdout}");
     assert!(
-        out.status.success() && stdout.contains("GATE_DELPHI_OK"),
+        out.status.success() && stdout.contains("PASCAL_HOST_OK"),
         "the staged Pascal host did not pass under Free Pascal:\n{stdout}\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    // Until 2026-12-07 the host printed GATE_DELPHI_OK whichever compiler built it, so this
+    // Free Pascal run put a Delphi gate's marker in every CI log (9-77.4). The host now says
+    // only that its checks passed; a gate's marker is printed by the test that ran the gate.
+    assert!(
+        !stdout.contains("GATE_DELPHI"),
+        "a Free Pascal build printed a Delphi gate marker -- the CI log would read as a Delphi \
+         pass:\n{stdout}"
     );
     // Which branch of the `string` trap ran is the point of the second pass at the end, so
     // this pass says which one IT took.
@@ -506,9 +514,13 @@ fn the_staged_pascal_host_builds_and_calls_the_modules() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     println!("{stdout}");
     assert!(
-        out.status.success() && stdout.contains("GATE_DELPHI_OK"),
+        out.status.success() && stdout.contains("PASCAL_HOST_OK"),
         "the staged Pascal host did not pass under Free Pascal -Mdelphiunicode:\n{stdout}\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !stdout.contains("GATE_DELPHI"),
+        "a Free Pascal -Mdelphiunicode build printed a Delphi gate marker:\n{stdout}"
     );
     assert!(
         stdout.contains("string = UnicodeString (Delphi, or Free Pascal -Mdelphiunicode)")

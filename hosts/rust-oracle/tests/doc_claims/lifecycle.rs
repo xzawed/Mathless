@@ -216,12 +216,8 @@ fn no_document_says_a_closed_question_is_open() {
                     format!("Q{n}을 먼저 닫아야"),
                 ] {
                     // Every occurrence, not the first. `열려 있는 Q1` is a prefix of
-                    // `열려 있는 Q14`, so where the number ends the needle the next character
-                    // decides which question was named — and a line may hold both. Grok
-                    // raised this verifying the test: `find` returns one index, so a line
-                    // reading `열려 있는 Q11과 … 열려 있는 Q1` skipped the Q11 hit and never
-                    // looked further, passing a sentence that calls closed Q1 open. Planted
-                    // and confirmed green before the fix.
+                    // `열려 있는 Q14`, so the character after the needle decides which question
+                    // was named, and one line may hold both.
                     let real = flat.match_indices(&needle).any(|(at, _)| {
                         !(needle.ends_with(char::is_numeric)
                             && flat[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))

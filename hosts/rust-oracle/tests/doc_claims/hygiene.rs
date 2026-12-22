@@ -43,16 +43,10 @@ fn the_generated_header_does_not_deny_a_verification_that_exists() {
 /// the emitter, so a re-blessed golden cannot quietly accept it again. (#129)
 #[test]
 fn the_emitter_prefixes_error_constants_with_the_module() {
-    // Run the emitter and read WHAT IT WROTE. The first version of this test matched source
-    // text in header.rs instead — including a `format!` call character for character — and
-    // Grok showed it had a hole big enough to drive the regression through: leave
-    // `error_macro` defined but stop calling it, and every source-text assertion still
-    // passed while the emitted constants lost their prefix. It also failed on harmless
-    // changes (rustfmt wrapping the call, renaming the helper).
-    //
-    // Text generation needs no build, so this stays off `cfg(windows)` and the ubuntu job
-    // runs it. The module name is deliberately NOT one of the corpus names: the rule is
-    // being checked, not one fixture.
+    // Run the emitter and read WHAT IT WROTE. Matching source text in header.rs stayed green when
+    // `error_macro` was defined and no longer called, and went red when rustfmt wrapped a line.
+    // The module name is deliberately NOT one of the corpus names: the rule is checked, not one
+    // fixture. Text generation needs no build, so ubuntu runs this too.
     let ir = mlc::compile_to_ir(
         "error E_NEG = 3\n\
          error E_LATE = 4\n\
@@ -139,14 +133,9 @@ fn the_hand_written_abi_header_declares_every_reserved_symbol_the_compiler_emits
         );
     }
 
-    // It also TEACHES a naming rule, and that rule has to be the one the emitter follows.
-    // It did not: after Q14 renamed error constants, this file still told a third-party host
-    // author they would find `ML_ERR_<NAME>` in a generated header — while, four dozen lines
-    // lower, correctly describing `ML_<MODULE>_IFACE_HASH`. One hand-written contract
-    // teaching two naming rules is the exact state Q14 existed to remove.
-    //
-    // Derived from the emitter, not asserted as a literal: build a header and read the shape
-    // back out of it.
+    // It also TEACHES a naming rule, and it must be the one the emitter follows: after Q14 this
+    // file went on telling host authors to look for `ML_ERR_<NAME>`. The shape is read back out
+    // of an emitted header rather than asserted as a literal.
     let ir = mlc::compile_to_ir(
         "error E_NEG = 3\nexport fn take(x: f64) -> f64! { if x < 0.0 { fail E_NEG } return x }\n",
     )
@@ -347,13 +336,9 @@ fn the_link_host_never_resolves_a_symbol_by_name() {
              hosts/c-host already proves"
         );
     }
-    // And it really does call the module and the gate, rather than being an empty shell
-    // that trivially satisfies the check above.
-    // Both fingerprints, not one. This host links two modules, and until
-    // SPEC-qualified-iface-hash they exported the same `ml_iface_hash`, so "the host calls
-    // the fingerprint" was satisfied while `schedule` was called with no interface check at
-    // all — the linker chose which module the single call reached (STATUS §7-4). Naming both
-    // is what makes this guard say "every linked module is gated" rather than "a gate exists".
+    // And it really calls the module and the gate, rather than being an empty shell that satisfies
+    // the check above. BOTH fingerprints: this host links two modules, and one name would only say
+    // that a gate exists, not that every linked module is gated (STATUS §7-4).
     for expected in [
         "mlx_discount(",
         "ml_iface_hash_discount()",
@@ -486,14 +471,10 @@ fn no_test_creates_a_temp_directory_by_hand() {
 
     let root = repo_root();
     let mut offenders = Vec::new();
-    // RECURSIVE, and that is not incidental: `common/` is itself a subdirectory, so a
-    // top-level-only walk would miss a leaky helper copied into exactly the place a helper
-    // most plausibly goes. (Review named this; it was a hole, not a boundary.)
-    // `src/bin` is in scope, and that was measured the hard way: `mlprobe` landed in the same
-    // session as this guard, created its scratch tree by hand, and left 27 of them — in the
-    // one directory a `tests/`-only walk does not reach. A developer-run binary is the same
-    // kind of thing as a test for this purpose. Library code stages its own builds with its
-    // own documented cleanup (`emit.rs`), which is a different question this does not answer.
+    // RECURSIVE, because `common/` is a subdirectory and the likeliest place for a leaky helper.
+    // `src/bin` is in scope because a developer-run binary leaks the same way: `mlprobe` left 27
+    // trees where a `tests/`-only walk does not look. Library code is not: `emit.rs` stages its
+    // own builds with its own documented cleanup.
     let mut stack: Vec<PathBuf> = [
         "hosts/rust-oracle/tests",
         "compiler/tests",
@@ -529,13 +510,10 @@ fn no_test_creates_a_temp_directory_by_hand() {
                 helpers += 1;
                 continue;
             }
-            // A file that removes its own tree in a `Drop` has answered the question. Checked
-            // as a property, like the helper exemption above: a binary cannot import the test
-            // helper, so it has to carry its own, and what matters is that cleanup survives an
-            // unwind — not which type provides it.
-            // …and the Drop must actually REMOVE something. `impl Drop for` alone is too
-            // loose: a file with an unrelated Drop would be exempt without cleaning anything
-            // up. Review named that; it costs one more substring to close.
+            // A file that removes its own tree in a `Drop` has answered the question: a binary
+            // cannot import the test helper, and what matters is that cleanup survives an unwind.
+            // The Drop must actually REMOVE something — an unrelated `impl Drop for` alone would
+            // exempt the file.
             if text.contains(&drops_it) && text.contains(&removes) {
                 continue;
             }
@@ -596,15 +574,10 @@ fn every_module_building_test_is_windows_gated() {
                 !stmt.contains("unwrap_err") && !stmt.contains("is_err")
             })
         });
-        // The other way a test builds a module: spawning the CLI. `cli_temp_trees.rs` does
-        // that and calls neither entry point, so the library needles alone would have missed
-        // the very mistake this guard was written for — the plant caught that.
-        //
-        // `diagnostics.rs` spawns `mlc build` too and is correctly cross-platform, because it
-        // only ever asserts the build FAILED. The discriminator is that: take the text before
-        // each `.success()` on its line and see whether any of them lacks a `!`. Measured
-        // across the three files that spawn the CLI — two need a gate and have one, one does
-        // not and has none, no false positives either way.
+        // The other way a test builds a module: spawning the CLI, which neither entry point above
+        // sees. Only a test that expects SUCCESS needs the gate — `diagnostics.rs` spawns
+        // `mlc build` too and only asserts that it failed — so the discriminator is a `.success()`
+        // with no `!` before it on its line.
         let cli_expects_success = text.contains("CARGO_BIN_EXE_mlc")
             && text.contains("\"build\"")
             && text.lines().any(|l| {

@@ -83,6 +83,10 @@ else can. Say in your PR whether you ran it.
 3. **A crashed `mlc` leaves `%TEMP%\mlc-build-*` behind.** Normal runs clean up; a process that
    aborts (a deliberate stack-overflow probe, for instance) cannot. Harmless, and
    `docs/STATUS.md` §5-5 keeps it open rather than claiming it fixed.
+4. **An elevated Git Bash fails one test:** `a_rollback_that_cannot_undo_keeps_the_stage_and_the_only_copies`.
+   It withholds DELETE through an ACL, and `SeBackupPrivilege` / `SeRestorePrivilege`, enabled in
+   that shell's token, go around ACLs. Measured 2026-12-23: with the two disabled in a child
+   process, all 18 tests of that file pass. Run the suite from a shell that is not elevated.
 
 ### Where to start work
 

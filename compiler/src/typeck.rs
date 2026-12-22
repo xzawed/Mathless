@@ -1220,6 +1220,7 @@ fn check_try_call(
             // And the rest of what a plain `let` owes. A try-let binds a name like any other
             // binding form, so DP-L2 applies to it too — it was inserting straight into the
             // scope map, which let `let v = try g(v)` silently shadow the parameter `v`.
+            reject_companion_local(name, scope, fname)?;
             if fallible && name == "out_value" {
                 return Err(TypeError::new(format!(
                     "function '{fname}': local 'out_value' is reserved in a fallible function \
@@ -1674,6 +1675,7 @@ fn check_stmt(
                     crate::reserved::generated_prefix_reason(prefix)
                 )));
             }
+            reject_companion_local(name, scope, fname)?;
             // In a fallible fn, `out_value` names the synthesized D17 out-param.
             if fallible && name == "out_value" {
                 return Err(TypeError::new(format!(
@@ -1704,6 +1706,23 @@ fn check_stmt(
             })
         }
     }
+}
+
+/// A local may not be called `<array>_len` while `<array>` is an array parameter: codegen
+/// emits the bounds check and `len` as that bare name, so the local would stand in for the
+/// length the host passed (SPEC-array-input DP-A2). Exact case — the name lands in Rust.
+fn reject_companion_local(name: &str, scope: &Scope, fname: &str) -> Result<(), TypeError> {
+    let Some(array) = name.strip_suffix("_len") else {
+        return Ok(());
+    };
+    if !matches!(scope.get(array), Some((IrType::Array(_), _))) {
+        return Ok(());
+    }
+    Err(TypeError::new(format!(
+        "function '{fname}': local '{name}' is the name the compiler gives the length of the \
+         array parameter '{array}' — a local of that name would replace the length the host \
+         passed. Rename it"
+    )))
 }
 
 /// Collapse a `string` `+` tree into one flat, source-ordered [`IrExprKind::Concat`].

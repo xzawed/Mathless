@@ -128,6 +128,57 @@ fn a_companion_name_clash_is_rejected() {
     );
 }
 
+/// §2.2 for a LOCAL: the emitted bounds check reads `xs_len` by name, so a local of that
+/// name replaced the host's length — `pick` with a 1-element array and index 5 returned
+/// status 0 and a value from outside the array.
+#[test]
+fn a_local_cannot_take_an_array_companion_name() {
+    let err = compile_to_ir(
+        "export fn pick(xs: [i32], i: i32) -> i32! {\n\
+         \x20 let xs_len = 1000000\n\
+         \x20 return xs[i]\n\
+         }",
+    )
+    .unwrap_err();
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("length of the array parameter 'xs'"),
+        "the message should say what the name belongs to: {msg}"
+    );
+}
+
+/// The same name through the other binding form, `let … = try …`.
+#[test]
+fn a_try_let_cannot_take_an_array_companion_name() {
+    let err = compile_to_ir(
+        "fn g() -> i32! { return 1000000 }\n\
+         export fn pick(xs: [i32], i: i32) -> i32! {\n\
+         \x20 let xs_len = try g()\n\
+         \x20 return xs[i]\n\
+         }",
+    )
+    .unwrap_err();
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("length of the array parameter 'xs'"),
+        "the message should say what the name belongs to: {msg}"
+    );
+}
+
+/// The rule is about a companion that EXISTS. `<name>_len` beside a scalar, or with no such
+/// parameter at all, is an ordinary local.
+#[test]
+fn a_len_suffixed_local_is_legal_when_no_array_owns_it() {
+    compile_to_ir(
+        "export fn f(xs: [i32], n: i32) -> i32 {\n\
+         \x20 let n_len = n + 1\n\
+         \x20 let ys_len = len(xs)\n\
+         \x20 return n_len + ys_len\n\
+         }",
+    )
+    .expect("neither name is a companion");
+}
+
 /// §3.1: no implicit conversion at the index, the same rule as everywhere else (DP-I2).
 #[test]
 fn a_non_i32_index_is_rejected() {

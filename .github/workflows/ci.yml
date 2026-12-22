@@ -56,10 +56,11 @@ jobs:
     # "false-green" this job exists to kill).
     name: fmt + clippy + test (windows-latest)
     runs-on: windows-latest
-    # p90 over 40 successful runs was 5.1 min. The slowest of those was 12.8 min
-    # (Free Pascal installer cache miss, 2026-12-06). 15 is about 3× p90 and
-    # still above that run.
-    timeout-minutes: 15
+    # p90 over 60 successful runs was 5.3 min; the slowest, 12.8 min, was a Free Pascal
+    # installer cache miss (2026-12-06). The margin is for that case and not for p90: a job
+    # that hits this limit is cancelled, actions/cache saves only from a job that succeeds,
+    # so the re-run would miss again. 15 left two minutes over the one miss measured.
+    timeout-minutes: 30
     steps:
       # fetch-depth: 0 for the same reason as the linux job above — the slice index's PR
       # numbers are checked against `git log`, and a shallow clone has none.

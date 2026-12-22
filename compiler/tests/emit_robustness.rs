@@ -569,40 +569,96 @@ fn a_build_ignores_whatever_cargo_variables_are_already_set() {
 /// **SPEC-helper-check-propagation acceptance G(2): checked copies leave no dead code.**
 ///
 /// One helper is called from both kinds of body (it needs its plain body AND its checked copy),
-/// one only from a fallible body (its plain body would be dead). Built under an ambient
-/// `RUSTFLAGS=-D warnings`, any body nobody calls is a hard error. The prototype emitted a copy
-/// for every helper and kept every plain body, and `examples/discount4.mls` stopped building this
-/// way (measured). The snake_case names are deliberate: a non-snake_case user name trips
-/// `non_snake_case` under this flag today, which is recorded in the SPEC §5 and is not this
-/// test's subject.
-#[cfg(windows)]
+/// one only from a fallible body (its plain body would be dead). The prototype emitted a copy for
+/// every helper and kept every plain body (measured).
+///
+/// rustc's `dead_code` is the judge, so the emitted crate's own `allow` lines are removed first:
+/// with them in place no unused body could ever fail this.
 #[test]
-fn checked_copies_build_under_an_ambient_deny_warnings() {
-    let dir = common::TempOut::new("ckdw");
-    let src = dir.join("ckdw.mls");
-    std::fs::write(
-        &src,
+fn checked_copies_leave_no_dead_code() {
+    let rust = mlc::compile_to_rust(
         "fn sq(x: i32) -> i32 { return x * x }\n\
          fn cube(x: i32) -> i32 { return x * x * x }\n\
          export fn f(x: i32) -> i32! { return sq(x) + cube(x) }\n\
          export fn g(x: i32) -> i32 { return sq(x) }\n",
     )
-    .expect("write src");
-    let out = dir.join("out");
-    let r = std::process::Command::new(env!("CARGO_BIN_EXE_mlc"))
-        .args(["build".as_ref(), src.as_os_str()])
-        .arg("-o")
-        .arg(&out)
-        .env("RUSTFLAGS", "-D warnings")
-        .output()
-        .expect("run mlc");
+    .expect("compile");
+    let dir = common::TempOut::new("ckdw");
+    let check = |name: &str, body: &str| {
+        let src = dir.join(format!("{name}.rs"));
+        std::fs::write(&src, body).expect("write src");
+        std::process::Command::new("rustc")
+            .args(["--edition", "2021", "--crate-type", "cdylib"])
+            .args(["-C", "panic=abort", "-D", "dead_code", "--emit=metadata"])
+            .arg("--out-dir")
+            .arg(&*dir)
+            .arg(&src)
+            .output()
+            .expect("run rustc")
+    };
+    let bare: String = rust
+        .lines()
+        .filter(|l| !l.starts_with("#![allow("))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let r = check("ckdw", &bare);
     assert!(
         r.status.success(),
-        "a module with checked helpers must build under RUSTFLAGS=-D warnings:\n{}\n{}",
-        String::from_utf8_lossy(&r.stdout),
+        "a checked helper left a body nobody calls:\n{}",
         String::from_utf8_lossy(&r.stderr)
     );
-    assert!(out.join("ckdw.dll").exists(), "missing ckdw.dll");
+
+    // The judge must be able to say no, or the assertion above is decoration.
+    let dead = check("ckdw_dead", &format!("{bare}fn ml_fn_nobody() {{}}\n"));
+    assert!(
+        !dead.status.success() && String::from_utf8_lossy(&dead.stderr).contains("ml_fn_nobody"),
+        "rustc accepted a body nobody calls, so this test measures nothing:\n{}",
+        String::from_utf8_lossy(&dead.stderr)
+    );
+}
+
+/// **Legal Mathless builds whatever lint level the caller's `RUSTFLAGS` asks for** (STATUS §5-8).
+///
+/// `RUSTFLAGS=-D warnings` is a common CI setting and it reaches the generated crate. Measured
+/// before the crate-level `allow`: 41 of the 224 distinct sources this suite emits failed that
+/// way, on code the user is allowed to write. The module below holds one of each: a name that is
+/// not snake_case, a function nobody calls, a parameter nobody reads, a `let` nobody reads.
+///
+/// The per-lint row is why the `allow` names lint GROUPS: `allow(warnings)` does not outrank it.
+#[cfg(windows)]
+#[test]
+fn a_build_ignores_the_ambient_lint_level() {
+    let dir = common::TempOut::new("lint");
+    let src = dir.join("lint.mls");
+    std::fs::write(
+        &src,
+        "fn a__b(X: i32) -> i32 { return X }\n\
+         export fn netPrice(price: f64, note: i32) -> f64 {\n\
+         \x20 let unread = price * 2.0\n\
+         \x20 return price\n\
+         }\n",
+    )
+    .expect("write src");
+    for (i, flags) in ["-D warnings", "-D dead_code -D non_snake_case"]
+        .iter()
+        .enumerate()
+    {
+        let out = dir.join(format!("out{i}"));
+        let r = std::process::Command::new(env!("CARGO_BIN_EXE_mlc"))
+            .args(["build".as_ref(), src.as_os_str()])
+            .arg("-o")
+            .arg(&out)
+            .env("RUSTFLAGS", flags)
+            .output()
+            .expect("run mlc");
+        assert!(
+            r.status.success(),
+            "RUSTFLAGS={flags} stopped a legal module from building:\n{}\n{}",
+            String::from_utf8_lossy(&r.stdout),
+            String::from_utf8_lossy(&r.stderr)
+        );
+        assert!(out.join("lint.dll").exists(), "missing lint.dll");
+    }
 }
 
 /// A module name has a maximum length, and the boundary is checked from both sides.

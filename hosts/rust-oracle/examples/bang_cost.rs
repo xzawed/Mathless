@@ -76,9 +76,23 @@ mod windows {
     type Plain = unsafe extern "C" fn(i32, i32) -> i32;
     type Bang = unsafe extern "C" fn(i32, i32, *mut i32) -> i32;
 
+    /// The build directory, removed when it goes out of scope — a panic included. It is created
+    /// before any module is loaded, so every DLL is unloaded before this drops.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_dir_all(&self.0) {
+                eprintln!("could not remove {}: {e}", self.0.display());
+            }
+        }
+    }
+
     pub fn run() {
-        let dir = std::env::temp_dir().join(format!("mlc_bang_cost_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("mlc_bang_cost_{}", std::process::id())));
+        let dir = &scratch.0;
+        std::fs::create_dir_all(dir).expect("temp dir");
         println!(
             "{:<34} {:>10} {:>10} {:>8} {:>7}",
             "body", "-> T ns", "-> T! ns", "diff ns", "ratio"
@@ -86,7 +100,7 @@ mod windows {
         for (i, (name, helpers, params, ret, body, n)) in ROWS.iter().enumerate() {
             let build = |stem: String, bang: &str| {
                 let src = format!("{helpers}export fn f({params}) -> {ret}{bang} {{ {body} }}\n");
-                let dll = mlc::emit::emit_artifacts(&src, &stem, &dir)
+                let dll = mlc::emit::emit_artifacts(&src, &stem, dir)
                     .unwrap_or_else(|e| panic!("{name}: {e}"))
                     .dll;
                 Module::load(dll.to_str().expect("utf-8 path")).expect("load")
@@ -106,16 +120,18 @@ mod windows {
                 assert_eq!(plain(x), bang(x), "{name}: the two bodies disagree at {x}");
             }
 
-            let calls = calibrate(&plain).min(calibrate(&bang));
+            // One count per body. Sharing the smaller one left the fast body of a 1000:1 row with
+            // samples a few timer ticks long.
+            let (pc, bc) = (calibrate(&plain), calibrate(&bang));
             let (mut ps, mut bs) = (Vec::new(), Vec::new());
             for s in 0..SAMPLES {
                 // Swap the order every time, so neither body is always the one that goes second.
                 if s % 2 == 0 {
-                    ps.push(sample(&plain, calls));
-                    bs.push(sample(&bang, calls));
+                    ps.push(sample(&plain, pc));
+                    bs.push(sample(&bang, bc));
                 } else {
-                    bs.push(sample(&bang, calls));
-                    ps.push(sample(&plain, calls));
+                    bs.push(sample(&bang, bc));
+                    ps.push(sample(&plain, pc));
                 }
             }
             let (pn, bn) = (median(ps), median(bs));
@@ -125,7 +141,6 @@ mod windows {
                 bn / pn
             );
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn sample(f: &impl Fn(i32) -> i32, calls: u32) -> f64 {
@@ -140,7 +155,8 @@ mod windows {
 
     fn calibrate(f: &impl Fn(i32) -> i32) -> u32 {
         let _warm = sample(f, 2_000);
-        (SAMPLE_NS / sample(f, 2_000)).clamp(50.0, 1e7) as u32
+        // At least a few calls: the slowest row runs microseconds per call, not milliseconds.
+        (SAMPLE_NS / sample(f, 2_000)).clamp(20.0, 1e7) as u32
     }
 
     fn median(mut v: Vec<f64>) -> f64 {

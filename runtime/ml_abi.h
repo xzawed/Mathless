@@ -38,12 +38,11 @@
  *              below, so this file teaches one naming rule rather than two.
  *     < 0      RESERVED for the runtime and the ABI. A module never invents one.
  *
- * DP-E2 said the reserved negative range would be standardised here. This is that, with
- * one limit: this file defines ML_ST_OK and -1 only. -2 (ML_ST_INDEX_OUT_OF_RANGE) and
- * -3 (ML_ST_OVERFLOW) are allocated too - compiler/src/abi.rs holds their values, and a
- * generated header defines each one only for a module that can return it. -4 .. -255 is
- * held in reserve. A host may treat any unknown negative value as "the call failed for a
- * reason this host predates".
+ * DP-E2 said the reserved negative range would be standardised here. This is that: every
+ * code allocated so far is defined below, with the value compiler/src/abi.rs gives it. A
+ * generated header repeats a code only for a module that can return it. -4 .. -255 is held
+ * in reserve. A host may treat any unknown negative value as "the call failed for a reason
+ * this host predates".
  *
  * DP-E3: when the status is not 0, the host does NOT read the out-parameter.
  */
@@ -53,10 +52,25 @@
  * included. Truncation is a FAILURE, not a short success - nothing is written to the
  * buffer, and *ml_needed carries the exact size to allocate, in the same unit as ml_cap.
  *
- * Guarded because every generated header carrying a `-> string!` function emits the same
- * definition, so a translation unit may see both. Keep the value identical there. */
+ * Guarded, like the two codes below, because a generated header emits the same definition
+ * and a translation unit may see both. The guard makes a different value SILENT - the
+ * first one seen wins - so doc_claims.rs compares each value with the compiler's. */
 #ifndef ML_ST_INSUFFICIENT_BUFFER
 #define ML_ST_INSUFFICIENT_BUFFER (-1)
+#endif
+
+/* An array index outside 0..len-1, or a byte_slice span outside the string. NOT a
+ * truncation: *ml_needed is undefined, so a host retries on ML_ST_INSUFFICIENT_BUFFER
+ * alone and never on "status < 0". */
+#ifndef ML_ST_INDEX_OUT_OF_RANGE
+#define ML_ST_INDEX_OUT_OF_RANGE (-2)
+#endif
+
+/* An i32 result, or an f64-to-i32 conversion, that has no i32 value (overflow, or NaN),
+ * executed by a fallible function or by anything it calls. The same arguments give the
+ * same answer, so calling again does not help. */
+#ifndef ML_ST_OVERFLOW
+#define ML_ST_OVERFLOW (-3)
 #endif
 
 #ifdef __cplusplus

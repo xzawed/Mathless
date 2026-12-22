@@ -383,6 +383,10 @@ export fn boxes_checked(qty: i32, per_box: i32) -> i32! {
     // standalone, under the same flags as the host, and included TWICE to exercise the
     // include guard.
     //
+    // The reserved codes are asserted BEFORE any generated header is included: those define the
+    // same names under `#ifndef`, so including one first would hide a code missing here. Two
+    // generated headers follow, because the file says including both is safe.
+    //
     // This does not couple a host to it. The file stays uncoupled, which is the property
     // three other files cite it for; what is checked is only that it would compile if
     // someone did include it.
@@ -393,8 +397,18 @@ export fn boxes_checked(qty: i32, per_box: i32) -> i32! {
     let abi_probe = work.join("ml_abi_probe.c");
     std::fs::write(
         &abi_probe,
-        "#include \"ml_abi.h\"\n#include \"ml_abi.h\"\n\
-         int ml_abi_probe(void) { return ML_ST_OK + ML_ST_INSUFFICIENT_BUFFER; }\n",
+        format!(
+            "#include \"ml_abi.h\"\n#include \"ml_abi.h\"\n\
+             _Static_assert(ML_ST_OK == 0, \"ML_ST_OK\");\n\
+             _Static_assert(ML_ST_INSUFFICIENT_BUFFER == ({}), \"ML_ST_INSUFFICIENT_BUFFER\");\n\
+             _Static_assert(ML_ST_INDEX_OUT_OF_RANGE == ({}), \"ML_ST_INDEX_OUT_OF_RANGE\");\n\
+             _Static_assert(ML_ST_OVERFLOW == ({}), \"ML_ST_OVERFLOW\");\n\
+             #include \"receipt.h\"\n#include \"basket.h\"\n\
+             int ml_abi_probe(void) {{ return ML_ST_OK; }}\n",
+            mlc::abi::ML_ST_INSUFFICIENT_BUFFER,
+            mlc::abi::ML_ST_INDEX_OUT_OF_RANGE,
+            mlc::abi::ML_ST_OVERFLOW,
+        ),
     )
     .expect("write ml_abi probe");
     let abi_compile = run_in_msvc_env(

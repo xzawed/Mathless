@@ -172,43 +172,75 @@ fn the_hand_written_abi_header_declares_every_reserved_symbol_the_compiler_emits
         "runtime/ml_abi.h still teaches the pre-Q14 shape ML_ERR_<NAME>, which no generated \
          header has used since 2026-09-03"
     );
+}
 
-    // The one negative status that exists is defined in both places, and the values must
-    // agree: a translation unit can see both, and the `#ifndef` guard means a mismatch is
-    // NOT a redefinition error — it silently resolves to whichever was seen first.
-    //
-    // Asserted as two positives, not as `assert_eq!` of two `contains` flags. That earlier
-    // shape passed when the definition was missing from BOTH files, which is a vacuous
-    // success of exactly the kind section 7-1 warns about (Grok caught it in review).
-    //
-    // The first half used to grep `header.rs` for the literal `#define
-    // ML_ST_INSUFFICIENT_BUFFER (-1)`. That broke the day the value moved into
-    // `abi::ML_ST_INSUFFICIENT_BUFFER` and the emitter started interpolating it: the guard
-    // failed while the emitted header was unchanged and MORE correct than before. Section 7
-    // says it plainly -- guard the artifact, not the code that writes it. So this calls the
-    // emitter and reads what comes out.
-    let define = format!(
-        "#define ML_ST_INSUFFICIENT_BUFFER ({})",
-        mlc::abi::ML_ST_INSUFFICIENT_BUFFER
-    );
-    let define = define.as_str();
-    let emitted = {
-        let ir = mlc::compile_to_ir("export fn f(s: string) -> string! { return s }")
-            .expect("a string return is what makes the header emit the guard");
-        mlc::header::emit_c_header(&ir, "probe")
-    };
+/// **`runtime/ml_abi.h` defines every reserved negative status with the emitter's value.**
+///
+/// Why: both sides are `#ifndef`-guarded, so a mismatch is silent — the first one seen wins.
+/// Only `-1` was compared, and `-2` and `-3` shipped missing from that file. The list is
+/// derived from `abi.rs`, so a fourth code fails here until both sides define it. (#354)
+#[test]
+fn the_hand_written_abi_header_defines_every_reserved_negative_status() {
+    let codes: Vec<(String, i32)> = read("compiler/src/abi.rs")
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line
+                .strip_prefix("pub const ML_ST_")?
+                .strip_suffix(';')?
+                .split_once(": i32 = ")?;
+            let value = value
+                .parse()
+                .unwrap_or_else(|e| panic!("ML_ST_{name} is not a plain integer: {e}"));
+            Some((format!("ML_ST_{name}"), value))
+        })
+        .collect();
     assert!(
-        emitted.contains(define),
-        "a generated header no longer defines '{define}'. The truncation status is the one \
-         negative both bindings must agree on, so if it changed value, runtime/ml_abi.h has \
-         to change with it"
+        codes.len() >= 3,
+        "recovered only {codes:?} from compiler/src/abi.rs — has the shape of a status \
+         constant changed?"
     );
-    assert!(
-        abi_h.contains(define),
-        "runtime/ml_abi.h no longer declares '{define}' while header.rs still emits it. \
-         Both are `#ifndef`-guarded, so a divergence is silent: the translation unit keeps \
-         whichever definition it saw first"
-    );
+
+    // One module that can answer every reserved negative, so its header must define them all.
+    // The emitted artifact is what is read, not the source that writes it (section 7).
+    let ir = mlc::compile_to_ir(
+        "export fn text(s: string) -> string! { return s }\n\
+         export fn pick(xs: [i32], i: i32) -> i32! { return xs[i] + 1 }\n",
+    )
+    .expect("the probe module must compile");
+    let emitted = strip_c_comments(&mlc::header::emit_c_header(&ir, "probe"));
+    let abi_h = strip_c_comments(&read("runtime/ml_abi.h"));
+
+    for (name, value) in &codes {
+        let guarded = [
+            format!("#ifndef {name}"),
+            format!("#define {name} ({value})"),
+            "#endif".to_string(),
+        ];
+        for (file, text) in [
+            ("a generated header", &emitted),
+            ("runtime/ml_abi.h", &abi_h),
+        ] {
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            assert!(
+                lines.windows(3).any(|w| w == guarded),
+                "{file} does not carry the guarded definition {guarded:?}. compiler/src/abi.rs \
+                 allocates it, and a translation unit that includes both files keeps whichever \
+                 definition it saw first"
+            );
+        }
+    }
+
+    // The other direction: a code this file invents is one no module returns.
+    for line in abi_h.lines() {
+        let Some(rest) = line.trim().strip_prefix("#define ML_ST_") else {
+            continue;
+        };
+        let name = format!("ML_ST_{}", rest.split_whitespace().next().unwrap_or(""));
+        assert!(
+            name == "ML_ST_OK" || codes.iter().any(|(known, _)| *known == name),
+            "runtime/ml_abi.h defines {name}, which compiler/src/abi.rs does not allocate"
+        );
+    }
 }
 
 /// **Every example's generated header is compiled by the C host.**

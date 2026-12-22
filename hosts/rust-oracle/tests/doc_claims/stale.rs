@@ -38,19 +38,9 @@ fn no_file_says_the_version_refusal_is_unimplemented_while_host_c_implements_it(
                  implements it and acceptance D exercises it"
             );
         }
-        // The positive half: absence of the old sentence is not the presence of the true one.
-        //
-        // This used to be `["reference C host", "This host does reject"]` — two bare
-        // substrings, and the first one is just a NOUN PHRASE. "The reference C host does
-        // not refuse a version mismatch" contains it, so the sentence that most needed to
-        // fail passed (STATUS §9-A A6). A positive pin has to require the predicate, and
-        // the phrases below all carry subject + affirmative verb in one span.
-        // Every accepted phrasing carries its own polarity. An earlier draft of this list
-        // also took "reference C host does exactly that", which `runtime/ml_abi.h` used —
-        // and that is an anaphor: the refusal lives in the PREVIOUS sentence, outside the
-        // span being matched, so inverting that sentence would have left this green. The
-        // header now states the claim in one clause instead (Grok raised the hole while
-        // verifying this change).
+        // Every accepted phrase carries subject and affirmative verb in ONE span. A bare noun
+        // phrase ("reference C host") also sits inside "the reference C host does not refuse", and
+        // an anaphor ("does exactly that") stays green when the sentence before it is inverted.
         let flat = flatten_prose(&text);
         let affirms = [
             "reference C host does refuse",

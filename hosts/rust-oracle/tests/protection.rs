@@ -93,7 +93,10 @@ fn produced_module_exports_only_intended_symbols_and_is_stripped() {
     //
     // Tied here rather than in `doc_claims.rs` because this is where the number is MEASURED:
     // reading it needs a built module, and `doc_claims` runs on ubuntu too.
-    let stated = format!("정확히 {}개", exports.len());
+    //
+    // Read from the ROW that publishes it, not from anywhere in the document: any other "정확히
+    // 3개" would have kept a wrong row green.
+    let stated = format!("| export 심볼 집합 | **정확히 {}개** ", exports.len());
     let doc = "docs/SECURITY.md";
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -101,8 +104,8 @@ fn produced_module_exports_only_intended_symbols_and_is_stripped() {
         .join(doc);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{doc}: {e}"));
     assert!(
-        text.contains(&stated),
-        "{doc} does not say '{stated}'. The module exports {:?}, and that count is \
+        text.lines().any(|l| l.starts_with(&stated)),
+        "{doc} has no row that begins '{stated}'. The module exports {:?}, and that count is \
          published there as a protection proxy — a document naming a different number \
          is a measurement nothing produces",
         exports

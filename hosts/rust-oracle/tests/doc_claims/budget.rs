@@ -50,17 +50,9 @@ fn the_slice_index_is_one_table_and_lists_every_spec() {
 /// here. Live entries get 120 lines; the oldest moves to `start-block-NNN.md`. (#289)
 #[test]
 fn the_start_here_block_is_a_starting_point_not_a_log() {
-    // The budget is on the NARRATIVE, not the whole block, and the difference was measured
-    // rather than assumed. After the 2026-09-23 move the block was 198 lines: 48 of live
-    // entry and 150 of index. The index grows by ONE ROW PER SESSION and each row is one
-    // line — bounded by construction, and it was the navigation the block needed. The entries
-    // are what grew to 759 lines. Budgeting the block punished the part that cannot run away
-    // and left two lines of headroom for the part that can; the first version did exactly
-    // that, and it fired on the commit that closed the slice.
-    //
-    // (2026-09-25: the index itself moved to docs/history/start-block-index.md when the whole
-    // file got a budget of its own. Budgeting the entries rather than the block still holds —
-    // the block now keeps only the `그 앞의 항목들` heading that points there.)
+    // The budget is on the entries, not on the whole block: the entries are what grew to 759
+    // lines. The index beside them grew by one line a session and now has its own file,
+    // docs/history/start-block-index.md.
     const BUDGET: usize = 120;
     let status = read("docs/STATUS.md");
     let lines: Vec<&str> = status.lines().collect();
@@ -545,30 +537,53 @@ fn the_guard_suite_fits_in_one_read_per_file() {
 /// **A live document's count of correction notes only goes down.**
 ///
 /// Why: repairs appended when and how a sentence was wrong, so live documents grew a second,
-/// dated history. A note is 정정, a dated 감사, `used to say` or `was wrong`; records and SPECs
-/// are not read, and a document not listed starts at zero. (#317)
+/// dated history. A note is a dated 감사 or one of `PHRASES`, dated or not; prose can always find
+/// another wording. Records and SPECs are not read; an unlisted document starts at zero. (#317)
 #[test]
 fn live_documents_do_not_accumulate_correction_notes() {
-    // Measured 2026-09-25, after CLAUDE.md dropped its five. Removing a note means lowering the
-    // number here in the same change; that is what keeps the count from growing back.
+    // Measured 2026-12-23, when the undated phrases joined the count. Removing a note means
+    // lowering the number here in the same change; that is what keeps it from growing back.
     // CLAUDE.md's one is the rule that forbids the notes, which has to name them.
     const CEILINGS: &[(&str, usize)] = &[
         ("CLAUDE.md", 1),
-        ("CONTRIBUTING.md", 2),
-        ("docs/ARCHITECTURE.md", 2),
-        ("docs/DECISIONS.md", 4),
+        ("CONTRIBUTING.md", 3),
+        ("docs/ARCHITECTURE.md", 5),
+        ("docs/DECISIONS.md", 5),
         ("docs/GLOSSARY.md", 1),
         ("docs/HOST_ABI.md", 5),
         ("docs/LANGUAGE.md", 4),
-        ("docs/OPEN_QUESTIONS.md", 6),
+        ("docs/OPEN_QUESTIONS.md", 9),
         ("docs/phase1/SPEC.md", 1),
-        ("docs/phase1/WBS.md", 2),
-        ("docs/slices/README.md", 6),
+        ("docs/phase1/WBS.md", 3),
+        ("docs/slices/README.md", 9),
     ];
 
+    // The undated ones say what a sentence HELD ("was saying", "had gone stale"). Every hit in the
+    // tree was read before a phrase was added; 틀렸다 is not here, because tables state it as a
+    // verdict about code.
+    const PHRASES: &[&str] = &[
+        "정정",
+        "적고 있었",
+        "적혀 있었",
+        "낡아 있었",
+        "used to say",
+        "was wrong",
+        "said the opposite",
+    ];
+    // What may follow 감사 for it to be the noun "audit": anything but Hangul, or a particle.
+    // Without this, `2026-01-02 감사합니다` was an audit.
+    let ends_the_noun = |rest: &str| {
+        !rest.starts_with(|c: char| ('가'..='힣').contains(&c))
+            || ["에서", "에", "가", "는", "를", "의", "로", "와", "도", "때"]
+                .iter()
+                .any(|particle| rest.starts_with(particle))
+    };
     let dated_audits = |text: &str| {
         text.match_indices(" 감사")
-            .filter(|(at, _)| {
+            .filter(|(at, hit)| {
+                if !ends_the_noun(&text[at + hit.len()..]) {
+                    return false;
+                }
                 let before = &text.as_bytes()[..*at];
                 before.len() >= 10 && {
                     let d = &before[before.len() - 10..];
@@ -581,6 +596,14 @@ fn live_documents_do_not_accumulate_correction_notes() {
             })
             .count()
     };
+    for (text, audits) in [
+        ("(2026-09-12 감사에서 갈라냈다)", 1),
+        ("(2026-09-12 감사).", 1),
+        ("2026-09-12 감사합니다", 0),
+        ("그날 감사에서", 0),
+    ] {
+        assert_eq!(dated_audits(text), audits, "dated audits in {text:?}");
+    }
     let docs = every_markdown_file();
     let mut wrong = Vec::new();
     for (path, text) in &docs {
@@ -588,10 +611,11 @@ fn live_documents_do_not_accumulate_correction_notes() {
             continue;
         }
         let lower = text.to_lowercase();
-        let notes = text.matches("정정").count()
-            + dated_audits(text)
-            + lower.matches("used to say").count()
-            + lower.matches("was wrong").count();
+        let notes = dated_audits(text)
+            + PHRASES
+                .iter()
+                .map(|p| lower.matches(p).count())
+                .sum::<usize>();
         let ceiling = CEILINGS
             .iter()
             .find(|(p, _)| p == path)
@@ -620,10 +644,11 @@ fn live_documents_do_not_accumulate_correction_notes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// **Every guard's docstring is at most six lines: what it keeps true, why, and the PR.**
+/// **A guard's docstring, and any comment in these files, is at most six lines.**
 ///
-/// Why: the story beside each guard was the template the next one copied — 31 of 53 narrated
-/// their incident, at a median of 16 lines. The story lives in the PR and the session. (#319)
+/// A docstring says what the guard keeps true, why, and the PR. Why: the story beside each guard
+/// was the template the next one copied, at a median of 16 lines, and after the docstrings were
+/// cut it was still growing in `//` blocks. The story lives in the PR and the session. (#319)
 #[test]
 fn every_guard_docstring_is_short() {
     const LINES: usize = 6;
@@ -642,7 +667,18 @@ fn every_guard_docstring_is_short() {
     for path in &files {
         let text = read(path).replace('\r', "");
         let lines: Vec<&str> = text.lines().collect();
+        let comment = |l: &&&str| {
+            let t = l.trim_start();
+            t.starts_with("//") && !t.starts_with("///") && !t.starts_with("//!")
+        };
         for (i, line) in lines.iter().enumerate() {
+            let run = lines[i..].iter().take_while(comment).count();
+            if run > LINES && !lines[..i].last().is_some_and(|l| comment(&l)) {
+                long.push(format!(
+                    "{path}:{} is a {run}-line comment, over {LINES}",
+                    i + 1
+                ));
+            }
             let attrs = lines[..i].iter().rev().take_while(|l| l.starts_with("#["));
             let is_test = line.starts_with("fn ") && attrs.clone().any(|l| *l == "#[test]");
             let is_row = line.starts_with("const ") && line.contains(": Stale = ");

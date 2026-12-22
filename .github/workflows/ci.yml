@@ -5,10 +5,12 @@ on:
     branches: [main]
   pull_request:
 
-# Supersede in-progress runs on the same ref.
+# A newer commit on a pull request cancels that PR's in-progress run. A push
+# to main is grouped by commit sha and is not cancelled, so a merge is never
+# superseded mid-run.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,6 +25,8 @@ jobs:
   linux-frontend:
     name: frontend fmt + clippy + test (ubuntu-latest)
     runs-on: ubuntu-latest
+    # p90 over 40 successful runs was 0.45 min (max 0.48). The floor is 5.
+    timeout-minutes: 5
     steps:
       # fetch-depth: 0 because `every_pr_the_slice_index_cites_exists` derives the set of real
       # PR numbers from `git log` subjects. The default shallow clone gives it one commit, and
@@ -52,6 +56,10 @@ jobs:
     # "false-green" this job exists to kill).
     name: fmt + clippy + test (windows-latest)
     runs-on: windows-latest
+    # p90 over 40 successful runs was 5.1 min. The slowest of those was 12.8 min
+    # (Free Pascal installer cache miss, 2026-12-06). 15 is about 3× p90 and
+    # still above that run.
+    timeout-minutes: 15
     steps:
       # fetch-depth: 0 for the same reason as the linux job above — the slice index's PR
       # numbers are checked against `git log`, and a shallow clone has none.

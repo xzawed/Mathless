@@ -86,9 +86,8 @@ fn a_module_that_reaches_overflow_only_through_a_helper_declares_the_status() {
 /// **DP-P8: only bodies somebody calls are emitted.**
 ///
 /// A plain body that only fallible callers reached would be dead code once they call the
-/// checked copy, and a copy that nothing calls is over-emission. Both are the defects that broke
-/// builds under an ambient `RUSTFLAGS=-D warnings` in the prototype; `emit_robustness.rs` builds
-/// that way, and this pins which bodies exist.
+/// checked copy, and a copy that nothing calls is over-emission. The prototype did both.
+/// `emit_robustness.rs` asks rustc's `dead_code`; this pins which bodies exist.
 #[test]
 fn only_called_bodies_are_emitted() {
     let rust = |src: &str| compile_to_rust(src).expect("compile");

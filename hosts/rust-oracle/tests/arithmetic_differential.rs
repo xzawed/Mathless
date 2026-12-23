@@ -119,11 +119,31 @@ fn exact(e: &E, v: [i32; 3]) -> Option<i64> {
                 '/' if r == 0 => 0,
                 '/' => l.checked_div(r)?,
                 '%' if r == 0 => 0,
-                '%' => l.checked_rem(r)?,
+                // A remainder always fits: `i64::MIN % -1` is exactly 0, where the quotient
+                // one line up is the single i64 division with no value.
+                '%' => l.wrapping_rem(r),
                 other => unreachable!("operator {other}"),
             }
         }
     })
+}
+
+/// The one place the two i64 rules part: `a * a * -2` is `i64::MIN` at `a = i32::MIN`, and
+/// with `b = -1` its remainder is 0 while its quotient does not exist. The generator can reach
+/// this shape but is not guaranteed to, so both are pinned.
+fn i64_min_edges() -> Vec<E> {
+    let var = |i| Box::new(E::Var(i));
+    let i64_min = || {
+        Box::new(E::Bin(
+            '*',
+            Box::new(E::Bin('*', var(0), var(0))),
+            Box::new(E::Neg(Box::new(E::Const(2)))),
+        ))
+    };
+    vec![
+        E::Bin('%', i64_min(), var(1)),
+        E::Bin('/', i64_min(), var(1)),
+    ]
 }
 
 type Wrap = extern "C" fn(i32, i32, i32) -> i32;
@@ -146,7 +166,8 @@ fn source(exprs: &[E]) -> String {
 #[test]
 fn generated_arithmetic_matches_the_documented_rules() {
     let mut rng = Lcg(0x4D41_5448_4C45_5353);
-    let exprs: Vec<E> = (0..EXPRS).map(|_| generate(&mut rng, MAX_DEPTH)).collect();
+    let mut exprs: Vec<E> = (0..EXPRS).map(|_| generate(&mut rng, MAX_DEPTH)).collect();
+    exprs.extend(i64_min_edges());
     let src = source(&exprs);
 
     let out = common::TempOut::new("arith_diff");
@@ -197,7 +218,8 @@ fn generated_arithmetic_matches_the_documented_rules() {
         "{calls} calls: {overflowed} overflowed, {wrapped} gave an exact value the wrap misses"
     );
     println!(
-        "  {EXPRS} expressions, {calls} calls: {overflowed} overflowed, \
-         {wrapped} exact where `-> i32` wrapped"
+        "  {} expressions, {calls} calls: {overflowed} overflowed, \
+         {wrapped} exact where `-> i32` wrapped",
+        exprs.len()
     );
 }

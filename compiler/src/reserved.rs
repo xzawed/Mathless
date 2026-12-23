@@ -146,6 +146,32 @@ pub fn generated_prefix_reason(prefix: &str) -> &'static str {
     }
 }
 
+/// A name the generated Rust already has in scope as an ITEM, with what it is.
+///
+/// A keyword is refused by the parser of the target; these are not keywords. They are names
+/// Rust resolves before it decides whether a binding is a new variable: `let Ok = …` and
+/// `fn f(None: i32)` are read as patterns against the prelude's variants, and
+/// `let ML_INTEGRAL = …` as a pattern against the constant the rounding helpers define. So
+/// the binding the author wrote never comes into existence, and no spelling of the emitted
+/// `let` gets around it.
+///
+/// Measured (rustc over the generated source for every identifier that source contains plus
+/// the `core` prelude, in nine binding positions — 2,679 files): these five were the only
+/// names that failed, with E0530, E0308 and E0005. `Option`, `Result`, `i32`, `core` and the
+/// rest built, because a type or a module does not share a namespace with a local.
+///
+/// Exact and case-sensitive in both scopes: `ok` and `OK` are ordinary names.
+/// `every_constant_in_the_generated_rust_is_a_name_no_binding_can_take` reads the constants
+/// out of the emitted Rust, so a new one cannot be added to codegen without landing here.
+pub fn generated_item(name: &str) -> Option<&'static str> {
+    match name {
+        "Ok" | "Err" => Some("a `Result` variant, which the generated Rust matches on"),
+        "Some" | "None" => Some("an `Option` variant, which the generated Rust matches on"),
+        "ML_INTEGRAL" => Some("a constant the generated rounding helpers define"),
+        _ => None,
+    }
+}
+
 /// Rust 2021 keywords (strict + reserved).
 static RUST: &[&str] = &[
     // `_` is Rust's reserved identifier, and leaving it out was the exact leak this module

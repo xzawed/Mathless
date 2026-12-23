@@ -2242,13 +2242,14 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 }
                 if let Some(t) = i32_literal(&to) {
                     if t < f {
-                        // The rewrite needs `f + t` to be an offset a source can spell.
+                        // The rewrite reads `t` as a length, so it needs `t` to be one and
+                        // `f + t` to be an offset a source can spell.
                         let hint = match f.checked_add(t) {
-                            Some(end) => format!(
+                            Some(end) if t >= 0 => format!(
                                 ". For {t} bytes starting at {f}, write \
                                  `{BYTE_SLICE_BUILTIN}(s, {f}, {end})`"
                             ),
-                            None => String::new(),
+                            Some(_) | None => String::new(),
                         };
                         return Err(TypeError::new(format!(
                             "function '{fname}': `{BYTE_SLICE_BUILTIN}(s, {f}, {t})` runs \

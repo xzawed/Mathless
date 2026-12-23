@@ -495,6 +495,20 @@ fn a_literal_backwards_span_is_refused_before_it_runs() {
         "no rewrite to offer: the end offset would not fit in an i32: {err}"
     );
 
+    // The rewrite reads the end as a length. `3, 2` gets it, spelled out; a negative end is
+    // not a length, and "for -1 bytes … write `byte_slice(s, 3, 2)`" was what it used to say.
+    let err = compile_to_rust("export fn f(s: string) -> string! { return byte_slice(s, 3, 2) }")
+        .expect_err("backwards")
+        .to_string();
+    assert!(err.contains("write `byte_slice(s, 3, 5)`"), "{err}");
+    let err = compile_to_rust("export fn f(s: string) -> string! { return byte_slice(s, 3, -1) }")
+        .expect_err("backwards")
+        .to_string();
+    assert!(
+        err.contains("backwards") && !err.contains("write `"),
+        "{err}"
+    );
+
     let err = compile_to_rust("export fn f(s: string) -> string! { return byte_slice(s, -1, 2) }")
         .expect_err("a negative start cannot be anything but a mistake")
         .to_string();

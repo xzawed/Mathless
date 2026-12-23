@@ -482,6 +482,19 @@ fn a_literal_backwards_span_is_refused_before_it_runs() {
         "the diagnostic must show BOTH offsets, or it does not teach the unit: {err}"
     );
 
+    // The hint adds the two offsets, and `2147483647 + 5` is not an i32: the compiler itself
+    // panicked here (`attempt to add with overflow`, exit 101) instead of reporting the span.
+    let err = compile_to_rust(
+        "export fn f(s: string) -> string! { return byte_slice(s, 2147483647, 5) }",
+    )
+    .expect_err("a backwards span at the top of the range is still a diagnostic")
+    .to_string();
+    assert!(err.contains("backwards"), "{err}");
+    assert!(
+        !err.contains("write `"),
+        "no rewrite to offer: the end offset would not fit in an i32: {err}"
+    );
+
     let err = compile_to_rust("export fn f(s: string) -> string! { return byte_slice(s, -1, 2) }")
         .expect_err("a negative start cannot be anything but a mistake")
         .to_string();

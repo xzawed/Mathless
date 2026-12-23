@@ -2242,12 +2242,18 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 }
                 if let Some(t) = i32_literal(&to) {
                     if t < f {
+                        // The rewrite needs `f + t` to be an offset a source can spell.
+                        let hint = match f.checked_add(t) {
+                            Some(end) => format!(
+                                ". For {t} bytes starting at {f}, write \
+                                 `{BYTE_SLICE_BUILTIN}(s, {f}, {end})`"
+                            ),
+                            None => String::new(),
+                        };
                         return Err(TypeError::new(format!(
                             "function '{fname}': `{BYTE_SLICE_BUILTIN}(s, {f}, {t})` runs \
                              backwards — the third argument is the END offset, not a length, \
-                             so the span is `[{f}, {t})`. For {t} bytes starting at {f}, \
-                             write `{BYTE_SLICE_BUILTIN}(s, {f}, {})`",
-                            f + t
+                             so the span is `[{f}, {t})`{hint}"
                         )));
                     }
                 }

@@ -269,6 +269,60 @@ fn result_is_still_a_legal_local_name_elsewhere() {
         .expect("`result` is not a keyword (DP-R7); a scalar function may still use the name");
 }
 
+/// DP-R7's cost, which was written down and not enforced: inside a `-> [T]!` function the
+/// name is taken. `let result = 5` compiled there, and `result[0] = result` then read the
+/// local while writing the buffer.
+#[test]
+fn a_local_called_result_is_refused_in_an_array_function() {
+    refused(
+        "let result",
+        "export fn f(n: i32) -> [i32]! {\n\
+         \x20 let result = 5\n\
+         \x20 result n\n\
+         }",
+        "returned array",
+    );
+    refused(
+        "try-let result",
+        "fn g() -> i32! { return 1 }\n\
+         export fn f(n: i32) -> [i32]! {\n\
+         \x20 let result = try g()\n\
+         \x20 result n\n\
+         }",
+        "returned array",
+    );
+}
+
+/// DP-O2 for the one function shape that ends without a `return`: an array function
+/// succeeds by reaching the end of its body, so that is where every `out` must be assigned.
+/// `export fn f(out t: i32) -> [i32]! { result 0 }` returned status 0 with `t` never written.
+#[test]
+fn an_array_function_must_assign_its_outs_before_it_ends() {
+    refused(
+        "out never assigned",
+        "export fn f(out t: i32) -> [i32]! {\n\
+         \x20 result 0\n\
+         }",
+        "not assigned",
+    );
+    refused(
+        "out assigned only in a branch",
+        "export fn f(c: bool, out t: i32) -> [i32]! {\n\
+         \x20 result 0\n\
+         \x20 if c { t = 1 }\n\
+         }",
+        "not assigned",
+    );
+    compile_to_ir(
+        "export fn f(c: bool, out t: i32) -> [i32]! {\n\
+         \x20 t = 0\n\
+         \x20 result 0\n\
+         \x20 if c { t = 1 }\n\
+         }",
+    )
+    .expect("assigned at the top level on the one path that ends the body");
+}
+
 /// §2.6 — same refusals as array input, and they must say the same thing.
 #[test]
 fn non_scalar_element_types_are_refused() {

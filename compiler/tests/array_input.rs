@@ -179,6 +179,25 @@ fn a_len_suffixed_local_is_legal_when_no_array_owns_it() {
     .expect("neither name is a companion");
 }
 
+/// `==` on two arrays compared the POINTERS: equal contents in two buffers were `false`, and
+/// one buffer passed with lengths 2 and 1 was `true`. No slice defines array equality, so
+/// the operator is refused, in exported and internal functions alike.
+#[test]
+fn arrays_cannot_be_compared_with_eq_or_ne() {
+    for src in [
+        "export fn f(a: [i32], b: [i32]) -> bool { return a == b }",
+        "export fn f(a: [f64], b: [f64]) -> bool { return a != b }",
+        "fn g(a: [bool], b: [bool]) -> bool { return a == b }\n\
+         export fn f(a: [bool]) -> bool { return g(a, a) }",
+    ] {
+        let err = compile_to_ir(src)
+            .err()
+            .unwrap_or_else(|| panic!("compiles, and compares two addresses:\n{src}"));
+        let msg = format!("{err:?}");
+        assert!(msg.contains("element by element"), "{msg}");
+    }
+}
+
 /// §3.1: no implicit conversion at the index, the same rule as everywhere else (DP-I2).
 #[test]
 fn a_non_i32_index_is_rejected() {

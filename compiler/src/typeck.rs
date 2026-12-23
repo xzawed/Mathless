@@ -896,6 +896,18 @@ fn check_function(
     if !outs.is_empty() {
         let mut assigned: Vec<&str> = Vec::new();
         check_outs_assigned(&body, &outs, &mut assigned, &f.name)?;
+        // An array function has no `return`: it succeeds by reaching the end of its body, so
+        // the end is its one returning path and the top-level assignments are what reach it.
+        if matches!(f.ret, Type::Array(_)) {
+            if let Some(missing) = outs.iter().find(|o| !assigned.contains(o)) {
+                return Err(TypeError::new(format!(
+                    "function '{}': `out` parameter '{missing}' is not assigned when the body \
+                     ends — assign it at the top level of the body, or the host reads whatever \
+                     was in its own variable",
+                    f.name
+                )));
+            }
+        }
     }
 
     // DP-A3. An out-of-range index leaves the function with a reserved negative status, and
@@ -1220,7 +1232,7 @@ fn check_try_call(
             // And the rest of what a plain `let` owes. A try-let binds a name like any other
             // binding form, so DP-L2 applies to it too — it was inserting straight into the
             // scope map, which let `let v = try g(v)` silently shadow the parameter `v`.
-            reject_companion_local(name, scope, fname)?;
+            reject_owned_local_name(name, scope, ret, fname)?;
             if fallible && name == "out_value" {
                 return Err(TypeError::new(format!(
                     "function '{fname}': local 'out_value' is reserved in a fallible function \
@@ -1675,7 +1687,7 @@ fn check_stmt(
                     crate::reserved::generated_prefix_reason(prefix)
                 )));
             }
-            reject_companion_local(name, scope, fname)?;
+            reject_owned_local_name(name, scope, ret, fname)?;
             // In a fallible fn, `out_value` names the synthesized D17 out-param.
             if fallible && name == "out_value" {
                 return Err(TypeError::new(format!(
@@ -1708,10 +1720,23 @@ fn check_stmt(
     }
 }
 
-/// A local may not be called `<array>_len` while `<array>` is an array parameter: codegen
+/// The names a local may not take because codegen or the language already owns them in
+/// this function. A local may not be called `<array>_len` while `<array>` is an array parameter: codegen
 /// emits the bounds check and `len` as that bare name, so the local would stand in for the
 /// length the host passed (SPEC-array-input DP-A2). Exact case — the name lands in Rust.
-fn reject_companion_local(name: &str, scope: &Scope, fname: &str) -> Result<(), TypeError> {
+fn reject_owned_local_name(
+    name: &str,
+    scope: &Scope,
+    ret: IrType,
+    fname: &str,
+) -> Result<(), TypeError> {
+    // DP-R7: inside a `-> [T]!` function `result` names the buffer being returned.
+    if name == RESULT && matches!(ret, IrType::Array(_)) {
+        return Err(TypeError::new(format!(
+            "function '{fname}': local '{RESULT}' is taken — in a function declared `-> [T]!` \
+             that name is the returned array. Rename it"
+        )));
+    }
     let Some(array) = name.strip_suffix("_len") else {
         return Ok(());
     };
@@ -2501,6 +2526,14 @@ fn check_binop(
             ))),
         },
         BinOp::Eq | BinOp::Ne => {
+            // An array value is a borrowed pointer, so the emitted `==` compared two
+            // addresses: equal contents in two buffers were unequal.
+            if matches!(lt, IrType::Array(_)) || matches!(rt, IrType::Array(_)) {
+                return Err(TypeError::new(format!(
+                    "function '{fname}': {op:?} cannot compare arrays — compare them element by \
+                     element, with `len` and an index"
+                )));
+            }
             if lt != rt {
                 return Err(TypeError::new(format!(
                     "function '{fname}': {op:?} requires equal operand types, found {lt} and {rt}"

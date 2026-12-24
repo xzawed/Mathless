@@ -1,15 +1,22 @@
 //! Generated functions, loaded and called, checked against a model this file owns
-//! (SPEC-input-exploration §2.1–2.4, §2.6; acceptances A, B, E).
+//! (SPEC-input-exploration §2.1–2.4, §2.6; SPEC-generated-outputs §2).
 //!
 //! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
 //! writes 400 functions per seed — `let`, assignment, `if`, bounded `while`, `return`, `fail`,
-//! i32 arithmetic, `len`, `xs[i]`, conditions — builds them into one DLL, calls each 40 times,
-//! and compares the answer with [`Eval`], an evaluator written from `LANGUAGE.md`. Nothing here
-//! uses the compiler's parser, AST or IR: a shared mistake would be invisible.
+//! i32 arithmetic, `len`, `xs[i]`, conditions, `out` parameters, `result n`, `result[i] = e` —
+//! builds them into one DLL, calls each 40 times, and compares everything the host can see
+//! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
+//! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
+//! not promise is not compared. Nothing here uses the compiler's parser, AST or IR: a shared
+//! mistake would be invisible.
 //!
 //! Then the SAME functions are written again with hostile names (`xs_len`, `out_value`, `Ok`,
 //! `usize`, …). A renamed source is refused by typecheck or gives the model's answer; there is
 //! no third outcome.
+//!
+//! Legal sources alone cannot show a compiler that accepts too much, so each function with
+//! `out` parameters is also written with one of their assignments removed, and must be refused
+//! exactly when [`assigns_every_out`] says so.
 //!
 //! The one tolerated difference: `-3` where the model saw an intermediate leave i32 and still
 //! reached another answer. Which trees are exact and which are checked per operator is pinned
@@ -17,8 +24,8 @@
 //! here (DP-X4). At most half of such calls may answer `-3`, so losing wide intermediates
 //! altogether is still a failure.
 //!
-//! What green means: these seeds found nothing on this surface. Strings, `f64`, `out`, array
-//! return, calls and `const` are not generated.
+//! What green means: these seeds found nothing on this surface. Strings, `f64`, `bool` elements
+//! and outs, calls and `const` are not generated.
 #![cfg(windows)]
 
 use std::fmt::Write as _;
@@ -38,10 +45,11 @@ const CALLS: usize = 40;
 
 const FIXED_SEED: u64 = 0x4D41_5448_4C45_5353;
 
+const INSUFFICIENT: i32 = mlc::abi::ML_ST_INSUFFICIENT_BUFFER;
 const OUT_OF_RANGE: i32 = mlc::abi::ML_ST_INDEX_OUT_OF_RANGE;
 const OVERFLOW: i32 = mlc::abi::ML_ST_OVERFLOW;
 
-/// What the child leaves in `*out_value` before the call. A failure must not touch it (D17).
+/// What the child leaves in everything the module may write, before each call.
 const CANARY: i32 = -777;
 
 /// Literals a source can spell. `-2147483648` cannot be (SPEC-unary U2).
@@ -68,7 +76,10 @@ const A: usize = 0;
 const B: usize = 1;
 const XS: usize = 2;
 const YS: usize = 3;
-const FIRST_LOCAL: usize = 4;
+/// The two `out` parameters, when a function has them.
+const OUT: usize = 4;
+const OUTS: usize = 2;
+const FIRST_LOCAL: usize = OUT + OUTS;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Num {
@@ -98,12 +109,30 @@ enum Stmt {
     While(usize, Num, Option<Cond>, Vec<Stmt>),
     Return(Num),
     Fail(i32),
+    /// Assign the `out` parameter with this number, `0..OUTS`.
+    SetOut(usize, Num),
+    /// `result n`: once, at the top level of an array-returning body.
+    Length(Num),
+    /// `result[index] = value`.
+    Put(Num, Num),
 }
 
-/// `(i32, i32, [i32], [i32]) -> i32`, or `-> i32!` when `fallible` (DP-X3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Returns {
+    /// `-> i32`
+    Plain,
+    /// `-> i32!`
+    Fallible,
+    /// `-> [i32]!`
+    Array,
+}
+
+/// `(i32, i32, [i32], [i32])`, then two `out` i32 parameters or none, returning one of
+/// [`Returns`]: six signatures.
 #[derive(Debug, Clone, PartialEq)]
 struct Function {
-    fallible: bool,
+    returns: Returns,
+    outs: bool,
     body: Vec<Stmt>,
     vars: usize,
 }
@@ -112,7 +141,12 @@ struct Function {
 
 struct Gen<'a> {
     rng: &'a mut Rng,
-    fallible: bool,
+    returns: Returns,
+    outs: bool,
+    /// `result n` has been written: from here on the body may write elements and may not fail.
+    declared: bool,
+    /// The `out` parameters every path to this point has assigned.
+    assigned: [bool; OUTS],
     /// The expression being written may read an array. Chosen once per expression: an array
     /// read anywhere makes the operators around it checked one by one, so if most expressions
     /// had one, few would be computed exactly and the cap on `-3` would measure nothing.
@@ -126,10 +160,18 @@ struct Gen<'a> {
 }
 
 fn generate(rng: &mut Rng) -> Function {
-    let fallible = rng.below(4) != 0;
+    let returns = match rng.below(8) {
+        0 | 1 => Returns::Plain,
+        2..=4 => Returns::Fallible,
+        _ => Returns::Array,
+    };
+    let outs = rng.below(2) == 0;
     let mut g = Gen {
         rng,
-        fallible,
+        returns,
+        outs,
+        declared: false,
+        assigned: [false; OUTS],
         reads: false,
         readable: vec![A, B],
         mutable: Vec::new(),
@@ -137,9 +179,34 @@ fn generate(rng: &mut Rng) -> Function {
         vars: FIRST_LOCAL,
     };
     let mut body = g.block(3);
-    body.push(Stmt::Return(g.expr(3)));
+    if returns == Returns::Array {
+        let length = g.length();
+        body.push(Stmt::Length(length.clone()));
+        g.declared = true;
+        body.extend(g.block(3));
+        if !g.chance(4) {
+            // The shape an author writes: fill the result from the front. Usually to its
+            // declared length, so that most of these end in an answer and not in `-2`; now and
+            // then one past it, which is the bounds check's edge.
+            let limit = match g.rng.below(8) {
+                0 => g.length(),
+                1 => Num::Bin('+', Box::new(length), Box::new(Num::Lit(1))),
+                _ => length,
+            };
+            let counter = g.new_var();
+            g.counters.push(counter);
+            g.readable.push(counter);
+            let fill = Stmt::Put(Num::Var(counter), g.expr(2));
+            body.push(Stmt::While(counter, limit, None, vec![fill]));
+        }
+        g.assign_missing_outs(&mut body);
+    } else {
+        g.assign_missing_outs(&mut body);
+        body.push(Stmt::Return(g.expr(3)));
+    }
     Function {
-        fallible,
+        returns,
+        outs,
         body,
         vars: g.vars,
     }
@@ -157,15 +224,35 @@ impl Gen<'_> {
 
     fn block(&mut self, depth: u32) -> Vec<Stmt> {
         let (readable, mutable) = (self.readable.len(), self.mutable.len());
+        let assigned = self.assigned;
         let count = 1 + self.rng.below(3);
         let body = (0..count).map(|_| self.stmt(depth)).collect();
-        // What a block binds ends with it; the function's own block is the exception, because
-        // the final `return` reads it.
+        // What a block binds ends with it, and so does what it assigned: it may not have run.
+        // The function's own block is the exception, because what follows it reads both.
         if depth < 3 {
             self.readable.truncate(readable);
             self.mutable.truncate(mutable);
+            self.assigned = assigned;
         }
         body
+    }
+
+    /// Every `out` must be assigned on a path that returns (SPEC-out-params DP-O2).
+    fn assign_missing_outs(&mut self, body: &mut Vec<Stmt>) {
+        for k in 0..OUTS {
+            if self.outs && !self.assigned[k] {
+                body.push(Stmt::SetOut(k, self.expr(2)));
+            }
+        }
+    }
+
+    /// The operand of `result`, or a loop's limit: mostly small, sometimes anything.
+    fn length(&mut self) -> Num {
+        match self.rng.below(6) {
+            0..=2 => Num::Len(XS + self.rng.below(2)),
+            3 | 4 => Num::Lit(self.rng.below(6) as i32),
+            _ => self.expr(1),
+        }
     }
 
     fn stmt(&mut self, depth: u32) -> Stmt {
@@ -178,11 +265,28 @@ impl Gen<'_> {
                 let cond = self.cond(2);
                 let mut body = self.block(depth - 1);
                 match self.rng.below(4) {
-                    0 | 1 => body.push(Stmt::Return(self.expr(2))),
-                    2 if self.fallible => body.push(Stmt::Fail(1 + self.rng.below(2) as i32)),
+                    // An array-returning body has no `return`.
+                    0 | 1 if self.returns != Returns::Array => {
+                        self.assign_missing_outs(&mut body);
+                        body.push(Stmt::Return(self.expr(2)));
+                    }
+                    2 if self.returns != Returns::Plain && !self.declared => {
+                        body.push(Stmt::Fail(1 + self.rng.below(2) as i32));
+                    }
                     _ => {}
                 }
                 Stmt::If(cond, body)
+            }
+            5 if self.declared => {
+                self.reads = self.chance(3);
+                let index = self.index(1);
+                Stmt::Put(index, self.expr(2))
+            }
+            7 if self.outs => {
+                let k = self.rng.below(OUTS);
+                let value = self.expr(2);
+                self.assigned[k] = true;
+                Stmt::SetOut(k, value)
             }
             4 if depth > 0 && self.counters.len() < 2 => {
                 let limit = if self.chance(2) {
@@ -217,7 +321,7 @@ impl Gen<'_> {
 
     /// A whole expression. Only a fallible body may index (D17).
     fn expr(&mut self, depth: u32) -> Num {
-        self.reads = self.fallible && self.chance(3);
+        self.reads = self.returns != Returns::Plain && self.chance(3);
         self.num(depth)
     }
 
@@ -252,17 +356,21 @@ impl Gen<'_> {
 
     fn at(&mut self, depth: u32) -> Num {
         let array = XS + self.rng.below(2);
-        let index = match self.rng.below(6) {
-            0..=2 if !self.counters.is_empty() => Num::Var(*self.rng.pick(&self.counters)),
-            0..=3 => Num::Lit(self.rng.below(3) as i32),
-            4 => match self.num(depth) {
+        Num::At(array, Box::new(self.index(depth)))
+    }
+
+    /// Mostly an index that is in range: a body that fails early compares little.
+    fn index(&mut self, depth: u32) -> Num {
+        match self.rng.below(12) {
+            0..=6 if !self.counters.is_empty() => Num::Var(*self.rng.pick(&self.counters)),
+            0..=9 => Num::Lit(self.rng.below(3) as i32),
+            10 => match self.num(depth) {
                 // A negative literal index is refused by design.
                 Num::Lit(k) => Num::Lit(k.max(0)),
                 other => other,
             },
             _ => Num::Var(*self.rng.pick(&self.readable)),
-        };
-        Num::At(array, Box::new(index))
+        }
     }
 
     fn cond(&mut self, depth: u32) -> Cond {
@@ -287,6 +395,61 @@ impl Gen<'_> {
         let op = *self.rng.pick(&["<", ">", "<=", ">=", "==", "!="]);
         Cond::Cmp(op, self.expr(1), self.expr(1))
     }
+}
+
+// ---- the one rule checked by breaking it ----
+
+/// `f` without one of its `out` assignments, or `None` when it has none.
+fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
+    fn count(body: &[Stmt]) -> usize {
+        body.iter()
+            .map(|s| match s {
+                Stmt::SetOut(..) => 1,
+                Stmt::If(_, body) | Stmt::While(.., body) => count(body),
+                _ => 0,
+            })
+            .sum()
+    }
+    fn remove(body: &mut Vec<Stmt>, nth: &mut usize) {
+        body.retain_mut(|s| match s {
+            Stmt::SetOut(..) => {
+                let keep = *nth != 0;
+                *nth = nth.wrapping_sub(1);
+                keep
+            }
+            Stmt::If(_, body) | Stmt::While(.., body) => {
+                remove(body, nth);
+                true
+            }
+            _ => true,
+        });
+    }
+    let assignments = count(&f.body);
+    if assignments == 0 {
+        return None;
+    }
+    let mut f = f.clone();
+    remove(&mut f.body, &mut rng.below(assignments));
+    Some(f)
+}
+
+/// The rule (SPEC-out-params DP-O2): every path that returns has assigned every `out`, and
+/// what an `if` or a `while` assigned does not count after it. The end of an array-returning
+/// body is a return.
+fn assigns_every_out(f: &Function) -> bool {
+    fn walk(body: &[Stmt], assigned: &mut [bool; OUTS]) -> bool {
+        body.iter().all(|s| match s {
+            Stmt::SetOut(k, _) => {
+                assigned[*k] = true;
+                true
+            }
+            Stmt::Return(_) => assigned.iter().all(|a| *a),
+            Stmt::If(_, body) | Stmt::While(.., body) => walk(body, &mut assigned.clone()),
+            _ => true,
+        })
+    }
+    let mut assigned = [!f.outs; OUTS];
+    walk(&f.body, &mut assigned) && (f.returns != Returns::Array || assigned.iter().all(|a| *a))
 }
 
 // ---- writing a function as source ----
@@ -378,6 +541,16 @@ impl Writer<'_> {
                 Stmt::Fail(code) => {
                     let _ = writeln!(out, "{pad}fail E_{code}");
                 }
+                Stmt::SetOut(k, e) => {
+                    let _ = writeln!(out, "{pad}{} = {}", self.names[OUT + k], self.num(e, 0));
+                }
+                Stmt::Length(e) => {
+                    let _ = writeln!(out, "{pad}result {}", self.num(e, 0));
+                }
+                Stmt::Put(i, e) => {
+                    let (i, e) = (self.num(i, 0), self.num(e, 0));
+                    let _ = writeln!(out, "{pad}result[{i}] = {e}");
+                }
             }
         }
     }
@@ -387,10 +560,19 @@ const ERRORS: &str = "error E_1 = 1\nerror E_2 = 2\n";
 
 fn source(f: &Function, number: usize, names: &[String]) -> String {
     let mut out = String::new();
-    let bang = if f.fallible { "!" } else { "" };
+    let outs = if f.outs {
+        format!(", out {}: i32, out {}: i32", names[OUT], names[OUT + 1])
+    } else {
+        String::new()
+    };
+    let returns = match f.returns {
+        Returns::Plain => "i32",
+        Returns::Fallible => "i32!",
+        Returns::Array => "[i32]!",
+    };
     let _ = writeln!(
         out,
-        "export fn f{number}({}: i32, {}: i32, {}: [i32], {}: [i32]) -> i32{bang} {{",
+        "export fn f{number}({}: i32, {}: i32, {}: [i32], {}: [i32]{outs}) -> {returns} {{",
         names[A], names[B], names[XS], names[YS]
     );
     Writer { names }.block(&f.body, 1, &mut out);
@@ -399,16 +581,20 @@ fn source(f: &Function, number: usize, names: &[String]) -> String {
 }
 
 fn plain_names(f: &Function) -> Vec<String> {
-    let mut names: Vec<String> = ["a", "b", "xs", "ys"].map(String::from).to_vec();
+    let mut names: Vec<String> = ["a", "b", "xs", "ys", "o", "p"].map(String::from).to_vec();
     names.extend((FIRST_LOCAL..f.vars).map(|v| format!("v{v}")));
     names
 }
 
 /// Names the generated Rust uses, or that Rust already gives a meaning. The length companion
 /// `<array>_len` is added per function, because it depends on what the array is called.
-const HOSTILE: [&str; 28] = [
+const HOSTILE: [&str; 31] = [
     "out_value",
     "result",
+    // What the capacity check and the element write are made of.
+    "ml_cap",
+    "__n",
+    "__cap",
     "Ok",
     "Err",
     "Some",
@@ -444,12 +630,12 @@ fn hostile_names(rng: &mut Rng, f: &Function) -> Vec<String> {
     for v in [XS, YS]
         .into_iter()
         .chain([A, B])
-        .chain(FIRST_LOCAL..f.vars)
+        .chain(if f.outs { OUT } else { FIRST_LOCAL }..f.vars)
     {
-        if rng.below(3) != 0 {
+        if rng.below(4) != 0 {
             continue;
         }
-        if v >= FIRST_LOCAL && rng.below(4) == 0 {
+        if v >= OUT && rng.below(4) == 0 {
             let companion = format!("{}_len", names[XS + rng.below(2)]);
             if !names.contains(&companion) {
                 names[v] = companion;
@@ -472,39 +658,112 @@ struct Args {
     b: i32,
     xs: Vec<i32>,
     ys: Vec<i32>,
+    /// `ml_cap`, for an array-returning function. Never more than [`ROOM`], which is what the
+    /// child's buffer really holds; at 0 the child passes a NULL buffer (Q12's probe).
+    cap: i32,
 }
 
-/// `(status, value)` as the child reports it: a failure leaves the canary in the value.
-type Answer = (i32, i32);
+/// Elements in the child's buffer. The ones past `ml_cap` are there to be left alone.
+const ROOM: usize = 12;
+
+/// Everything a host can see after a call, in one row: the status, the returned value or
+/// `*out_value`, the two `out` parameters, `*ml_needed`, and the whole buffer. A slot the
+/// function's signature does not have is never passed, so it keeps the canary.
+const STATUS: usize = 0;
+const VALUE: usize = 1;
+const FIRST_OUT: usize = 2;
+const NEEDED: usize = FIRST_OUT + OUTS;
+const BUFFER: usize = NEEDED + 1;
+const SLOTS: usize = BUFFER + ROOM;
+
+type Answer = [i32; SLOTS];
+
+/// `None` where `HOST_ABI.md` makes no promise: the host must not read that slot.
+type Expected = [Option<i32>; SLOTS];
+
+fn matches(want: &Expected, got: &Answer) -> bool {
+    want.iter()
+        .zip(got)
+        .all(|(want, got)| want.is_none_or(|want| want == *got))
+}
 
 struct Eval<'a> {
     fallible: bool,
     /// Exact values. i128 so the model never rounds or wraps before the module's i64 does.
     vars: Vec<i128>,
     args: &'a Args,
+    outs: [i32; OUTS],
+    /// The declared length and the elements, once `result n` ran.
+    needed: Option<i32>,
+    elements: Vec<i32>,
     /// An intermediate left i32: the only reason a `-3` the model does not expect is tolerated.
     left_i32: bool,
 }
 
-/// `Err` is a status: a domain error, `-2` or `-3`.
+/// `Err` is a status: a domain error, `-1`, `-2` or `-3`.
 type Step<T> = Result<T, i32>;
 
 /// The answer, and whether an intermediate left i32 on the way.
-fn expected(f: &Function, args: &Args) -> (Answer, bool) {
+fn expected(f: &Function, args: &Args) -> (Expected, bool) {
     let mut e = Eval {
-        fallible: f.fallible,
+        fallible: f.returns != Returns::Plain,
         vars: vec![0; f.vars],
         args,
+        outs: [CANARY; OUTS],
+        needed: None,
+        elements: Vec::new(),
         left_i32: false,
     };
     e.vars[A] = i128::from(args.a);
     e.vars[B] = i128::from(args.b);
-    let answer = match e.block(&f.body) {
-        Ok(Some(value)) => (0, value),
-        Ok(None) => unreachable!("every generated body ends in `return`"),
-        Err(status) => (status, CANARY),
+    let ended = e.block(&f.body);
+    let value = match ended {
+        Ok(value) => {
+            assert_eq!(value.is_none(), f.returns == Returns::Array);
+            value
+        }
+        Err(status) => return (failure(f, args, status, e.needed), e.left_i32),
     };
-    (answer, e.left_i32)
+    let mut want = [Some(CANARY); SLOTS];
+    want[STATUS] = Some(0);
+    want[VALUE] = value.or(Some(CANARY));
+    for (slot, out) in want[FIRST_OUT..].iter_mut().zip(e.outs) {
+        *slot = Some(out);
+    }
+    want[NEEDED] = e.needed.or(Some(CANARY));
+    if f.returns == Returns::Array {
+        // Between the declared length and `ml_cap` nothing is promised.
+        want[BUFFER..BUFFER + offered(args)].fill(None);
+    }
+    for (slot, element) in want[BUFFER..].iter_mut().zip(e.elements) {
+        *slot = Some(element);
+    }
+    (want, e.left_i32)
+}
+
+/// The elements the host offered. A negative capacity is 0.
+fn offered(args: &Args) -> usize {
+    usize::try_from(args.cap).unwrap_or(0)
+}
+
+/// What a failed call leaves behind (`HOST_ABI.md`, the out-parameter contract and Q12's table).
+fn failure(f: &Function, args: &Args, status: i32, needed: Option<i32>) -> Expected {
+    let mut want = [Some(CANARY); SLOTS];
+    want[STATUS] = Some(status);
+    if f.outs {
+        // Written or not: DP-O3 promises neither.
+        want[FIRST_OUT..NEEDED].fill(None);
+    }
+    if f.returns == Returns::Array {
+        if status == INSUFFICIENT {
+            want[NEEDED] = needed;
+        } else if status < 0 {
+            // `-2` and `-3` may come after `result n`, which clears the buffer.
+            want[NEEDED] = None;
+            want[BUFFER..BUFFER + offered(args)].fill(None);
+        }
+    }
+    want
 }
 
 impl Eval<'_> {
@@ -521,6 +780,29 @@ impl Eval<'_> {
                 Stmt::While(v, limit, extra, body) => self.repeat(*v, limit, extra, body)?,
                 Stmt::Return(e) => Some(self.narrow(e)?),
                 Stmt::Fail(code) => return Err(*code),
+                Stmt::SetOut(k, e) => {
+                    self.outs[*k] = self.narrow(e)?;
+                    None
+                }
+                Stmt::Length(e) => {
+                    // A negative length is an empty result, and a negative capacity is 0.
+                    let n = self.narrow(e)?.max(0);
+                    self.needed = Some(n);
+                    if n > self.args.cap.max(0) {
+                        return Err(INSUFFICIENT);
+                    }
+                    self.elements = vec![0; n as usize];
+                    None
+                }
+                Stmt::Put(index, e) => {
+                    let index = self.narrow(index)?;
+                    let at = usize::try_from(index).unwrap_or(usize::MAX);
+                    if at >= self.elements.len() {
+                        return Err(OUT_OF_RANGE);
+                    }
+                    self.elements[at] = self.narrow(e)?;
+                    None
+                }
             };
             if done.is_some() {
                 return Ok(done);
@@ -553,7 +835,7 @@ impl Eval<'_> {
         }
     }
 
-    /// A place that needs an i32: `let`, assignment, index, `return`.
+    /// A place that needs an i32: `let`, assignment, index, length, element, `return`.
     fn narrow(&mut self, e: &Num) -> Step<i32> {
         let exact = self.num(e)?;
         i32::try_from(exact).map_err(|_| OVERFLOW)
@@ -636,22 +918,33 @@ fn random_args(rng: &mut Rng) -> Args {
         }
     }
     fn array(rng: &mut Rng) -> Vec<i32> {
-        (0..rng.below(7)).map(|_| value(rng)).collect()
+        let length = if rng.below(4) == 0 {
+            rng.below(3)
+        } else {
+            3 + rng.below(4)
+        };
+        (0..length).map(|_| value(rng)).collect()
     }
     Args {
         a: value(rng),
         b: value(rng),
         xs: array(rng),
         ys: array(rng),
+        cap: match rng.below(4) {
+            0 => *rng.pick(&[0, 0, -1, i32::MIN]),
+            1 => rng.below(9) as i32,
+            _ => 8,
+        },
     }
 }
 
 // ---- calling the module in a child process ----
 
-/// One call. `xs` is `None` only in the test that needs a call to crash.
+/// One call. `null_xs` is set only in the test that needs a call to crash.
 struct Call {
     symbol: String,
-    fallible: bool,
+    returns: Returns,
+    outs: bool,
     args: Args,
     null_xs: bool,
 }
@@ -685,12 +978,14 @@ fn call_in_child(dir: &Path, dll: &Path, plan: &[Call], deadline: Duration) -> R
         };
         let _ = writeln!(
             text,
-            "{};{};{};{};{xs};{}",
+            "{};{:?}{};{};{};{xs};{};{}",
             c.symbol,
-            c.fallible,
+            c.returns,
+            if c.outs { "+outs" } else { "" },
             c.args.a,
             c.args.b,
-            list(&c.args.ys)
+            list(&c.args.ys),
+            c.args.cap
         );
     }
     std::fs::write(dir.join("plan"), text).expect("write the plan");
@@ -718,9 +1013,9 @@ fn call_in_child(dir: &Path, dll: &Path, plan: &[Call], deadline: Duration) -> R
             .map(|f| f.parse().expect("a number"))
             .collect();
         match fields[..] {
-            [_, status, value] => run.answers.push((status, value)),
             [number] => run.unfinished = Some(number as usize),
-            _ => panic!("the child wrote {line:?}"),
+            [_, ref answer @ ..] => run.answers.push(answer.try_into().expect("a whole answer")),
+            [] => panic!("the child wrote an empty line"),
         }
     }
     if run.unfinished.is_none() {
@@ -738,9 +1033,6 @@ fn call_in_child(dir: &Path, dll: &Path, plan: &[Call], deadline: Duration) -> R
     }
     run
 }
-
-type Infallible = extern "C" fn(i32, i32, *const i32, i32, *const i32, i32) -> i32;
-type Fallible = extern "C" fn(i32, i32, *const i32, i32, *const i32, i32, *mut i32) -> i32;
 
 /// Not a test: the body of the child process that [`call_in_child`] starts.
 #[test]
@@ -775,17 +1067,47 @@ fn the_child_makes_the_calls() {
             .symbol(format!("mlx_{}\0", f[0]).as_bytes())
             .expect("symbol");
 
-        write!(answers, "{number}").expect("write");
-        let (status, value) = if f[1] == "true" {
-            let call: Fallible = unsafe { std::mem::transmute(symbol) };
-            let mut out = CANARY;
-            let status = call(a, b, xs_ptr, xs_len, ys_ptr, ys_len, &mut out);
-            (status, out)
+        let cap: i32 = f[6].parse().expect("cap");
+        let mut row: Answer = [CANARY; SLOTS];
+        let (head, buffer) = row.split_at_mut(BUFFER);
+        let buffer = if cap == 0 {
+            std::ptr::null_mut()
         } else {
-            let call: Infallible = unsafe { std::mem::transmute(symbol) };
-            (0, call(a, b, xs_ptr, xs_len, ys_ptr, ys_len))
+            buffer.as_mut_ptr()
         };
-        writeln!(answers, " {status} {value}").expect("write");
+        let [status, value, o, p, needed] = head else {
+            unreachable!("the slots before the buffer");
+        };
+
+        // The signature every generated function starts with, and what this one adds to it.
+        macro_rules! call {
+            ($($more:expr => $ty:ty),*) => {{
+                type Signature =
+                    extern "C" fn(i32, i32, *const i32, i32, *const i32, i32 $(, $ty)*) -> i32;
+                let call: Signature = unsafe { std::mem::transmute(symbol) };
+                call(a, b, xs_ptr, xs_len, ys_ptr, ys_len $(, $more)*)
+            }};
+        }
+        type Out = *mut i32;
+
+        write!(answers, "{number}").expect("write");
+        // The declared outs come first and what the return type adds comes last (DP-O1).
+        match f[1] {
+            "Plain" => (*status, *value) = (0, call!()),
+            "Plain+outs" => (*status, *value) = (0, call!(o => Out, p => Out)),
+            "Fallible" => *status = call!(value => Out),
+            "Fallible+outs" => *status = call!(o => Out, p => Out, value => Out),
+            "Array" => *status = call!(buffer => Out, cap => i32, needed => Out),
+            "Array+outs" => {
+                *status = call!(o => Out, p => Out, buffer => Out, cap => i32, needed => Out)
+            }
+            other => panic!("the plan says {other:?}"),
+        }
+        let answer: Vec<String> = row.iter().map(i32::to_string).collect();
+        // One write: the file is unbuffered, so that a crash loses nothing.
+        answers
+            .write_all(format!(" {}\n", answer.join(" ")).as_bytes())
+            .expect("write");
     }
 }
 
@@ -831,7 +1153,10 @@ fn build(sources: &[(usize, String)], dir: &Path, seed: u64) -> PathBuf {
 struct Tally {
     calls: usize,
     values: usize,
+    /// Successful calls that returned at least one element.
+    arrays: usize,
     domain_errors: usize,
+    truncated: usize,
     out_of_range: usize,
     overflows: usize,
     /// The model left i32 on the way and still reached an answer other than `-3` …
@@ -856,7 +1181,8 @@ fn compare(
             origin.push(at);
             plan.push(Call {
                 symbol: format!("f{number}"),
-                fallible: functions[*number].fallible,
+                returns: functions[*number].returns,
+                outs: functions[*number].outs,
                 args: args.clone(),
                 null_xs: false,
             });
@@ -866,21 +1192,24 @@ fn compare(
 
     let mut tally = Tally::default();
     // (source, call, expected, got)
-    let mut wrong: Vec<(usize, usize, Answer, String)> = Vec::new();
+    let mut wrong: Vec<(usize, usize, Expected, String)> = Vec::new();
     for (n, got) in run.answers.iter().enumerate() {
-        let (want, left_i32) = expected(&functions[sources[origin[n]].0], &plan[n].args);
+        let f = &functions[sources[origin[n]].0];
+        let (want, left_i32) = expected(f, &plan[n].args);
         tally.calls += 1;
-        match got.0 {
+        match got[STATUS] {
+            0 if f.returns == Returns::Array => tally.arrays += usize::from(got[NEEDED] > 0),
             0 => tally.values += 1,
+            INSUFFICIENT => tally.truncated += 1,
             OUT_OF_RANGE => tally.out_of_range += 1,
             OVERFLOW => tally.overflows += 1,
             _ => tally.domain_errors += 1,
         }
-        let may_overflow = left_i32 && want.0 != OVERFLOW;
+        let may_overflow = left_i32 && want[STATUS] != Some(OVERFLOW);
         tally.may_overflow += usize::from(may_overflow);
-        if may_overflow && *got == (OVERFLOW, CANARY) {
+        if may_overflow && matches(&failure(f, &plan[n].args, OVERFLOW, None), got) {
             tally.tolerated += 1;
-        } else if *got != want {
+        } else if !matches(&want, got) {
             wrong.push((origin[n], n, want, format!("{got:?}")));
         }
     }
@@ -897,10 +1226,13 @@ fn compare(
     let shortest = wrong.iter().min_by_key(|(at, ..)| sources[*at].1.len());
     if let Some((at, n, want, got)) = shortest {
         let (number, src) = &sources[*at];
+        // A call that never came back is the last one made, so this can be a few of 16,000.
+        let made = run.answers.len() + usize::from(run.unfinished.is_some());
         panic!(
-            "{} of {} calls differ from the model. The shortest source, seed {seed:#x}, \
-             function {number}:\n{ERRORS}{src}\ncalled with {:?}\n(status, value) expected \
-             {want:?}, got {got}",
+            "{} of the {made} calls made (of {}) differ from the model. The shortest source, \
+             seed {seed:#x}, function {number}:\n{ERRORS}{src}\ncalled with {:?}\n[status, \
+             value, out, out, needed, the buffer] with None where nothing is promised and \
+             {CANARY} where nothing may be written\nexpected {want:?}\ngot      {got}",
             wrong.len(),
             plan.len(),
             plan[*n].args
@@ -923,7 +1255,7 @@ fn functions(seed: u64) -> (Vec<Function>, Vec<Vec<Args>>, Rng) {
     (functions, calls, rng)
 }
 
-/// Acceptances A and B for one seed.
+/// SPEC-generated-outputs acceptances A, B and C for one seed.
 fn explore(seed: u64) {
     let (functions, calls, mut rng) = functions(seed);
     let dir = common::TempOut::new(&format!("explore_{seed:x}"));
@@ -948,7 +1280,9 @@ fn explore(seed: u64) {
     println!("  seed {seed:#x}, plain names: {tally:?}");
     assert!(
         tally.values > 0
+            && tally.arrays > 0
             && tally.domain_errors > 0
+            && tally.truncated > 0
             && tally.out_of_range > 0
             && tally.overflows > 0,
         "not every kind of answer was reached, so the comparison is narrower than it claims: \
@@ -957,6 +1291,34 @@ fn explore(seed: u64) {
     assert!(
         within_the_cap(&tally),
         "more than half of the calls with an exact answer were refused with -3: {tally:?}"
+    );
+
+    // One `out` assignment removed: the compiler refuses it exactly when the rule does.
+    let (mut refused, mut accepted) = (0, 0);
+    for (n, f) in functions.iter().enumerate() {
+        assert!(assigns_every_out(f), "the generator broke the rule in {n}");
+        let Some(f) = without_one_assignment(&mut rng, f) else {
+            continue;
+        };
+        let src = source(&f, n, &plain_names(&f));
+        let compiled = compile(&src);
+        assert_eq!(
+            compiled.is_ok(),
+            assigns_every_out(&f),
+            "the compiler and the model disagree on whether every `out` is assigned. Seed \
+             {seed:#x}, function {n}: {:?}\n{ERRORS}{src}",
+            compiled.err().map(|e| e.to_string())
+        );
+        *(if compiled.is_ok() {
+            &mut accepted
+        } else {
+            &mut refused
+        }) += 1;
+    }
+    println!("  seed {seed:#x}, one assignment removed: {refused} refused, {accepted} accepted");
+    assert!(
+        refused > 0 && accepted > 0,
+        "only one side of the rule was reached"
     );
 
     // Hostile names: refused by typecheck, or the same answers.
@@ -1023,19 +1385,27 @@ fn a_call_that_never_comes_back_is_the_one_reported() {
     let dll = emit_artifacts(src, "child", &dir).expect("build").dll;
     let call = |symbol: &str, a: i32, null_xs: bool| Call {
         symbol: symbol.to_string(),
-        fallible: symbol == "first",
+        returns: if symbol == "first" {
+            Returns::Fallible
+        } else {
+            Returns::Plain
+        },
+        outs: false,
         args: Args {
             a,
             b: 0,
             xs: vec![41],
             ys: vec![],
+            cap: 0,
         },
         null_xs,
     };
     let fine = || call("first", 1, false);
 
     let run = call_in_child(&dir, &dll, &[fine(), fine()], Duration::from_secs(60));
-    assert_eq!(run.answers, [(0, 41), (0, 41)]);
+    let mut answer: Answer = [CANARY; SLOTS];
+    (answer[STATUS], answer[VALUE]) = (0, 41);
+    assert_eq!(run.answers, [answer, answer]);
     assert_eq!(run.unfinished, None);
 
     // A null array of length 1: `xs[0]` passes the bounds check and reads address 0.

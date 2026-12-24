@@ -723,6 +723,7 @@ fn check_function(
                 crate::reserved::generated_prefix_reason(prefix)
             )));
         }
+        reject_generated_item("parameter", &p.name, &f.name)?;
         if !seen_params.insert(p.name.to_ascii_lowercase()) {
             return Err(TypeError::new(format!(
                 "function '{}': duplicate parameter '{}' — parameter names must be unique case-insensitively (Delphi binding)",
@@ -1229,6 +1230,7 @@ fn check_try_call(
                     crate::reserved::generated_prefix_reason(prefix)
                 )));
             }
+            reject_generated_item("local", name, fname)?;
             // And the rest of what a plain `let` owes. A try-let binds a name like any other
             // binding form, so DP-L2 applies to it too — it was inserting straight into the
             // scope map, which let `let v = try g(v)` silently shadow the parameter `v`.
@@ -1687,6 +1689,7 @@ fn check_stmt(
                     crate::reserved::generated_prefix_reason(prefix)
                 )));
             }
+            reject_generated_item("local", name, fname)?;
             reject_owned_local_name(name, scope, ret, fname)?;
             // In a fallible fn, `out_value` names the synthesized D17 out-param.
             if fallible && name == "out_value" {
@@ -1717,6 +1720,18 @@ fn check_stmt(
                 mutable: *mutable,
             })
         }
+    }
+}
+
+/// A parameter or local may not take a name the generated Rust already has as an item — the
+/// list and the measurement behind it are in [`crate::reserved::generated_item`].
+fn reject_generated_item(kind: &str, name: &str, fname: &str) -> Result<(), TypeError> {
+    match crate::reserved::generated_item(name) {
+        Some(what) => Err(TypeError::new(format!(
+            "function '{fname}': {kind} '{name}' is a name the generated code already uses — \
+             {what}. Rename it."
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -2242,12 +2257,19 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 }
                 if let Some(t) = i32_literal(&to) {
                     if t < f {
+                        // The rewrite reads `t` as a length, so it needs `t` to be one and
+                        // `f + t` to be an offset a source can spell.
+                        let hint = match f.checked_add(t) {
+                            Some(end) if t >= 0 => format!(
+                                ". For {t} bytes starting at {f}, write \
+                                 `{BYTE_SLICE_BUILTIN}(s, {f}, {end})`"
+                            ),
+                            Some(_) | None => String::new(),
+                        };
                         return Err(TypeError::new(format!(
                             "function '{fname}': `{BYTE_SLICE_BUILTIN}(s, {f}, {t})` runs \
                              backwards — the third argument is the END offset, not a length, \
-                             so the span is `[{f}, {t})`. For {t} bytes starting at {f}, \
-                             write `{BYTE_SLICE_BUILTIN}(s, {f}, {})`",
-                            f + t
+                             so the span is `[{f}, {t})`{hint}"
                         )));
                     }
                 }

@@ -504,6 +504,47 @@ fn an_out_of_range_after_result_is_not_a_short_buffer() {
     drop(m);
 }
 
+/// `result[i] = e` evaluates the index, checks it, and only then evaluates `e`
+/// (SPEC-generated-outputs DP-Y5). When both would fail, that order is the status the host gets.
+#[test]
+fn an_element_write_checks_its_index_before_it_computes_the_value() {
+    let out = common::TempOut::new("arr_ret_order");
+    let src = "export fn put(i: i32, x: i32) -> [i32]! {\n\
+               \x20 result 1\n\
+               \x20 result[i] = x + 1\n\
+               }\n\
+               export fn put_at_sum(i: i32, xs: [i32]) -> [i32]! {\n\
+               \x20 result 1\n\
+               \x20 result[i + 1] = xs[5]\n\
+               }";
+    let arts = emit_artifacts(src, "order", &out).expect("emit");
+    let m = Module::load(arts.dll.to_str().unwrap()).expect("load");
+    let put: extern "C" fn(i32, i32, *mut i32, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_put\0").unwrap()) };
+    let put_at_sum: extern "C" fn(i32, *const i32, i32, *mut i32, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_put_at_sum\0").unwrap()) };
+
+    let mut buf = [0i32; 1];
+    let mut needed = 0i32;
+    let mut call = |i, x| put(i, x, buf.as_mut_ptr(), 1, &mut needed);
+    assert_eq!(call(0, 1), 0, "neither fails");
+    assert_eq!(call(0, i32::MAX), mlc::abi::ML_ST_OVERFLOW, "the value");
+    assert_eq!(call(9, 1), mlc::abi::ML_ST_INDEX_OUT_OF_RANGE, "the index");
+    assert_eq!(
+        call(9, i32::MAX),
+        mlc::abi::ML_ST_INDEX_OUT_OF_RANGE,
+        "both would fail, and the index is checked first"
+    );
+
+    // The index expression itself comes first too: its overflow wins over the value's bad read.
+    assert_eq!(
+        put_at_sum(i32::MAX, [7].as_ptr(), 1, buf.as_mut_ptr(), 1, &mut needed),
+        mlc::abi::ML_ST_OVERFLOW
+    );
+
+    drop(m);
+}
+
 /// The two clamps in `result <n>`, called rather than read.
 ///
 /// `emit_stmt`'s `ResultLen` arm carries two of them, both with a reason written above it:

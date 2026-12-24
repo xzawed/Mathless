@@ -1,0 +1,1050 @@
+//! Generated functions, loaded and called, checked against a model this file owns
+//! (SPEC-input-exploration §2.1–2.4, §2.6; acceptances A, B, E).
+//!
+//! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
+//! writes 400 functions per seed — `let`, assignment, `if`, bounded `while`, `return`, `fail`,
+//! i32 arithmetic, `len`, `xs[i]`, conditions — builds them into one DLL, calls each 40 times,
+//! and compares the answer with [`Eval`], an evaluator written from `LANGUAGE.md`. Nothing here
+//! uses the compiler's parser, AST or IR: a shared mistake would be invisible.
+//!
+//! Then the SAME functions are written again with hostile names (`xs_len`, `out_value`, `Ok`,
+//! `usize`, …). A renamed source is refused by typecheck or gives the model's answer; there is
+//! no third outcome.
+//!
+//! The one tolerated difference: `-3` where the model saw an intermediate leave i32 and still
+//! reached another answer. Which trees are exact and which are checked per operator is pinned
+//! by `wide_intermediates.rs` and `arithmetic_differential.rs`, and is not written a third time
+//! here (DP-X4). At most half of such calls may answer `-3`, so losing wide intermediates
+//! altogether is still a failure.
+//!
+//! What green means: these seeds found nothing on this surface. Strings, `f64`, `out`, array
+//! return, calls and `const` are not generated.
+#![cfg(windows)]
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ml_oracle::Module;
+use mlc::emit::emit_artifacts;
+
+mod common;
+use common::Rng;
+
+/// Functions per seed and calls per function (DP-X10).
+const FUNCTIONS: usize = 400;
+const CALLS: usize = 40;
+
+const FIXED_SEED: u64 = 0x4D41_5448_4C45_5353;
+
+const OUT_OF_RANGE: i32 = mlc::abi::ML_ST_INDEX_OUT_OF_RANGE;
+const OVERFLOW: i32 = mlc::abi::ML_ST_OVERFLOW;
+
+/// What the child leaves in `*out_value` before the call. A failure must not touch it (D17).
+const CANARY: i32 = -777;
+
+/// Literals a source can spell. `-2147483648` cannot be (SPEC-unary U2).
+const LITERALS: [i32; 13] = [
+    0,
+    1,
+    2,
+    3,
+    7,
+    10,
+    100,
+    46341,
+    65536,
+    i32::MAX,
+    -1,
+    -7,
+    -i32::MAX,
+];
+
+// ---- the model: what a generated function is ----
+
+/// Variables are numbers here; names are chosen when the source is written.
+const A: usize = 0;
+const B: usize = 1;
+const XS: usize = 2;
+const YS: usize = 3;
+const FIRST_LOCAL: usize = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Num {
+    Lit(i32),
+    Var(usize),
+    Len(usize),
+    At(usize, Box<Num>),
+    Neg(Box<Num>),
+    Bin(char, Box<Num>, Box<Num>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Cond {
+    Cmp(&'static str, Num, Num),
+    And(Box<Cond>, Box<Cond>),
+    Or(Box<Cond>, Box<Cond>),
+    Not(Box<Cond>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Stmt {
+    Let(usize, bool, Num),
+    Set(usize, Num),
+    If(Cond, Vec<Stmt>),
+    /// `let mut c = 0`, then `while c < limit && extra { body; c = c + 1 }`. The body never
+    /// assigns `c`, so every generated loop ends.
+    While(usize, Num, Option<Cond>, Vec<Stmt>),
+    Return(Num),
+    Fail(i32),
+}
+
+/// `(i32, i32, [i32], [i32]) -> i32`, or `-> i32!` when `fallible` (DP-X3).
+#[derive(Debug, Clone, PartialEq)]
+struct Function {
+    fallible: bool,
+    body: Vec<Stmt>,
+    vars: usize,
+}
+
+// ---- the generator ----
+
+struct Gen<'a> {
+    rng: &'a mut Rng,
+    fallible: bool,
+    /// The expression being written may read an array. Chosen once per expression: an array
+    /// read anywhere makes the operators around it checked one by one, so if most expressions
+    /// had one, few would be computed exactly and the cap on `-3` would measure nothing.
+    reads: bool,
+    /// i32 variables readable here, and the ones an assignment may target.
+    readable: Vec<usize>,
+    mutable: Vec<usize>,
+    /// Loop counters in scope: the likeliest index to be in range.
+    counters: Vec<usize>,
+    vars: usize,
+}
+
+fn generate(rng: &mut Rng) -> Function {
+    let fallible = rng.below(4) != 0;
+    let mut g = Gen {
+        rng,
+        fallible,
+        reads: false,
+        readable: vec![A, B],
+        mutable: Vec::new(),
+        counters: Vec::new(),
+        vars: FIRST_LOCAL,
+    };
+    let mut body = g.block(3);
+    body.push(Stmt::Return(g.expr(3)));
+    Function {
+        fallible,
+        body,
+        vars: g.vars,
+    }
+}
+
+impl Gen<'_> {
+    fn chance(&mut self, one_in: usize) -> bool {
+        self.rng.below(one_in) == 0
+    }
+
+    fn new_var(&mut self) -> usize {
+        self.vars += 1;
+        self.vars - 1
+    }
+
+    fn block(&mut self, depth: u32) -> Vec<Stmt> {
+        let (readable, mutable) = (self.readable.len(), self.mutable.len());
+        let count = 1 + self.rng.below(3);
+        let body = (0..count).map(|_| self.stmt(depth)).collect();
+        // What a block binds ends with it; the function's own block is the exception, because
+        // the final `return` reads it.
+        if depth < 3 {
+            self.readable.truncate(readable);
+            self.mutable.truncate(mutable);
+        }
+        body
+    }
+
+    fn stmt(&mut self, depth: u32) -> Stmt {
+        match self.rng.below(8) {
+            0 | 1 if !self.mutable.is_empty() => {
+                let var = *self.rng.pick(&self.mutable);
+                Stmt::Set(var, self.expr(2))
+            }
+            2 | 3 if depth > 0 => {
+                let cond = self.cond(2);
+                let mut body = self.block(depth - 1);
+                match self.rng.below(4) {
+                    0 | 1 => body.push(Stmt::Return(self.expr(2))),
+                    2 if self.fallible => body.push(Stmt::Fail(1 + self.rng.below(2) as i32)),
+                    _ => {}
+                }
+                Stmt::If(cond, body)
+            }
+            4 if depth > 0 && self.counters.len() < 2 => {
+                let limit = if self.chance(2) {
+                    Num::Len(XS + self.rng.below(2))
+                } else {
+                    Num::Lit(self.rng.below(6) as i32)
+                };
+                let extra = if self.chance(3) {
+                    Some(self.cond(1))
+                } else {
+                    None
+                };
+                let counter = self.new_var();
+                self.readable.push(counter);
+                self.counters.push(counter);
+                let body = self.block(depth - 1);
+                self.counters.pop();
+                Stmt::While(counter, limit, extra, body)
+            }
+            _ => {
+                let init = self.expr(3);
+                let mutable = !self.chance(3);
+                let var = self.new_var();
+                self.readable.push(var);
+                if mutable {
+                    self.mutable.push(var);
+                }
+                Stmt::Let(var, mutable, init)
+            }
+        }
+    }
+
+    /// A whole expression. Only a fallible body may index (D17).
+    fn expr(&mut self, depth: u32) -> Num {
+        self.reads = self.fallible && self.chance(3);
+        self.num(depth)
+    }
+
+    fn num(&mut self, depth: u32) -> Num {
+        if depth == 0 || self.chance(4) {
+            return match self.rng.below(8) {
+                0 | 1 => Num::Lit(*self.rng.pick(&LITERALS)),
+                2 => Num::Len(XS + self.rng.below(2)),
+                3 | 4 if self.reads => self.at(0),
+                _ => Num::Var(*self.rng.pick(&self.readable)),
+            };
+        }
+        match self.rng.below(10) {
+            0 => match self.num(depth - 1) {
+                // `-` in front of a literal is part of the literal here (`LITERALS` has them).
+                Num::Lit(k) => Num::Lit(k),
+                other => Num::Neg(Box::new(other)),
+            },
+            1 if self.reads => self.at(depth - 1),
+            _ => {
+                let op = *self.rng.pick(&['+', '-', '*', '/', '%']);
+                let lhs = self.num(depth - 1);
+                let rhs = match self.num(depth - 1) {
+                    // A literal 0 divisor is refused by design (DP-D5).
+                    Num::Lit(0) if op == '/' || op == '%' => Num::Lit(3),
+                    other => other,
+                };
+                Num::Bin(op, Box::new(lhs), Box::new(rhs))
+            }
+        }
+    }
+
+    fn at(&mut self, depth: u32) -> Num {
+        let array = XS + self.rng.below(2);
+        let index = match self.rng.below(6) {
+            0..=2 if !self.counters.is_empty() => Num::Var(*self.rng.pick(&self.counters)),
+            0..=3 => Num::Lit(self.rng.below(3) as i32),
+            4 => match self.num(depth) {
+                // A negative literal index is refused by design.
+                Num::Lit(k) => Num::Lit(k.max(0)),
+                other => other,
+            },
+            _ => Num::Var(*self.rng.pick(&self.readable)),
+        };
+        Num::At(array, Box::new(index))
+    }
+
+    fn cond(&mut self, depth: u32) -> Cond {
+        if depth > 0 {
+            match self.rng.below(6) {
+                0 => {
+                    return Cond::And(
+                        Box::new(self.cond(depth - 1)),
+                        Box::new(self.cond(depth - 1)),
+                    )
+                }
+                1 => {
+                    return Cond::Or(
+                        Box::new(self.cond(depth - 1)),
+                        Box::new(self.cond(depth - 1)),
+                    )
+                }
+                2 => return Cond::Not(Box::new(self.cond(depth - 1))),
+                _ => {}
+            }
+        }
+        let op = *self.rng.pick(&["<", ">", "<=", ">=", "==", "!="]);
+        Cond::Cmp(op, self.expr(1), self.expr(1))
+    }
+}
+
+// ---- writing a function as source ----
+
+/// Only the parentheses the tree needs, so the parser's precedence and associativity are part
+/// of what is measured.
+struct Writer<'a> {
+    names: &'a [String],
+}
+
+const UNARY: u8 = 6;
+
+fn precedence(op: char) -> u8 {
+    if matches!(op, '+' | '-') {
+        4
+    } else {
+        5
+    }
+}
+
+impl Writer<'_> {
+    /// `min` is the loosest precedence allowed here without parentheses.
+    fn num(&self, e: &Num, min: u8) -> String {
+        let (text, own) = match e {
+            Num::Lit(k) if *k < 0 => (k.to_string(), UNARY),
+            Num::Lit(k) => (k.to_string(), 7),
+            Num::Var(v) => (self.names[*v].clone(), 7),
+            Num::Len(a) => (format!("len({})", self.names[*a]), 7),
+            Num::At(a, i) => (format!("{}[{}]", self.names[*a], self.num(i, 0)), 7),
+            Num::Neg(x) => (format!("-{}", self.num(x, 7)), UNARY),
+            Num::Bin(op, l, r) => {
+                let p = precedence(*op);
+                // Left-associative: the right side needs parentheses at equal precedence.
+                let text = format!("{} {op} {}", self.num(l, p), self.num(r, p + 1));
+                (text, p)
+            }
+        };
+        if own < min {
+            format!("({text})")
+        } else {
+            text
+        }
+    }
+
+    fn cond(&self, c: &Cond, min: u8) -> String {
+        let (text, own) = match c {
+            Cond::Cmp(op, l, r) => (format!("{} {op} {}", self.num(l, 4), self.num(r, 4)), 3),
+            Cond::And(l, r) => (format!("{} && {}", self.cond(l, 2), self.cond(r, 3)), 2),
+            Cond::Or(l, r) => (format!("{} || {}", self.cond(l, 1), self.cond(r, 2)), 1),
+            Cond::Not(x) => (format!("!{}", self.cond(x, 7)), UNARY),
+        };
+        if own < min {
+            format!("({text})")
+        } else {
+            text
+        }
+    }
+
+    fn block(&self, body: &[Stmt], indent: usize, out: &mut String) {
+        let pad = "  ".repeat(indent);
+        for s in body {
+            match s {
+                Stmt::Let(v, mutable, e) => {
+                    let kw = if *mutable { "let mut" } else { "let" };
+                    let _ = writeln!(out, "{pad}{kw} {} = {}", self.names[*v], self.num(e, 0));
+                }
+                Stmt::Set(v, e) => {
+                    let _ = writeln!(out, "{pad}{} = {}", self.names[*v], self.num(e, 0));
+                }
+                Stmt::If(c, body) => {
+                    let _ = writeln!(out, "{pad}if {} {{", self.cond(c, 0));
+                    self.block(body, indent + 1, out);
+                    let _ = writeln!(out, "{pad}}}");
+                }
+                Stmt::While(v, limit, extra, body) => {
+                    let c = &self.names[*v];
+                    let _ = writeln!(out, "{pad}let mut {c} = 0");
+                    let _ = write!(out, "{pad}while {c} < {}", self.num(limit, 4));
+                    if let Some(extra) = extra {
+                        let _ = write!(out, " && {}", self.cond(extra, 3));
+                    }
+                    let _ = writeln!(out, " {{");
+                    self.block(body, indent + 1, out);
+                    let _ = writeln!(out, "{pad}  {c} = {c} + 1\n{pad}}}");
+                }
+                Stmt::Return(e) => {
+                    let _ = writeln!(out, "{pad}return {}", self.num(e, 0));
+                }
+                Stmt::Fail(code) => {
+                    let _ = writeln!(out, "{pad}fail E_{code}");
+                }
+            }
+        }
+    }
+}
+
+const ERRORS: &str = "error E_1 = 1\nerror E_2 = 2\n";
+
+fn source(f: &Function, number: usize, names: &[String]) -> String {
+    let mut out = String::new();
+    let bang = if f.fallible { "!" } else { "" };
+    let _ = writeln!(
+        out,
+        "export fn f{number}({}: i32, {}: i32, {}: [i32], {}: [i32]) -> i32{bang} {{",
+        names[A], names[B], names[XS], names[YS]
+    );
+    Writer { names }.block(&f.body, 1, &mut out);
+    out.push_str("}\n");
+    out
+}
+
+fn plain_names(f: &Function) -> Vec<String> {
+    let mut names: Vec<String> = ["a", "b", "xs", "ys"].map(String::from).to_vec();
+    names.extend((FIRST_LOCAL..f.vars).map(|v| format!("v{v}")));
+    names
+}
+
+/// Names the generated Rust uses, or that Rust already gives a meaning. The length companion
+/// `<array>_len` is added per function, because it depends on what the array is called.
+const HOSTILE: [&str; 28] = [
+    "out_value",
+    "result",
+    "Ok",
+    "Err",
+    "Some",
+    "None",
+    "ML_INTEGRAL",
+    "Result",
+    "Option",
+    "core",
+    "std",
+    "ptr",
+    "len",
+    "add",
+    "i32",
+    "i64",
+    "usize",
+    "u8",
+    "checked_add",
+    "wrapping_add",
+    "try_from",
+    "ml_fn_f0",
+    "__l",
+    "__i",
+    "self",
+    "error",
+    "E_1",
+    "f0",
+];
+
+fn hostile_names(rng: &mut Rng, f: &Function) -> Vec<String> {
+    let mut names = plain_names(f);
+    let mut free: Vec<String> = HOSTILE.map(String::from).to_vec();
+    // Arrays first: their companions are named after them.
+    for v in [XS, YS]
+        .into_iter()
+        .chain([A, B])
+        .chain(FIRST_LOCAL..f.vars)
+    {
+        if rng.below(3) != 0 {
+            continue;
+        }
+        if v >= FIRST_LOCAL && rng.below(4) == 0 {
+            let companion = format!("{}_len", names[XS + rng.below(2)]);
+            if !names.contains(&companion) {
+                names[v] = companion;
+            }
+        } else {
+            names[v] = free.swap_remove(rng.below(free.len()));
+            if free.is_empty() {
+                break;
+            }
+        }
+    }
+    names
+}
+
+// ---- the model's answer ----
+
+#[derive(Debug, Clone, PartialEq)]
+struct Args {
+    a: i32,
+    b: i32,
+    xs: Vec<i32>,
+    ys: Vec<i32>,
+}
+
+/// `(status, value)` as the child reports it: a failure leaves the canary in the value.
+type Answer = (i32, i32);
+
+struct Eval<'a> {
+    fallible: bool,
+    /// Exact values. i128 so the model never rounds or wraps before the module's i64 does.
+    vars: Vec<i128>,
+    args: &'a Args,
+    /// An intermediate left i32: the only reason a `-3` the model does not expect is tolerated.
+    left_i32: bool,
+}
+
+/// `Err` is a status: a domain error, `-2` or `-3`.
+type Step<T> = Result<T, i32>;
+
+/// The answer, and whether an intermediate left i32 on the way.
+fn expected(f: &Function, args: &Args) -> (Answer, bool) {
+    let mut e = Eval {
+        fallible: f.fallible,
+        vars: vec![0; f.vars],
+        args,
+        left_i32: false,
+    };
+    e.vars[A] = i128::from(args.a);
+    e.vars[B] = i128::from(args.b);
+    let answer = match e.block(&f.body) {
+        Ok(Some(value)) => (0, value),
+        Ok(None) => unreachable!("every generated body ends in `return`"),
+        Err(status) => (status, CANARY),
+    };
+    (answer, e.left_i32)
+}
+
+impl Eval<'_> {
+    /// `Some(value)` once a `return` ran.
+    fn block(&mut self, body: &[Stmt]) -> Step<Option<i32>> {
+        for s in body {
+            let done = match s {
+                Stmt::Let(v, _, e) | Stmt::Set(v, e) => {
+                    self.vars[*v] = i128::from(self.narrow(e)?);
+                    None
+                }
+                Stmt::If(c, body) if self.cond(c)? => self.block(body)?,
+                Stmt::If(..) => None,
+                Stmt::While(v, limit, extra, body) => self.repeat(*v, limit, extra, body)?,
+                Stmt::Return(e) => Some(self.narrow(e)?),
+                Stmt::Fail(code) => return Err(*code),
+            };
+            if done.is_some() {
+                return Ok(done);
+            }
+        }
+        Ok(None)
+    }
+
+    fn repeat(
+        &mut self,
+        counter: usize,
+        limit: &Num,
+        extra: &Option<Cond>,
+        body: &[Stmt],
+    ) -> Step<Option<i32>> {
+        self.vars[counter] = 0;
+        loop {
+            if self.vars[counter] >= self.num(limit)? {
+                return Ok(None);
+            }
+            if let Some(extra) = extra {
+                if !self.cond(extra)? {
+                    return Ok(None);
+                }
+            }
+            if let Some(value) = self.block(body)? {
+                return Ok(Some(value));
+            }
+            self.vars[counter] += 1;
+        }
+    }
+
+    /// A place that needs an i32: `let`, assignment, index, `return`.
+    fn narrow(&mut self, e: &Num) -> Step<i32> {
+        let exact = self.num(e)?;
+        i32::try_from(exact).map_err(|_| OVERFLOW)
+    }
+
+    fn num(&mut self, e: &Num) -> Step<i128> {
+        let exact = match e {
+            Num::Lit(k) => Some(i128::from(*k)),
+            Num::Var(v) => Some(self.vars[*v]),
+            Num::Len(array) => Some(self.array(*array).len() as i128),
+            Num::At(array, index) => {
+                let index = self.narrow(index)?;
+                let found = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| self.array(*array).get(i).copied());
+                Some(i128::from(found.ok_or(OUT_OF_RANGE)?))
+            }
+            Num::Neg(x) => self.num(x)?.checked_neg(),
+            Num::Bin(op, l, r) => {
+                let (l, r) = (self.num(l)?, self.num(r)?);
+                match op {
+                    '+' => l.checked_add(r),
+                    '-' => l.checked_sub(r),
+                    '*' => l.checked_mul(r),
+                    // Total: a zero divisor gives 0 (SPEC-i32-division).
+                    _ if r == 0 => Some(0),
+                    '/' => l.checked_div(r),
+                    '%' => l.checked_rem(r),
+                    other => unreachable!("operator {other}"),
+                }
+            }
+        };
+        // Past i128 is past i64 too, where the module answers -3 at this operator.
+        let exact = exact.ok_or(OVERFLOW)?;
+        if self.fallible {
+            self.left_i32 |= i32::try_from(exact).is_err();
+            Ok(exact)
+        } else {
+            // Every operator wraps. The operands were wrapped, so the truncation is exact.
+            Ok(i128::from(exact as i32))
+        }
+    }
+
+    fn array(&self, array: usize) -> &[i32] {
+        if array == XS {
+            &self.args.xs
+        } else {
+            &self.args.ys
+        }
+    }
+
+    fn cond(&mut self, c: &Cond) -> Step<bool> {
+        Ok(match c {
+            Cond::Cmp(op, l, r) => {
+                let (l, r) = (self.num(l)?, self.num(r)?);
+                match *op {
+                    "<" => l < r,
+                    ">" => l > r,
+                    "<=" => l <= r,
+                    ">=" => l >= r,
+                    "==" => l == r,
+                    "!=" => l != r,
+                    other => unreachable!("comparison {other}"),
+                }
+            }
+            Cond::And(l, r) => self.cond(l)? && self.cond(r)?,
+            Cond::Or(l, r) => self.cond(l)? || self.cond(r)?,
+            Cond::Not(x) => !self.cond(x)?,
+        })
+    }
+}
+
+fn random_args(rng: &mut Rng) -> Args {
+    fn value(rng: &mut Rng) -> i32 {
+        const EDGES: [i32; 6] = [i32::MAX, i32::MIN, -1, 46341, 65536, 1_000_000];
+        if rng.below(4) == 0 {
+            *rng.pick(&EDGES)
+        } else {
+            rng.below(12) as i32 - 3
+        }
+    }
+    fn array(rng: &mut Rng) -> Vec<i32> {
+        (0..rng.below(7)).map(|_| value(rng)).collect()
+    }
+    Args {
+        a: value(rng),
+        b: value(rng),
+        xs: array(rng),
+        ys: array(rng),
+    }
+}
+
+// ---- calling the module in a child process ----
+
+/// One call. `xs` is `None` only in the test that needs a call to crash.
+struct Call {
+    symbol: String,
+    fallible: bool,
+    args: Args,
+    null_xs: bool,
+}
+
+/// How the child's run ended.
+#[derive(Debug, PartialEq)]
+struct Run {
+    answers: Vec<Answer>,
+    /// The call that started and never finished, if the child died or ran out of time.
+    unfinished: Option<usize>,
+}
+
+const CHILD_ENV: &str = "ML_INPUT_EXPLORATION_CHILD";
+
+/// Call everything in `plan` from a child process.
+///
+/// What this test looks for includes reads outside an array, and an access violation in this
+/// process would take the report with it. The child writes a call's number BEFORE making it
+/// and the answer after, straight to a file, so the last line names the call that never came
+/// back (§2.6).
+fn call_in_child(dir: &Path, dll: &Path, plan: &[Call], deadline: Duration) -> Run {
+    fn list(v: &[i32]) -> String {
+        v.iter().map(i32::to_string).collect::<Vec<_>>().join(",")
+    }
+    let mut text = String::new();
+    for c in plan {
+        let xs = if c.null_xs {
+            "null".to_string()
+        } else {
+            list(&c.args.xs)
+        };
+        let _ = writeln!(
+            text,
+            "{};{};{};{};{xs};{}",
+            c.symbol,
+            c.fallible,
+            c.args.a,
+            c.args.b,
+            list(&c.args.ys)
+        );
+    }
+    std::fs::write(dir.join("plan"), text).expect("write the plan");
+    std::fs::copy(dll, dir.join("module.dll")).expect("copy the module");
+    let answers = dir.join("answers");
+    std::fs::write(&answers, "").expect("clear the answers");
+
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("current_exe"));
+    cmd.args(["the_child_makes_the_calls", "--exact", "--ignored"])
+        .env(CHILD_ENV, dir);
+    // The deadline reports by panicking. The answers file already says which call hung, which
+    // is the report wanted here, so that panic becomes "not finished".
+    let ran = std::panic::catch_unwind(|| {
+        common::output_with_deadline(cmd, deadline, "the generated calls")
+    });
+
+    let text = std::fs::read_to_string(&answers).expect("read the answers");
+    let mut run = Run {
+        answers: Vec::new(),
+        unfinished: None,
+    };
+    for line in text.lines() {
+        let fields: Vec<i32> = line
+            .split_whitespace()
+            .map(|f| f.parse().expect("a number"))
+            .collect();
+        match fields[..] {
+            [_, status, value] => run.answers.push((status, value)),
+            [number] => run.unfinished = Some(number as usize),
+            _ => panic!("the child wrote {line:?}"),
+        }
+    }
+    if run.unfinished.is_none() {
+        // Every call answered is not enough: a module that damaged this process's memory can
+        // bring it down after the last answer. And too few answers with none unfinished means
+        // it stopped between calls, or never started.
+        let clean = matches!(&ran, Ok(output) if output.status.success());
+        assert!(
+            clean && run.answers.len() == plan.len(),
+            "the child answered {} of {} calls and did not end cleanly outside a call: {:?}",
+            run.answers.len(),
+            plan.len(),
+            ran.map(|o| (o.status, String::from_utf8_lossy(&o.stdout).into_owned()))
+        );
+    }
+    run
+}
+
+type Infallible = extern "C" fn(i32, i32, *const i32, i32, *const i32, i32) -> i32;
+type Fallible = extern "C" fn(i32, i32, *const i32, i32, *const i32, i32, *mut i32) -> i32;
+
+/// Not a test: the body of the child process that [`call_in_child`] starts.
+#[test]
+#[ignore = "started by call_in_child, which sets the plan"]
+fn the_child_makes_the_calls() {
+    let Some(dir) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
+        return;
+    };
+    fn list(text: &str) -> Vec<i32> {
+        text.split(',')
+            .filter(|t| !t.is_empty())
+            .map(|t| t.parse().expect("a number"))
+            .collect()
+    }
+    let module = Module::load(dir.join("module.dll").to_str().expect("utf-8")).expect("load");
+    let mut answers = std::fs::File::options()
+        .append(true)
+        .open(dir.join("answers"))
+        .expect("open the answers");
+    let plan = std::fs::read_to_string(dir.join("plan")).expect("read the plan");
+    for (number, line) in plan.lines().enumerate() {
+        let f: Vec<&str> = line.split(';').collect();
+        let (a, b): (i32, i32) = (f[2].parse().expect("a"), f[3].parse().expect("b"));
+        let (xs, ys) = (list(if f[4] == "null" { "" } else { f[4] }), list(f[5]));
+        let (xs_ptr, xs_len) = if f[4] == "null" {
+            (std::ptr::null(), 1)
+        } else {
+            (xs.as_ptr(), xs.len() as i32)
+        };
+        let (ys_ptr, ys_len) = (ys.as_ptr(), ys.len() as i32);
+        let symbol = module
+            .symbol(format!("mlx_{}\0", f[0]).as_bytes())
+            .expect("symbol");
+
+        write!(answers, "{number}").expect("write");
+        let (status, value) = if f[1] == "true" {
+            let call: Fallible = unsafe { std::mem::transmute(symbol) };
+            let mut out = CANARY;
+            let status = call(a, b, xs_ptr, xs_len, ys_ptr, ys_len, &mut out);
+            (status, out)
+        } else {
+            let call: Infallible = unsafe { std::mem::transmute(symbol) };
+            (0, call(a, b, xs_ptr, xs_len, ys_ptr, ys_len))
+        };
+        writeln!(answers, " {status} {value}").expect("write");
+    }
+}
+
+// ---- building ----
+
+/// Build every source into one module: 400 functions in one cargo build cost seconds, 400
+/// builds would cost an hour.
+///
+/// The caller has already compiled each source on its own, so a failure here is the generated
+/// Rust. The culprit reported is the shortest: the sources go in by length, and the shortest
+/// prefix that fails ends with it.
+fn build(sources: &[(usize, String)], dir: &Path, seed: u64) -> PathBuf {
+    let mut by_length: Vec<&(usize, String)> = sources.iter().collect();
+    by_length.sort_by_key(|(number, src)| (src.len(), *number));
+    let try_first = |n: usize| {
+        let mut src = ERRORS.to_string();
+        src.extend(by_length[..n].iter().map(|(_, s)| s.as_str()));
+        emit_artifacts(&src, "explore", dir)
+    };
+    let error = match try_first(by_length.len()) {
+        Ok(artifacts) => return artifacts.dll,
+        Err(e) => e,
+    };
+    let (mut builds, mut fails) = (0, by_length.len());
+    let mut error = error.to_string();
+    while fails - builds > 1 {
+        let middle = builds + (fails - builds) / 2;
+        match try_first(middle) {
+            Ok(_) => builds = middle,
+            Err(e) => (fails, error) = (middle, e.to_string()),
+        }
+    }
+    let (number, src) = by_length[fails - 1];
+    panic!(
+        "typecheck accepted this source and the generated Rust did not build. Seed {seed:#x}, \
+         function {number}:\n{ERRORS}{src}\n{error}"
+    );
+}
+
+// ---- comparing ----
+
+#[derive(Debug, Default)]
+struct Tally {
+    calls: usize,
+    values: usize,
+    domain_errors: usize,
+    out_of_range: usize,
+    overflows: usize,
+    /// The model left i32 on the way and still reached an answer other than `-3` …
+    may_overflow: usize,
+    /// … and the module answered `-3` (DP-X4).
+    tolerated: usize,
+}
+
+/// Call every function in `sources` and compare each answer with the model's.
+fn compare(
+    functions: &[Function],
+    sources: &[(usize, String)],
+    calls: &[Vec<Args>],
+    dir: &Path,
+    seed: u64,
+) -> Tally {
+    let dll = build(sources, dir, seed);
+    let mut plan = Vec::new();
+    let mut origin = Vec::new();
+    for (at, (number, _)) in sources.iter().enumerate() {
+        for args in &calls[*number] {
+            origin.push(at);
+            plan.push(Call {
+                symbol: format!("f{number}"),
+                fallible: functions[*number].fallible,
+                args: args.clone(),
+                null_xs: false,
+            });
+        }
+    }
+    let run = call_in_child(dir, &dll, &plan, Duration::from_secs(60));
+
+    let mut tally = Tally::default();
+    // (source, call, expected, got)
+    let mut wrong: Vec<(usize, usize, Answer, String)> = Vec::new();
+    for (n, got) in run.answers.iter().enumerate() {
+        let (want, left_i32) = expected(&functions[sources[origin[n]].0], &plan[n].args);
+        tally.calls += 1;
+        match got.0 {
+            0 => tally.values += 1,
+            OUT_OF_RANGE => tally.out_of_range += 1,
+            OVERFLOW => tally.overflows += 1,
+            _ => tally.domain_errors += 1,
+        }
+        let may_overflow = left_i32 && want.0 != OVERFLOW;
+        tally.may_overflow += usize::from(may_overflow);
+        if may_overflow && *got == (OVERFLOW, CANARY) {
+            tally.tolerated += 1;
+        } else if *got != want {
+            wrong.push((origin[n], n, want, format!("{got:?}")));
+        }
+    }
+    if let Some(n) = run.unfinished {
+        let (want, _) = expected(&functions[sources[origin[n]].0], &plan[n].args);
+        wrong.push((
+            origin[n],
+            n,
+            want,
+            "nothing: the call never came back".into(),
+        ));
+    }
+
+    let shortest = wrong.iter().min_by_key(|(at, ..)| sources[*at].1.len());
+    if let Some((at, n, want, got)) = shortest {
+        let (number, src) = &sources[*at];
+        panic!(
+            "{} of {} calls differ from the model. The shortest source, seed {seed:#x}, \
+             function {number}:\n{ERRORS}{src}\ncalled with {:?}\n(status, value) expected \
+             {want:?}, got {got}",
+            wrong.len(),
+            plan.len(),
+            plan[*n].args
+        );
+    }
+    tally
+}
+
+/// The wide-intermediate cap (§2.3): exact where the module can be, `-3` for at most half.
+fn within_the_cap(tally: &Tally) -> bool {
+    tally.tolerated * 2 <= tally.may_overflow
+}
+
+fn functions(seed: u64) -> (Vec<Function>, Vec<Vec<Args>>, Rng) {
+    let mut rng = Rng::new(seed);
+    let functions: Vec<Function> = (0..FUNCTIONS).map(|_| generate(&mut rng)).collect();
+    let calls = (0..FUNCTIONS)
+        .map(|_| (0..CALLS).map(|_| random_args(&mut rng)).collect())
+        .collect();
+    (functions, calls, rng)
+}
+
+/// Acceptances A and B for one seed.
+fn explore(seed: u64) {
+    let (functions, calls, mut rng) = functions(seed);
+    let dir = common::TempOut::new(&format!("explore_{seed:x}"));
+
+    // Plain names: the model says every one of these is legal, so a refusal is a failure.
+    let plain: Vec<(usize, String)> = functions
+        .iter()
+        .enumerate()
+        .map(|(n, f)| (n, source(f, n, &plain_names(f))))
+        .collect();
+    let refused = plain
+        .iter()
+        .filter_map(|(n, src)| Some((n, src, compile(src).err()?)))
+        .min_by_key(|(_, src, _)| src.len());
+    if let Some((n, src, e)) = refused {
+        panic!(
+            "the compiler refused a source the model calls legal. Decide which is wrong first. \
+             Seed {seed:#x}, function {n}: {e}\n{ERRORS}{src}"
+        );
+    }
+    let tally = compare(&functions, &plain, &calls, &dir, seed);
+    println!("  seed {seed:#x}, plain names: {tally:?}");
+    assert!(
+        tally.values > 0
+            && tally.domain_errors > 0
+            && tally.out_of_range > 0
+            && tally.overflows > 0,
+        "not every kind of answer was reached, so the comparison is narrower than it claims: \
+         {tally:?}"
+    );
+    assert!(
+        within_the_cap(&tally),
+        "more than half of the calls with an exact answer were refused with -3: {tally:?}"
+    );
+
+    // Hostile names: refused by typecheck, or the same answers.
+    let hostile: Vec<(usize, String)> = functions
+        .iter()
+        .enumerate()
+        .map(|(n, f)| (n, source(f, n, &hostile_names(&mut rng, f))))
+        .filter(|(n, src)| *src != plain[*n].1 && compile(src).is_ok())
+        .collect();
+    assert!(
+        hostile.len() >= 50,
+        "typecheck accepted only {} renamed functions",
+        hostile.len()
+    );
+    let tally = compare(&functions, &hostile, &calls, &dir, seed);
+    println!(
+        "  seed {seed:#x}, hostile names: {} functions, {tally:?}",
+        hostile.len()
+    );
+}
+
+fn compile(function: &str) -> Result<String, mlc::CompileError> {
+    mlc::compile_to_rust(&format!("{ERRORS}{function}"))
+}
+
+// ---- tests ----
+
+#[test]
+fn generated_functions_match_the_model_for_the_fixed_seed() {
+    explore(FIXED_SEED);
+}
+
+/// New inputs whenever `compiler/src` changes, and only then (DP-X5). If this is red on a pull
+/// request that did not cause it, the defect was already there: fix it first.
+#[test]
+fn generated_functions_match_the_model_for_the_compiler_source_seed() {
+    explore(common::compiler_source_seed());
+}
+
+/// Acceptance E: a seed names its inputs, so a report can be reproduced from it.
+#[test]
+fn a_seed_always_generates_the_same_sources_and_arguments() {
+    let written = |seed| {
+        let (functions, calls, mut rng) = functions(seed);
+        let sources: Vec<String> = functions
+            .iter()
+            .enumerate()
+            .map(|(n, f)| source(f, n, &hostile_names(&mut rng, f)))
+            .collect();
+        (sources, calls)
+    };
+    assert_eq!(written(7), written(7));
+    assert_ne!(written(7).0, written(8).0);
+}
+
+/// Acceptance E: a call that never comes back is the call that gets reported, whether the child
+/// died in it or was killed at the deadline.
+#[test]
+fn a_call_that_never_comes_back_is_the_one_reported() {
+    let src = "export fn first(a: i32, b: i32, xs: [i32], ys: [i32]) -> i32! { return xs[0] }\n\
+               export fn spin(a: i32, b: i32, xs: [i32], ys: [i32]) -> i32 {\n\
+               let mut n = a\n while a == b { n = n + 1 }\n return n }";
+    let dir = common::TempOut::new("explore_child");
+    let dll = emit_artifacts(src, "child", &dir).expect("build").dll;
+    let call = |symbol: &str, a: i32, null_xs: bool| Call {
+        symbol: symbol.to_string(),
+        fallible: symbol == "first",
+        args: Args {
+            a,
+            b: 0,
+            xs: vec![41],
+            ys: vec![],
+        },
+        null_xs,
+    };
+    let fine = || call("first", 1, false);
+
+    let run = call_in_child(&dir, &dll, &[fine(), fine()], Duration::from_secs(60));
+    assert_eq!(run.answers, [(0, 41), (0, 41)]);
+    assert_eq!(run.unfinished, None);
+
+    // A null array of length 1: `xs[0]` passes the bounds check and reads address 0.
+    let died = [fine(), call("first", 1, true), fine()];
+    let run = call_in_child(&dir, &dll, &died, Duration::from_secs(60));
+    assert_eq!((run.answers.len(), run.unfinished), (1, Some(1)));
+
+    // `a == b` never changes, so this loop does not end.
+    let hung = [fine(), fine(), call("spin", 0, false)];
+    let run = call_in_child(&dir, &dll, &hung, Duration::from_secs(3));
+    assert_eq!((run.answers.len(), run.unfinished), (2, Some(2)));
+}

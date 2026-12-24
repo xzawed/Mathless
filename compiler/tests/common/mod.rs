@@ -361,3 +361,71 @@ impl Drop for InheritedAclRestored {
             .output();
     }
 }
+
+// ---- Generated inputs (SPEC-input-exploration) ----
+
+/// A linear congruential generator: no dependency, and the same sequence on every machine.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed)
+    }
+
+    /// A value in `0..bound`.
+    pub fn below(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) % bound as u64) as usize
+    }
+
+    pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+/// A seed computed from the contents of `compiler/src` (DP-X5): it moves when the compiler
+/// changes and at no other time, and it is the same here and in CI.
+///
+/// `lines()` drops the carriage returns, so a CRLF checkout and an LF one agree.
+pub fn compiler_source_seed() -> u64 {
+    fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read compiler/src") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                collect(&path, files);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    let src = workspace_root().join("compiler").join("src");
+    let mut files = Vec::new();
+    collect(&src, &mut files);
+
+    // Sorted by a separator-independent name: `read_dir` promises no order.
+    let mut texts: Vec<(String, String)> = files
+        .iter()
+        .map(|p| {
+            let name = p.strip_prefix(&src).expect("under compiler/src");
+            let name = name
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            (name, std::fs::read_to_string(p).expect("read source"))
+        })
+        .collect();
+    texts.sort();
+
+    // FNV-1a, 64-bit.
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (name, text) in &texts {
+        for line in std::iter::once(name.as_str()).chain(text.lines()) {
+            for byte in line.bytes().chain(std::iter::once(b'\n')) {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    hash
+}

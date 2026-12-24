@@ -21,6 +21,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **단 `docs/HISTORY.md`는 세션 기록의 색인이고 원문은 `docs/history/`에 있다 — 통째로 훑지 말고, 인용된
 `§9-N`이나 절만 찾아 읽는다.**
 
+### sillok으로 찾기 (MCP 플러그인, 있을 때만)
+
+- **어디 적혀 있는지 모를 때는 `search_docs`로 찾는다** — `project`는 늘 `mathless`다(빼면 거절된다). 위의 읽는 순서를
+  대신하지 않으며, 플러그인이 없으면 Grep으로 찾는다.
+- **찾은 행은 위치 안내이지 근거가 아니다 — 인용하거나 고치기 전에 로컬 파일을 연다.** 색인은 작업 브랜치가 아니라
+  `origin/main`의 것이고, 발췌는 중간이 생략된다.
+- **`status: current`를 "지금 유효하다"로 읽지 않는다** — `docs/history/`의 과거 기록과 닫힌 항목 등록부에도 붙는다.
+  지금 유효한지는 `docs/STATUS.md`와 `docs/DECISIONS.md`가 정한다.
+- **결과가 비면 `kb_status`의 `last_run`을 먼저 본다** — `ok`가 아니면 "없다"고 결론 내리지 않는다.
+- **세션 기록의 정본은 `docs/history/9-N.md`다.** 같은 내용을 `save_event`로 중복해 남기지 않는다.
+
 ## 큰 그림 (여러 문서를 종합한 아키텍처)
 
 핵심 정체성은 한 문장이다: **컴파일 타임 변환 + 네이티브 출력 + C ABI 호스트 연동으로, 호스트 재빌드 없이 타입 있는 로직을 보호된 네이티브 모듈로 붙인다.**

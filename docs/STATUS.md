@@ -236,7 +236,7 @@
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로:
 >
-> 1. **`slices/SPEC-generated-outputs.md`의 DP-Y1~Y7 확인을 받는다**(#371). 확인되면 그 §6대로 구현한다. 확인 전에는 시작하지 않는다.
+> 1. **`slices/SPEC-generated-outputs.md`를 그 §6대로 구현한다.** DP-Y1~Y7은 확인받았다(#371).
 > 2. **작은 항목**: C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
 > 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\kit-626\`에 있다(그 머신 전용). 재현 절차와 함정은 그 README에 있다.

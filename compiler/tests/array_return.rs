@@ -269,6 +269,27 @@ fn result_is_still_a_legal_local_name_elsewhere() {
         .expect("`result` is not a keyword (DP-R7); a scalar function may still use the name");
 }
 
+/// The same for a parameter, indexed: `result[0]` was refused as "write-only -- it is the
+/// host's buffer" in a function that returns no array and has no such buffer.
+#[test]
+fn an_array_parameter_called_result_can_be_indexed_elsewhere() {
+    compile_to_ir("export fn f(result: [i32]) -> i32! { return result[len(result) - 1] }")
+        .expect("`result` is not a keyword (DP-R7); here it is an ordinary parameter");
+}
+
+/// And in a `-> [T]!` function a parameter may not take the name either: `result[0] = result`
+/// wrote the buffer and read the parameter.
+#[test]
+fn a_parameter_called_result_is_refused_in_an_array_function() {
+    for param in ["result: i32", "out result: i32", "result: [i32]"] {
+        refused(
+            param,
+            &format!("export fn f(n: i32, {param}) -> [i32]! {{ result n }}"),
+            "returned array",
+        );
+    }
+}
+
 /// DP-R7's cost, which was written down and not enforced: inside a `-> [T]!` function the
 /// name is taken. `let result = 5` compiled there, and `result[0] = result` then read the
 /// local while writing the buffer.

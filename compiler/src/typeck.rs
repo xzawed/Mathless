@@ -724,6 +724,14 @@ fn check_function(
             )));
         }
         reject_generated_item("parameter", &p.name, &f.name)?;
+        // DP-R7: inside a `-> [T]!` function `result` names the buffer being returned.
+        if p.name == RESULT && matches!(f.ret, Type::Array(_)) {
+            return Err(TypeError::new(format!(
+                "function '{}': parameter '{RESULT}' is taken — in a function declared \
+                 `-> [T]!` that name is the returned array. Rename it",
+                f.name
+            )));
+        }
         if !seen_params.insert(p.name.to_ascii_lowercase()) {
             return Err(TypeError::new(format!(
                 "function '{}': duplicate parameter '{}' — parameter names must be unique case-insensitively (Delphi binding)",
@@ -2041,7 +2049,10 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             // before it ever reaches an expression, so arriving here means the author read
             // it -- same answer as reading `result` bare, and it has to be given here too
             // because the index path does its own name lookup.
-            if name == RESULT {
+            //
+            // Only when nothing in scope has the name: an array function refuses to declare it,
+            // and anywhere else `result` is an ordinary name (DP-R7).
+            if name == RESULT && !scope.contains_key(name) {
                 return Err(TypeError::new(format!(
                     "function '{fname}': `{RESULT}` is write-only -- it is the host's buffer, \
                      and the module never reads it back. Keep the value in a local if you \

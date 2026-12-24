@@ -26,9 +26,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **어디 적혀 있는지 모를 때는 `search_docs`로 찾는다** — `project`는 늘 `mathless`다(빼면 거절된다). 위의 읽는 순서를
   대신하지 않으며, 플러그인이 없으면 Grep으로 찾는다.
 - **찾은 행은 위치 안내이지 근거가 아니다 — 인용하거나 고치기 전에 로컬 파일을 연다.** 색인은 작업 브랜치가 아니라
-  `origin/main`의 것이고, 발췌는 중간이 생략된다.
+  `origin/main`의 것이고, 발췌는 중간이 생략될 수 있다.
 - **`status: current`를 "지금 유효하다"로 읽지 않는다** — `docs/history/`의 과거 기록과 닫힌 항목 등록부에도 붙는다.
-  지금 유효한지는 `docs/STATUS.md`와 `docs/DECISIONS.md`가 정한다.
+  지금 유효한지는 `docs/STATUS.md`(측정값이 서로 다를 때의 우선순위는 그 머리말)와 `docs/DECISIONS.md`로 가린다.
 - **결과가 비면 `kb_status`의 `last_run`을 먼저 본다** — `ok`가 아니면 "없다"고 결론 내리지 않는다.
 - **세션 기록의 정본은 `docs/history/9-N.md`다.** 같은 내용을 `save_event`로 중복해 남기지 않는다.
 

@@ -723,13 +723,17 @@ fn call_in_child(dir: &Path, dll: &Path, plan: &[Call], deadline: Duration) -> R
             _ => panic!("the child wrote {line:?}"),
         }
     }
-    if run.unfinished.is_none() && run.answers.len() < plan.len() {
-        // It stopped between calls, or never started: that is this harness, not the module.
-        let output = ran.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-        panic!(
-            "the child made {} of {} calls and stopped outside a call: {output:?}",
+    if run.unfinished.is_none() {
+        // Every call answered is not enough: a module that damaged this process's memory can
+        // bring it down after the last answer. And too few answers with none unfinished means
+        // it stopped between calls, or never started.
+        let clean = matches!(&ran, Ok(output) if output.status.success());
+        assert!(
+            clean && run.answers.len() == plan.len(),
+            "the child answered {} of {} calls and did not end cleanly outside a call: {:?}",
             run.answers.len(),
-            plan.len()
+            plan.len(),
+            ran.map(|o| (o.status, String::from_utf8_lossy(&o.stdout).into_owned()))
         );
     }
     run

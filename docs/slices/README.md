@@ -69,7 +69,7 @@ TDD 구현 → Grok 검증 → PR** 순서를 따른다(`CLAUDE.md` "개발 방�
 | [생성 테스트를 `out`과 배열 반환으로](SPEC-generated-outputs.md) | ✅ **구현 완료** (2026-12-25) | 생성한 함수가 호스트 메모리에 쓰는 것 전부(`out` · 배열 버퍼 · `*ml_needed`)를 모델과 비교한다 | #371 / #373 · §9-83 |
 | [천 단위 구분 `grouped(x, places)`](SPEC-grouped-numbers.md) | ✅ **구현 완료** (2026-12-25) | `fixed`의 정수부에 세 자리마다 `,` — 뻔한 우회는 `1005`를 `1,5`로 답한다 | #379 / #380 · §9-86 |
 | [범위 반복 `for i in a..b`](SPEC-for-range.md) | ✅ **구현 완료** (2026-12-25) | 반복문의 대부분이 이 꼴이다. 변수를 스스로 올려, 빠뜨린 `i = i + 1`로 멈추는 실수가 없다 | #383 / #384 · §9-88 |
-| [결과가 여럿인 내부 함수](SPEC-several-results.md) | 🔨 **SPEC 확정 · 구현 전** (2026-12-25) | `let (goods, ship) = try priced(…)` — 결과의 이름을 선언에 적고, 자리가 바뀐 이름을 거부한다 | — / — |
+| [결과가 여럿인 내부 함수](SPEC-several-results.md) | ✅ **구현 완료** (2026-12-25) | `let (goods, ship) = try priced(…)` — 결과의 이름을 선언에 적고, 자리가 바뀐 이름을 거부한다 | #387 / #388 · §9-89 |
 
 > **2026-09-25에 행을 한 줄로 접었다.** 접기 전의 서술은 [`../history/slices-index.md`](../history/slices-index.md)에
 > 바이트 그대로 있다. **새 행도 한 줄로 쓴다** — 행당 400 B(`every_slice_index_row_is_one_line`)이고, 경위는 그
@@ -138,7 +138,7 @@ C# 호스트(D07 3차, ROADMAP Phase 4), 그리고 ROADMAP Phase 2가 이름만 
 같은 글자 반복, **원소 반복 `for v in xs`**와 `break` · `continue`(`SPEC-for-range.md` §5 · DP-J6). 위의 **지역 작업 배열**도 §9-85에서 근거를 얻었다(주문의 줄 금액을 연산마다 다시 계산한다).
 닫힌 SPEC의 §5에만 있던 후보: **상수식 오버플로 진단**(컴파일 에러 — `SPEC-checked-arithmetic.md` DP-O9가 가산적으로
 미뤘다. `SPEC-wide-intermediates.md` DP-W7대로 정확한 값을 따라야 하므로 `2147483647 + 1 - 1`은 합법이고 `2147483647 + 1`만 대상이다),
-**생성 테스트의 남은 표면**(문자열 · `f64` · `bool` 원소와 `out` · 함수 호출 · `const` — `history/9-83.md`의 9-83.6),
+**생성 테스트의 남은 표면**(문자열 · `f64` · `bool` 원소와 `out` · 결과가 하나인 함수의 호출 · `const` — `history/9-83.md`의 9-83.6),
 **`enum`·타입 있는 상수 집합**(`SPEC-constants.md` §0.3·§5 — `LANGUAGE.md` 공백 블록에도 있다).
 **struct는 §9-1이 강제되지 않는다고 결론냈다** — 고르려면 그 절을 먼저 읽는다(§9-69도 귀속 0으로 다시 확인했다).
 배열도 같은 결론이었고(§9-9가 다섯 번째로), **입력은 그 사실을 SPEC 첫 절에 적은 채로 열렸다**.

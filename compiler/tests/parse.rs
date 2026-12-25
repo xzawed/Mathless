@@ -26,6 +26,7 @@ fn parses_discount_example() {
                 },
             ],
             ret: Type::F64,
+            results: vec![],
             fallible: false,
             exported: true,
             body: vec![

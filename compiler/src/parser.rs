@@ -12,8 +12,10 @@
 //! const_decl:= 'export'? 'const' ident '=' '-'? (int_literal | number)
 //!            | 'export'? 'const' ident '=' ('true' | 'false')
 //!                                                      … `const` is contextual (SPEC-constants)
-//! function  := 'export'? 'fn' ident '(' params? ')' '->' type '!'? block
+//! function  := 'export'? 'fn' ident '(' params? ')' '->' (type | results) '!'? block
 //!                                                      … '!' = fallible (D17)
+//! results   := '(' result (',' result)+ ')'            … two or more (SPEC-several-results)
+//! result    := ident ':' type
 //! params    := param (',' param)*
 //! param     := 'out'? ident ':' type
 //! type      := 'f64' | 'bool' | 'i32' | 'string'
@@ -21,8 +23,10 @@
 //! stmt      := 'if' expr block | 'while' expr block
 //!            | 'for' ident 'in' expr '..' expr block    … `for` and `in` are contextual
 //!            | 'return' expr | 'return' try_call
+//!            | 'return' '(' expr (',' expr)+ ')'       … the comma is what tells it from an expr
 //!            | 'fail' ident
 //!            | 'let' 'mut'? ident '=' (expr | try_call)
+//!            | 'let' '(' ident (',' ident)+ ')' '=' (call | try_call)    … '_' is an ident
 //!            | ident '=' (expr | try_call)
 //! try_call  := 'try' ident '(' args? ')'
 //! expr      := or
@@ -119,7 +123,9 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                     work.push((Node::E(index), d + 1));
                     work.push((Node::E(value), d + 1));
                 }
-                Stmt::TryCall { args, .. } => work.extend(args.iter().map(|a| (Node::E(a), d + 1))),
+                Stmt::TryCall { args, .. }
+                | Stmt::LetMany { args, .. }
+                | Stmt::ReturnMany(args) => work.extend(args.iter().map(|a| (Node::E(a), d + 1))),
                 Stmt::Fail(_) => {}
             },
             Node::E(e) => match e {
@@ -570,7 +576,11 @@ impl Parser {
         }
         self.eat(&Token::RParen, "')'")?;
         self.eat(&Token::Arrow, "'->'")?;
-        let ret = self.parse_type()?;
+        let (ret, results) = if self.peek() == &Token::LParen {
+            (Type::Several, self.parse_results()?)
+        } else {
+            (self.parse_type()?, Vec::new())
+        };
         // `-> T!` marks the function fallible (D17 ABI = i32 status + out-param).
         let fallible = if *self.peek() == Token::Bang {
             self.pos += 1;
@@ -583,11 +593,177 @@ impl Parser {
             name,
             params,
             ret,
+            results,
             fallible,
             exported,
             body,
         })
     }
+
+    /// Step over a `,` if one is next. A list that has one goes on, so `(a, b,)` is refused.
+    fn skip_comma(&mut self) -> bool {
+        let next = self.peek() == &Token::Comma;
+        self.pos += usize::from(next);
+        next
+    }
+
+    /// `(goods: i32, ship: i32)` after `->` (SPEC-several-results §2.1).
+    ///
+    /// Types without names are read to the end before they are refused, so the message can show
+    /// the author's own list with the names put in.
+    fn parse_results(&mut self) -> Result<Vec<NamedResult>, ParseError> {
+        let open = self.pos;
+        self.pos += 1;
+        let mut results: Vec<(Option<String>, Type)> = Vec::new();
+        let mut more = self.peek() != &Token::RParen;
+        while more {
+            let name = if self.peek_at(1) == &Token::Colon {
+                let name = self.ident("the name of a result")?;
+                self.pos += 1;
+                Some(name)
+            } else {
+                None
+            };
+            results.push((name, self.parse_type()?));
+            more = self.skip_comma();
+        }
+        self.eat(&Token::RParen, "')' to close the list of results")?;
+        let spelled = |ty: Type| crate::typeck::ir_type(ty).to_string();
+        match results.as_slice() {
+            [] => {
+                self.pos = open;
+                return self.err(
+                    "a function returns something — write its type, as in `-> i32`. Two or more \
+                     results are written `-> (goods: i32, ship: i32)`",
+                );
+            }
+            [(_, ty)] => {
+                self.pos = open;
+                let ty = spelled(*ty);
+                return self.err(format!(
+                    "one result is written without parentheses or a name: `-> {ty}`"
+                ));
+            }
+            _ => {}
+        }
+        if results.iter().any(|(name, _)| name.is_none()) {
+            let list: Vec<String> = results
+                .iter()
+                .map(|(name, ty)| {
+                    let name = name.as_deref().unwrap_or("name");
+                    format!("{name}: {}", spelled(*ty))
+                })
+                .collect();
+            self.pos = open;
+            return self.err(format!(
+                "each of several results needs a name, as a parameter does: `-> ({})`. The names \
+                 say which is which, and the compiler refuses a call that receives them in \
+                 another order",
+                list.join(", ")
+            ));
+        }
+        Ok(results
+            .into_iter()
+            .filter_map(|(name, ty)| name.map(|name| NamedResult { name, ty }))
+            .collect())
+    }
+
+    /// Does the parenthesis at token `open` hold a list — a comma of its own, not one inside a
+    /// call or another parenthesis? With it, where the parenthesis closes (or where the tokens
+    /// that could belong to it end).
+    fn list_at(&self, open: usize) -> (bool, usize) {
+        let (mut depth, mut commas) = (0u32, false);
+        for (i, t) in self.toks.iter().enumerate().skip(open) {
+            match t.tok {
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return (commas, i);
+                    }
+                }
+                Token::Comma if depth == 1 => commas = true,
+                Token::LBrace | Token::RBrace | Token::Eof => return (commas, i),
+                _ => {}
+            }
+        }
+        (commas, self.toks.len())
+    }
+
+    /// Said for `(a, b)` wherever a value belongs.
+    const NOT_A_VALUE: &'static str = "`(a, b)` is not a value in Mathless — several values \
+         stand together only after `return`, as in `return (a, b)`, and in the `let` that \
+         receives them, `let (a, b) = f(…)`";
+
+    /// Said for `(a, b) = f(…)`, in both places the parser can meet it.
+    const RECEIVE_THEN_ASSIGN: &'static str = "several results are received by a `let` — write \
+         `let (x, y) = f(…)`, then assign them one at a time: `a = x`";
+
+    /// `(a, _, …) = [try] f(…)`, after `let`.
+    fn parse_let_many(&mut self) -> Result<Stmt, ParseError> {
+        self.pos += 1; // '('
+        let mut names = Vec::new();
+        let mut more = self.peek() != &Token::RParen;
+        while more {
+            if self.peek() == &Token::Mut {
+                return self.err(Self::RECEIVED_IS_IMMUTABLE);
+            }
+            let name = self.ident("a name for a result, or `_`")?;
+            if self.peek() == &Token::Colon {
+                return self.err(format!(
+                    "'{name}' takes no type here — the declaration of the called function has it"
+                ));
+            }
+            names.push((name != "_").then_some(name));
+            more = self.skip_comma();
+        }
+        self.eat(&Token::RParen, "')' to close the list of names")?;
+        match names.as_slice() {
+            [] => return self.err("a name for each result goes here: `let (a, b) = f(…)`"),
+            [one] => {
+                let one = one.as_deref().unwrap_or("a");
+                return self.err(format!(
+                    "one value is received without parentheses: `let {one} = …`"
+                ));
+            }
+            _ => {}
+        }
+        self.eat(&Token::Assign, "'='")?;
+        if self.peek() == &Token::Try {
+            let (callee, args) = self.parse_try_call()?;
+            return Ok(Stmt::LetMany {
+                names,
+                tried: true,
+                callee,
+                args,
+            });
+        }
+        let at = self.pos;
+        // `(n, n)` on the right is the same mistake as `n` there, so it gets the same answer.
+        let value = if self.peek() == &Token::LParen {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
+        match value {
+            Some(Expr::Call { name, args }) => Ok(Stmt::LetMany {
+                names,
+                tried: false,
+                callee: name,
+                args,
+            }),
+            _ => {
+                self.pos = at;
+                self.err(
+                    "`let (a, b) = f(…)` receives the results of one call, and there is nothing \
+                     else it can take apart. Give each value its own `let`",
+                )
+            }
+        }
+    }
+
+    const RECEIVED_IS_IMMUTABLE: &'static str = "results are received without `mut` — write \
+         `let (a, b) = f(…)`, and for one that has to change, `let mut x = a` after it";
 
     fn parse_type(&mut self) -> Result<Type, ParseError> {
         let ty = self.parse_type_inner()?;
@@ -718,7 +894,36 @@ impl Parser {
                         args,
                     });
                 }
+                if self.peek() == &Token::LParen && self.list_at(self.pos).0 {
+                    let open = self.pos;
+                    self.pos += 1;
+                    let mut values = vec![self.parse_expr()?];
+                    while self.peek() == &Token::Comma {
+                        self.pos += 1;
+                        values.push(self.parse_expr()?);
+                    }
+                    self.eat(&Token::RParen, "')' to close the list of results")?;
+                    // `return (a, b) + 1`: said here, or the next statement would be told that
+                    // it starts with a `+`.
+                    if matches!(
+                        self.peek(),
+                        Token::Plus
+                            | Token::Minus
+                            | Token::Star
+                            | Token::Slash
+                            | Token::Percent
+                            | Token::As
+                    ) {
+                        self.pos = open;
+                        return self.err(Self::NOT_A_VALUE);
+                    }
+                    return Ok(Stmt::ReturnMany(values));
+                }
                 let e = self.parse_expr()?;
+                if self.peek() == &Token::Comma {
+                    return self
+                        .err("several results are returned in parentheses: `return (a, b)`");
+                }
                 Ok(Stmt::Return(e))
             }
             Token::Fail => {
@@ -735,8 +940,19 @@ impl Parser {
                 } else {
                     false
                 };
+                if self.peek() == &Token::LParen {
+                    if mutable {
+                        return self.err(Self::RECEIVED_IS_IMMUTABLE);
+                    }
+                    return self.parse_let_many();
+                }
                 let name = self.ident("variable name")?;
                 self.refuse_annotation(if mutable { "let mut" } else { "let" }, &name)?;
+                if self.peek() == &Token::Comma {
+                    return self.err(format!(
+                        "several results are received in parentheses: `let ({name}, b) = f(…)`"
+                    ));
+                }
                 self.eat(&Token::Assign, "'='")?;
                 if self.peek() == &Token::Try {
                     let (callee, args) = self.parse_try_call()?;
@@ -851,11 +1067,49 @@ impl Parser {
                      `{name} = {name} {op} …`"
                 ))
             }
+            // `(a, b) = f(…)`, or `(a, b)` alone as another language ends a function.
+            Token::LParen if self.list_at(self.pos).0 => {
+                let (_, close) = self.list_at(self.pos);
+                let assigned = self.toks.get(close + 1).map(|t| &t.tok) == Some(&Token::Assign);
+                self.err(if assigned {
+                    Self::RECEIVE_THEN_ASSIGN
+                } else {
+                    Self::NOT_A_VALUE
+                })
+            }
+            // The same after a line that ends in a name: nothing separates statements, so
+            // `let x = n` and then `(a, b) = f(n)` was read as the call `n(a, b)`, and the `=`
+            // is where that stops making sense.
+            Token::Assign if self.called_with_a_list_before() => self.err(format!(
+                "{} — the line before ends in a name, so `(` was read as its call",
+                Self::RECEIVE_THEN_ASSIGN
+            )),
             other => self.err(format!(
                 "expected statement (if|while|for|return|fail|let|assignment), found {}",
                 other.shown()
             )),
         }
+    }
+
+    /// Do the tokens just before the cursor read `name(a, b)`?
+    fn called_with_a_list_before(&self) -> bool {
+        let mut depth = 0u32;
+        for i in (0..self.pos).rev() {
+            match self.toks[i].tok {
+                Token::RParen => depth += 1,
+                _ if depth == 0 => return false,
+                Token::LParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i > 0
+                            && matches!(self.toks[i - 1].tok, Token::Ident(_))
+                            && self.list_at(i).0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// What a header that is not `for NAME in …` is told, whatever it was.
@@ -1124,8 +1378,13 @@ impl Parser {
                 Ok(Expr::Var(s))
             }
             Token::LParen => {
+                let open = self.pos;
                 self.pos += 1;
                 let e = self.parse_expr()?;
+                if self.peek() == &Token::Comma {
+                    self.pos = open;
+                    return self.err(Self::NOT_A_VALUE);
+                }
                 self.eat(&Token::RParen, "')'")?;
                 Ok(e)
             }

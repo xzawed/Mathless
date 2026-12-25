@@ -18,6 +18,9 @@ pub enum IrType {
     /// `[T]` — borrowed for the call, lowered as `*const T` **plus** an `i32` length the
     /// compiler appends (SPEC-array-input DP-A2). Parameter position only.
     Array(IrArrayElem),
+    /// Several results (SPEC-several-results). Only an internal function's [`IrFunction::ret`]
+    /// is this — no expression, parameter or export — and [`IrFunction::results`] has the types.
+    Several,
 }
 
 /// What an array's elements may be — scalars, and that is a fact of the type rather than a
@@ -56,6 +59,8 @@ impl std::fmt::Display for IrType {
             IrType::Array(IrArrayElem::F64) => "[f64]",
             IrType::Array(IrArrayElem::Bool) => "[bool]",
             IrType::Array(IrArrayElem::I32) => "[i32]",
+            // A diagnostic about such a function writes its results out (`typeck::spelled`).
+            IrType::Several => "several results",
         })
     }
 }
@@ -90,6 +95,9 @@ pub struct IrFunction {
     pub name: String,
     pub params: Vec<IrParam>,
     pub ret: IrType,
+    /// The types of several results, in order; empty unless `ret` is [`IrType::Several`]. Their
+    /// names end in typecheck: nothing after it reads them.
+    pub results: Vec<IrType>,
     /// Fallible (`-> T!`): lowers to `int32 status` return + a `*mut T` out-param (D17).
     pub fallible: bool,
     /// Exported to hosts. Internal functions are emitted as plain Rust functions, so they
@@ -172,6 +180,31 @@ pub enum IrStmt {
         /// The callee's success type — what the destination receives.
         ty: IrType,
     },
+    /// `return (<e>, <e>, …)` — evaluated left to right; the first one that fails leaves the
+    /// function, and those after it are not computed (SPEC-several-results §2.4).
+    ReturnMany(Vec<IrExpr>),
+    /// `let (…) = [try] <callee>(<args>)`, or `return [try] <callee>(<args>)` handing every
+    /// result on. Unlike [`IrStmt::TryCall`] this also calls INFALLIBLE functions, because
+    /// several results are not a value an expression could carry.
+    CallMany {
+        dest: IrManyDest,
+        /// With `try`: the callee is fallible and its status propagates.
+        tried: bool,
+        callee: String,
+        args: Vec<IrExpr>,
+        /// The callee's `out` parameters, when it is an export that has them: position in its
+        /// parameter list, and type. The backend passes a place for each; the results are then
+        /// the return value followed by these. Empty for a function declared `-> (…)`.
+        outs: Vec<(usize, IrType)>,
+    },
+}
+
+/// Where an [`IrStmt::CallMany`] puts the results.
+#[derive(Debug, PartialEq)]
+pub enum IrManyDest {
+    /// One immutable local for each result; `None` drops it.
+    Let(Vec<Option<String>>),
+    Return,
 }
 
 impl IrStmt {
@@ -187,7 +220,11 @@ impl IrStmt {
     /// here, and one answer serves both callers so the lists cannot drift apart again.
     pub fn is_terminator(&self) -> bool {
         match self {
-            IrStmt::Return(_) | IrStmt::Fail(_) => true,
+            IrStmt::Return(_) | IrStmt::ReturnMany(_) | IrStmt::Fail(_) => true,
+            IrStmt::CallMany { dest, .. } => match dest {
+                IrManyDest::Return => true,
+                IrManyDest::Let(_) => false,
+            },
             // `return try f(x)` leaves the function on BOTH arms — the value on success, the
             // propagated status on failure — so it terminates a block exactly as a plain
             // `return` does. The other destinations bind or assign and fall through.
@@ -413,7 +450,9 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
         | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-        IrStmt::TryCall { args, .. } => args.iter().find_map(in_expr),
+        IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
+            args.iter().find_map(in_expr)
+        }
         IrStmt::Fail(_) => None,
     })
 }
@@ -513,7 +552,11 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
         | IrStmt::AssignOut { value: e, .. } => in_expr(e, false),
-        IrStmt::TryCall { args, .. } => args.iter().find_map(|a| in_expr(a, false)),
+        // Several results are scalars, so `return (…)` is not an output position for text: a
+        // literal inside it is an operand of a comparison or an argument.
+        IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
+            args.iter().find_map(|a| in_expr(a, false))
+        }
         IrStmt::Fail(_) => None,
     })
 }
@@ -581,7 +624,9 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
         | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-        IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+        IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
+            args.iter().any(in_expr)
+        }
         IrStmt::Fail(_) => false,
     })
 }
@@ -644,18 +689,21 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
         | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-        IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+        IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
+            args.iter().any(in_expr)
+        }
         IrStmt::Fail(_) => false,
     })
 }
 
-/// The functions a body calls in expression position, in order, with repeats.
+/// The functions a body calls WITHOUT `try`, in order, with repeats: from inside an expression,
+/// or by receiving or returning several results.
 ///
-/// Expression-position calls are the only calls to INFALLIBLE functions: calling a fallible
-/// one takes a `try` statement, whose callee is not listed here — but whose arguments are
-/// walked, because a helper call can sit inside them. Built-in rounders are `Call`s too; they
-/// name no module function, so a lookup by name simply misses them.
-pub fn expression_callees(body: &[IrStmt]) -> Vec<&str> {
+/// These are the only calls to INFALLIBLE functions: calling a fallible one takes a `try`
+/// statement, whose callee is not listed here — but whose arguments are walked, because a
+/// helper call can sit inside them. Built-in rounders are `Call`s too; they name no module
+/// function, so a lookup by name simply misses them.
+pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
     fn in_expr<'a>(e: &'a IrExpr, out: &mut Vec<&'a str>) {
         match &e.kind {
             IrExprKind::Call { name, args } => {
@@ -709,7 +757,20 @@ pub fn expression_callees(body: &[IrStmt]) -> Vec<&str> {
                 | IrStmt::Let { value: e, .. }
                 | IrStmt::Assign { value: e, .. }
                 | IrStmt::AssignOut { value: e, .. } => in_expr(e, out),
-                IrStmt::TryCall { args, .. } => args.iter().for_each(|a| in_expr(a, out)),
+                IrStmt::TryCall { args, .. } | IrStmt::ReturnMany(args) => {
+                    args.iter().for_each(|a| in_expr(a, out))
+                }
+                IrStmt::CallMany {
+                    tried,
+                    callee,
+                    args,
+                    ..
+                } => {
+                    if !tried {
+                        out.push(callee.as_str());
+                    }
+                    args.iter().for_each(|a| in_expr(a, out));
+                }
                 IrStmt::Fail(_) => {}
             }
         }
@@ -751,7 +812,7 @@ pub fn checked_helpers(module: &IrModule) -> BTreeSet<String> {
             return false;
         };
         let v = can_fail_overflow(&f.body)
-            || expression_callees(&f.body)
+            || infallible_callees(&f.body)
                 .into_iter()
                 .any(|c| can(c, infallible, memo));
         memo.insert(name, v);
@@ -764,12 +825,12 @@ pub fn checked_helpers(module: &IrModule) -> BTreeSet<String> {
         .functions
         .iter()
         .filter(|f| f.fallible)
-        .flat_map(|f| expression_callees(&f.body))
+        .flat_map(|f| infallible_callees(&f.body))
         .collect();
     while let Some(name) = stack.pop() {
         if let Some(f) = infallible.get(name) {
             if reached.insert(name) {
-                stack.extend(expression_callees(&f.body));
+                stack.extend(infallible_callees(&f.body));
             }
         }
     }
@@ -790,7 +851,7 @@ pub fn module_can_fail_overflow(module: &IrModule) -> bool {
     let checked = checked_helpers(module);
     module.functions.iter().filter(|f| f.fallible).any(|f| {
         can_fail_overflow(&f.body)
-            || expression_callees(&f.body)
+            || infallible_callees(&f.body)
                 .into_iter()
                 .any(|c| checked.contains(c))
     })
@@ -819,6 +880,8 @@ pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
             | IrStmt::TryCall { .. }
+            | IrStmt::CallMany { .. }
+            | IrStmt::ReturnMany(_)
             | IrStmt::Fail(_) => false,
         })
     }
@@ -831,7 +894,7 @@ pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
             if free.contains(&f.name) || has_while(&f.body) {
                 continue;
             }
-            if expression_callees(&f.body)
+            if infallible_callees(&f.body)
                 .into_iter()
                 .all(|c| free.contains(c) || !names.contains(c))
             {
@@ -926,7 +989,9 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             // the day `out string` exists this arm has to change and the merge would hide it.
             IrStmt::AssignOut { value: e, .. } => in_expr(e, false),
             IrStmt::Let { value: e, .. } | IrStmt::Assign { value: e, .. } => in_expr(e, false),
-            IrStmt::TryCall { args, .. } => args.iter().any(|a| in_expr(a, false)),
+            IrStmt::TryCall { args, .. }
+            | IrStmt::CallMany { args, .. }
+            | IrStmt::ReturnMany(args) => args.iter().any(|a| in_expr(a, false)),
             IrStmt::Fail(_) => false,
         })
     }
@@ -975,7 +1040,9 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
         | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-        IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+        IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
+            args.iter().any(in_expr)
+        }
         IrStmt::Fail(_) => false,
     })
 }
@@ -1012,6 +1079,16 @@ mod tests {
         }
     }
 
+    fn call_many(dest: IrManyDest) -> IrStmt {
+        IrStmt::CallMany {
+            dest,
+            tried: true,
+            callee: "g".into(),
+            args: vec![],
+            outs: vec![],
+        }
+    }
+
     /// One statement of every shape, and the answer each must give. The exhaustive `match` in
     /// `is_terminator` makes the compiler demand an arm for a NEW variant; this pins what the
     /// existing arms decide, so a flipped answer is caught here rather than in a `.dll`.
@@ -1021,6 +1098,8 @@ mod tests {
             IrStmt::Return(expr()),
             IrStmt::Fail(1),
             try_call(IrTryDest::Return),
+            IrStmt::ReturnMany(vec![expr(), expr()]),
+            call_many(IrManyDest::Return),
         ];
         for s in &terminating {
             assert!(s.is_terminator(), "{s:?} ends the function");
@@ -1055,6 +1134,18 @@ mod tests {
             }),
             try_call(IrTryDest::Assign("x".into())),
             try_call(IrTryDest::AssignOut("o".into())),
+            call_many(IrManyDest::Let(vec![Some("x".into()), None])),
+            IrStmt::For {
+                var: "i".into(),
+                from: expr(),
+                to: expr(),
+                body: vec![IrStmt::Return(expr())],
+            },
+            IrStmt::ResultLen(expr()),
+            IrStmt::ResultSet {
+                index: expr(),
+                value: expr(),
+            },
         ];
         for s in &falls_through {
             assert!(

@@ -61,6 +61,7 @@ fn lowers_discount_to_typed_ir() {
                 },
             ],
             ret: IrType::F64,
+            results: vec![],
             fallible: false,
             exported: true,
             body: vec![

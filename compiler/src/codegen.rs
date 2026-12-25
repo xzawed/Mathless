@@ -248,7 +248,7 @@ fn plain_bodies<'a>(module: &'a IrModule, checked: &BTreeSet<String>) -> BTreeSe
         let before = keep.len();
         for f in module.functions.iter().filter(|f| !f.fallible) {
             if keep.contains(f.name.as_str()) {
-                for c in crate::ir::expression_callees(&f.body) {
+                for c in crate::ir::infallible_callees(&f.body) {
                     if checked.contains(c) {
                         keep.insert(c);
                     }
@@ -275,8 +275,8 @@ fn emit_checked_copy(
     loop_free: &BTreeSet<String>,
     out: &mut String,
 ) -> Result<(), CodegenError> {
-    // Only infallible functions are members, and an infallible function returns a scalar:
-    // a string or array return needs the caller's buffer and is always `!`.
+    // Only infallible functions are members, and an infallible function returns scalars: a
+    // string or array return needs the caller's buffer and is always `!`.
     if f.fallible || matches!(f.ret, IrType::Array(_) | IrType::Str) {
         return Err(CodegenError::new(format!(
             "internal: '{}' cannot have a checked copy (fallible, or a buffer return)",
@@ -294,7 +294,7 @@ fn emit_checked_copy(
         "fn ml_ck_{}({}) -> Result<{}, i32> {{",
         f.name,
         rust_params(&f.params).join(", "),
-        rust_type(f.ret)
+        body_type(f)
     );
     let cx = Cx {
         abi: RetAbi::Fallible,
@@ -357,12 +357,9 @@ fn emit_function(
         body_params.push("ml_needed: *mut i32".to_string());
         ("i32".to_string(), RetAbi::StringOut)
     } else if f.fallible {
-        (
-            format!("Result<{}, i32>", rust_type(f.ret)),
-            RetAbi::Fallible,
-        )
+        (format!("Result<{}, i32>", body_type(f)), RetAbi::Fallible)
     } else {
-        (rust_type(f.ret).to_string(), RetAbi::Plain)
+        (body_type(f), RetAbi::Plain)
     };
     let _ = writeln!(
         out,
@@ -391,6 +388,13 @@ fn emit_function(
     // table (measured in acceptance C, not asserted here).
     if !f.exported {
         return Ok(());
+    }
+    // Backend net for directly-built IR: typeck refuses it, and C has no shape for it.
+    if f.ret == IrType::Several {
+        return Err(CodegenError::new(format!(
+            "internal: export '{}' has several results",
+            f.name
+        )));
     }
 
     // ── The adapter. This is the ONLY place the C ABI is spoken, and it contains no logic:
@@ -498,7 +502,18 @@ fn rust_type(t: IrType) -> &'static str {
         IrType::Array(IrArrayElem::F64) => "*const f64",
         IrType::Array(IrArrayElem::Bool) => "*const bool",
         IrType::Array(IrArrayElem::I32) => "*const i32",
+        IrType::Several => unreachable!("several results are not one Rust type: `body_type`"),
     }
+}
+
+/// What a body hands back when it succeeds: its value, or a tuple of several
+/// (SPEC-several-results). The tuple stays inside the module — an export never has one.
+fn body_type(f: &IrFunction) -> String {
+    if f.ret != IrType::Several {
+        return rust_type(f.ret).to_string();
+    }
+    let each: Vec<&str> = f.results.iter().map(|t| rust_type(*t)).collect();
+    format!("({})", each.join(", "))
 }
 
 /// One Mathless parameter becomes one or TWO Rust parameters: an array brings the companion
@@ -526,17 +541,66 @@ fn rust_params(params: &[IrParam]) -> Vec<String> {
 /// An array can only be a parameter — there are no array locals, literals or array-valued
 /// calls — so an array argument is always a `Var` naming one, and `<name>_len` is in scope.
 fn emit_call_args(args: &[IrExpr], cx: Cx<'_>) -> String {
-    let mut out = Vec::with_capacity(args.len());
-    for a in args {
-        out.push(emit_expr(a, cx));
-        if matches!(a.ty, IrType::Array(_)) {
-            let IrExprKind::Var(name) = &a.kind else {
-                unreachable!("an array argument that is not a parameter: {:?}", a.kind);
-            };
-            out.push(format!("{name}_len"));
-        }
+    let each: Vec<String> = args.iter().map(|a| emit_call_arg(a, cx)).collect();
+    each.join(", ")
+}
+
+fn emit_call_arg(a: &IrExpr, cx: Cx<'_>) -> String {
+    let value = emit_expr(a, cx);
+    if !matches!(a.ty, IrType::Array(_)) {
+        return value;
     }
-    out.join(", ")
+    let IrExprKind::Var(name) = &a.kind else {
+        unreachable!("an array argument that is not a parameter: {:?}", a.kind);
+    };
+    format!("{value}, {name}_len")
+}
+
+/// `[try] <callee>(<args>)` as one Rust expression whose value is the tuple of every result
+/// (SPEC-several-results §2.2). A failure leaves the enclosing body from inside it, so nothing
+/// is bound on that path.
+fn emit_call_many(
+    tried: bool,
+    callee: &str,
+    args: &[IrExpr],
+    outs: &[(usize, IrType)],
+    cx: Cx<'_>,
+) -> String {
+    // The checked copy under the same rule as `IrExprKind::Call`.
+    let copy = !matches!(cx.abi, RetAbi::Plain) && !tried && cx.checked.contains(callee);
+    let body = if copy { "ml_ck_" } else { "ml_fn_" };
+    let mut passed: Vec<String> = args.iter().map(|a| emit_call_arg(a, cx)).collect();
+    // `outs` is in ascending order, so each lands at its own position in the callee's list.
+    for (k, (at, _)) in outs.iter().enumerate() {
+        passed.insert(*at, format!("&mut __o{k}"));
+    }
+    let mut call = format!("{body}{callee}({})", passed.join(", "));
+    if tried || copy {
+        call = format!(
+            "match {call} {{ Ok(__v) => __v, Err(__e) => {} }}",
+            cx.abi.propagate()
+        );
+    }
+    if outs.is_empty() {
+        return call;
+    }
+    // An export with `out` parameters: its body writes through pointers, so it is given places
+    // in this function's frame, and the results are its value followed by what is in them.
+    let mut places = String::new();
+    let mut read = String::new();
+    for (k, (_, ty)) in outs.iter().enumerate() {
+        let zero = match ty {
+            IrType::F64 => "0.0f64",
+            IrType::Bool => "false",
+            IrType::I32 => "0i32",
+            IrType::Str | IrType::Array(_) | IrType::Several => {
+                unreachable!("an `out` parameter is a scalar -- typeck refuses the rest")
+            }
+        };
+        let _ = write!(places, "let mut __o{k} = {zero}; ");
+        let _ = write!(read, ", __o{k}");
+    }
+    format!("{{ {places}let __r = {call}; (__r{read}) }}")
 }
 
 /// The argument names for a forwarding call, in the same shape `rust_params` declares.
@@ -755,6 +819,29 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 }
             },
         },
+        // Rust evaluates a tuple left to right, and a check that fails inside it returns from
+        // there: the order SPEC-several-results §2.4 promises.
+        IrStmt::ReturnMany(values) => {
+            let each: Vec<String> = values.iter().map(|e| emit_expr(e, cx)).collect();
+            emit_return_many(&format!("({})", each.join(", ")), &pad, abi, out);
+        }
+        IrStmt::CallMany {
+            dest,
+            tried,
+            callee,
+            args,
+            outs,
+        } => {
+            let call = emit_call_many(*tried, callee, args, outs, cx);
+            match dest {
+                IrManyDest::Let(names) => {
+                    let each: Vec<&str> =
+                        names.iter().map(|n| n.as_deref().unwrap_or("_")).collect();
+                    let _ = writeln!(out, "{pad}let ({}) = {call};", each.join(", "));
+                }
+                IrManyDest::Return => emit_return_many(&call, &pad, abi, out),
+            }
+        }
         IrStmt::Fail(code) => {
             // The domain code, wrapped so it survives the hop to whoever unwraps it. Emitting
             // a bare `return <code>` here is exactly the silent wrong answer #67 measured: for
@@ -892,6 +979,18 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             let _ = writeln!(out, "{pad}}}");
         }
     }
+}
+
+/// `return` of a whole tuple of results.
+fn emit_return_many(tuple: &str, pad: &str, abi: RetAbi, out: &mut String) {
+    let _ = match abi {
+        RetAbi::Plain => writeln!(out, "{pad}return {tuple};"),
+        RetAbi::Fallible => writeln!(out, "{pad}return Ok({tuple});"),
+        RetAbi::StringOut | RetAbi::ArrayOut(_) => unreachable!(
+            "several results from a function that returns through the caller's buffer -- typeck \
+             refuses it"
+        ),
+    };
 }
 
 /// How a FALLIBLE body leaves when an i32 operation or `f64 as i32` has no value
@@ -1838,7 +1937,9 @@ fn uses_byte_len(module: &IrModule) -> bool {
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
             | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-            IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+            IrStmt::TryCall { args, .. }
+            | IrStmt::CallMany { args, .. }
+            | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
             IrStmt::Fail(_) => false,
         })
     }
@@ -1887,7 +1988,9 @@ fn builds_strings(module: &IrModule) -> bool {
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
             | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-            IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+            IrStmt::TryCall { args, .. }
+            | IrStmt::CallMany { args, .. }
+            | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
             IrStmt::Fail(_) => false,
         })
     }
@@ -2062,7 +2165,9 @@ fn compares_strings(module: &IrModule) -> bool {
             | IrStmt::Assign { value: e, .. }
             | IrStmt::AssignOut { value: e, .. } => in_expr(e),
             // A try-call's arguments are ordinary expressions and may compare strings.
-            IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+            IrStmt::TryCall { args, .. }
+            | IrStmt::CallMany { args, .. }
+            | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
             IrStmt::Fail(_) => false,
         })
     }
@@ -2132,7 +2237,9 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
             | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-            IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+            IrStmt::TryCall { args, .. }
+            | IrStmt::CallMany { args, .. }
+            | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
             IrStmt::Fail(_) => false,
         })
     }
@@ -2213,6 +2320,8 @@ fn returns_a_span(module: &IrModule) -> bool {
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
             | IrStmt::TryCall { .. }
+            | IrStmt::CallMany { .. }
+            | IrStmt::ReturnMany(_)
             | IrStmt::Fail(_) => false,
         })
     }
@@ -2330,7 +2439,9 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
                 | IrStmt::AssignOut { value: e, .. } => walk_expr(e, found),
                 // Same for the rounding builtins: a try-call argument may use one, and
                 // missing it here would emit a call to a helper that was never defined.
-                IrStmt::TryCall { args, .. } => {
+                IrStmt::TryCall { args, .. }
+                | IrStmt::CallMany { args, .. }
+                | IrStmt::ReturnMany(args) => {
                     for a in args {
                         walk_expr(a, found);
                     }
@@ -2472,7 +2583,9 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
             | IrStmt::AssignOut { value: e, .. } => in_expr(e),
-            IrStmt::TryCall { args, .. } => args.iter().any(in_expr),
+            IrStmt::TryCall { args, .. }
+            | IrStmt::CallMany { args, .. }
+            | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
             IrStmt::Fail(_) => false,
         })
     }
@@ -2838,6 +2951,7 @@ mod tests {
                     out: false,
                 }],
                 ret: IrType::F64,
+                results: vec![],
                 fallible: false,
                 exported: true,
                 body: vec![IrStmt::If {

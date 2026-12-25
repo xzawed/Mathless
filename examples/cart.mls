@@ -1,0 +1,41 @@
+// several-results slice: one rule that answers two numbers, used by every line that needs them.
+//
+// The price of the goods and the shipping it earns are decided together. Before this slice the
+// rule had to be written as two functions, each doing the other's arithmetic again, or packed
+// into one number and taken apart by every caller.
+
+error E_BAD_QTY = 1
+
+// An internal function names its results. The names are for the reader and for the compiler,
+// which refuses `let (ship, goods) = …`: both are i32, so no type would notice the exchange.
+fn priced(each: i32, qty: i32) -> (goods: i32, ship: i32)! {
+  if qty < 1 { fail E_BAD_QTY }
+  let goods = each * qty
+  if goods >= 50000 { return (goods, 0) }
+  return (goods, 3000)
+}
+
+export fn cart_total(each: i32, qty: i32) -> i32! {
+  let (goods, ship) = try priced(each, qty)
+  return goods + ship
+}
+
+export fn cart_label(each: i32, qty: i32) -> string! {
+  let (goods, ship) = try priced(each, qty)
+  if ship == 0 { return grouped(goods as f64, 0) + "원 (무료배송)" }
+  return grouped(goods as f64, 0) + "원 + 배송비 " + grouped(ship as f64, 0) + "원"
+}
+
+// A host takes several values through `out`.
+export fn cart_parts(each: i32, qty: i32, out ship: i32) -> i32! {
+  let (goods, fee) = try priced(each, qty)
+  ship = fee
+  return goods
+}
+
+// Inside the module the same export is received like any other: its value, then its `out`s.
+// `_` says that a result is not used here.
+export fn cart_points(each: i32, qty: i32) -> i32! {
+  let (goods, _) = try cart_parts(each, qty)
+  return goods / 100
+}

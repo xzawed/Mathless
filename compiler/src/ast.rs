@@ -43,6 +43,10 @@ pub struct Function {
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Type,
+    /// `-> (goods: i32, ship: i32)` — two or more when `ret` is [`Type::Several`], empty
+    /// otherwise (SPEC-several-results). The names are documentation the compiler checks; they
+    /// bind nothing in the body.
+    pub results: Vec<NamedResult>,
     /// `-> T!` — the function may `fail`; it lowers to the D17 ABI (i32 status + out-param).
     pub fallible: bool,
     /// `export fn` — reachable by hosts. A bare `fn` is internal: it is emitted as a plain
@@ -58,6 +62,13 @@ pub struct Param {
     /// `out p: T` — caller-allocates out-parameter: write-only and export-only
     /// (SPEC-out-params DP-O4/O5).
     pub out: bool,
+}
+
+/// One of the results of an internal function that has several.
+#[derive(Debug, PartialEq, Clone)]
+pub struct NamedResult {
+    pub name: String,
+    pub ty: Type,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -86,6 +97,10 @@ pub enum Type {
     /// only" is a fact the type system holds rather than a check someone has to remember —
     /// and so this enum stays `Copy`.
     Array(ArrayElem),
+    /// Several results — only ever [`Function::ret`], and [`Function::results`] has the types. A
+    /// variant rather than "`results` is not empty", so that code asking what a function returns
+    /// cannot read a scalar where there is none.
+    Several,
 }
 
 /// What an array's elements may be. Deliberately smaller than [`Type`]: no strings (variable
@@ -167,6 +182,19 @@ pub enum Stmt {
         callee: String,
         args: Vec<Expr>,
     },
+    /// `let (<NAME>, _, …) = [try] <callee>(<args>)` — receive every result of one call
+    /// (SPEC-several-results §2.2). `None` is `_`. Always immutable, always new names.
+    ///
+    /// A statement for the same reason [`Stmt::TryCall`] is one: several results are not a
+    /// value, so no expression can hold them.
+    LetMany {
+        names: Vec<Option<String>>,
+        tried: bool,
+        callee: String,
+        args: Vec<Expr>,
+    },
+    /// `return (<EXPR>, <EXPR>, …)` — two or more, one for each declared result.
+    ReturnMany(Vec<Expr>),
 }
 
 /// Where a [`Stmt::TryCall`] puts the value it received. One of the three statement positions

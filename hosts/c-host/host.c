@@ -63,6 +63,7 @@
 #include "money.h"
 #include "quote.h"
 #include "receipt.h"
+#include "cart.h"
 #include "basket.h"
 #include "schedule.h"
 #include "allocate.h"
@@ -157,6 +158,11 @@ typedef int32_t (*line_check_fn)(int32_t, int32_t *, int32_t *);
 typedef int32_t (*full_name_fn)(const char *, const char *, char *, int32_t, int32_t *);
 typedef int32_t (*receipt_line_fn)(const char *, int32_t, int32_t, char *, int32_t, int32_t *);
 typedef int32_t (*int_to_str_fn)(int32_t, char *, int32_t, int32_t *);
+/* cart.mls: a rule with several results stays inside the module, so these are the shapes any
+   other export has (SPEC-several-results 2.6). */
+typedef int32_t (*two_i32_fallible_fn)(int32_t, int32_t, int32_t *);
+typedef int32_t (*cart_label_fn)(int32_t, int32_t, char *, int32_t, int32_t *);
+typedef int32_t (*cart_parts_fn)(int32_t, int32_t, int32_t *, int32_t *);
 /* shapes.mls: the nine export shapes a wrong adapter reproduces without complaint. Their
    header was included here from N1 onward and none of them was ever CALLED by a C host - the
    values lived only behind hand-written transmutes in the Rust oracle, which is the emitter's
@@ -289,6 +295,14 @@ _Static_assert(_Generic(&mlx_receipt_line, receipt_line_fn: 1, default: 0),
                "generated mlx_receipt_line signature changed");
 _Static_assert(_Generic(&mlx_label, int_to_str_fn: 1, default: 0),
                "generated mlx_label signature changed");
+_Static_assert(_Generic(&mlx_cart_total, two_i32_fallible_fn: 1, default: 0),
+               "generated mlx_cart_total signature changed");
+_Static_assert(_Generic(&mlx_cart_points, two_i32_fallible_fn: 1, default: 0),
+               "generated mlx_cart_points signature changed");
+_Static_assert(_Generic(&mlx_cart_label, cart_label_fn: 1, default: 0),
+               "generated mlx_cart_label signature changed");
+_Static_assert(_Generic(&mlx_cart_parts, cart_parts_fn: 1, default: 0),
+               "generated mlx_cart_parts signature changed");
 
 static int failures = 0;
 
@@ -1111,6 +1125,45 @@ int main(int argc, char **argv) {
         }
     }
     FreeLibrary(rc);
+
+    /* --- cart.dll: internal functions with several results (SPEC-several-results) ---
+     * Nothing about them reaches this file: the four signatures are ordinary ones. What is
+     * measured is that the numbers one internal call hands back arrive here unexchanged. */
+    HMODULE ct = load(dir, "cart.dll", expected_abi, ML_CART_IFACE_HASH);
+    if (ct == NULL) {
+        return 1;
+    }
+    {
+        two_i32_fallible_fn total = (two_i32_fallible_fn)sym(ct, "mlx_cart_total");
+        two_i32_fallible_fn points = (two_i32_fallible_fn)sym(ct, "mlx_cart_points");
+        cart_label_fn clabel = (cart_label_fn)sym(ct, "mlx_cart_label");
+        cart_parts_fn parts = (cart_parts_fn)sym(ct, "mlx_cart_parts");
+        if (total && points && clabel && parts) {
+            int32_t v = -7;
+            int32_t ship = -7;
+            check(total(10000, 2, &v) == 0 && v == 23000, "cart_total(10000, 2) == 23000");
+            check(total(25000, 2, &v) == 0 && v == 50000, "cart_total(25000, 2) ships free");
+            check(parts(10000, 2, &ship, &v) == 0 && v == 20000 && ship == 3000,
+                  "cart_parts gives goods as the value and shipping through the out");
+            /* The export the host has just called, called by the module. */
+            check(points(10000, 2, &v) == 0 && v == 200, "cart_points reads goods, not shipping");
+
+            v = -7;
+            check(total(10000, 0, &v) == ML_CART_ERR_E_BAD_QTY && v == -7,
+                  "a failure two calls down arrives with its own code and writes nothing");
+            check(total(2147483647, 2, &v) == ML_ST_OVERFLOW && v == -7,
+                  "a result past i32 is ML_ST_OVERFLOW");
+
+            char b[64];
+            int32_t need = -1;
+            memset(b, 0, sizeof b);
+            check(clabel(10000, 2, b, (int32_t)sizeof b, &need) == 0 &&
+                      strncmp(b, "20,000", 6) == 0 && strstr(b, " 3,000") != NULL &&
+                      need == (int32_t)strlen(b) + 1,
+                  "cart_label writes goods first and shipping second");
+        }
+    }
+    FreeLibrary(ct);
 
     /* --- shapes.dll: the nine export shapes a wrong adapter gets wrong QUIETLY ---
      *

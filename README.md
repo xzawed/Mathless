@@ -391,7 +391,7 @@ Neither helper reaches the export table.
 | **Arrays** | Read-only borrowed parameters; `len(xs)`; bounds-checked `xs[i]`, so a function that indexes must be `-> T!`. Returned by declaring the length first, `result n`, then writing `result[i] = e`; the function has no `return`. |
 | **Errors** | `-> T!`, `error NAME = N`, `fail NAME`; `try f(x)` passes a callee's failure straight up |
 | **Several results** | `out` parameters on exported functions |
-| **Constants** | `const` stays inside the module; `export const` is an `i32` the header names `ML_<MODULE>_CONST_<NAME>`, and the fingerprint covers it |
+| **Constants** | `const N = 8` takes no type, the value decides it; `const` stays inside the module; `export const` is an `i32` the header names `ML_<MODULE>_CONST_<NAME>`, and the fingerprint covers it |
 | **Built-ins** | `floor`, `ceil`, `round`, `trunc` (identical to C's `<math.h>`), `len`, `byte_len`, `byte_slice`, `fixed` (decimal formatting) |
 
 **Arithmetic rules worth knowing.** `i32` division by zero gives `0` rather than a trap. Inside a

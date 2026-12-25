@@ -79,8 +79,9 @@ pub enum Token {
 }
 
 impl Token {
-    /// This token as a message shows it: the author's own text, in backticks. No wildcard, so a
-    /// new token has to say how it is written instead of showing its variant name.
+    /// This token as a message shows it: the way the source spells it, in backticks. A number is
+    /// shown by its value, so `0.90` reads `0.9`. No wildcard, so a new token has to say how it
+    /// is written instead of showing its variant name.
     pub fn shown(&self) -> String {
         let text = match self {
             Token::Eof => return "the end of the file".to_string(),

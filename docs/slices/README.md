@@ -70,7 +70,7 @@ TDD 구현 → Grok 검증 → PR** 순서를 따른다(`CLAUDE.md` "개발 방�
 | [천 단위 구분 `grouped(x, places)`](SPEC-grouped-numbers.md) | ✅ **구현 완료** (2026-12-25) | `fixed`의 정수부에 세 자리마다 `,` — 뻔한 우회는 `1005`를 `1,5`로 답한다 | #379 / #380 · §9-86 |
 | [범위 반복 `for i in a..b`](SPEC-for-range.md) | ✅ **구현 완료** (2026-12-25) | 반복문의 대부분이 이 꼴이다. 변수를 스스로 올려, 빠뜨린 `i = i + 1`로 멈추는 실수가 없다 | #383 / #384 · §9-88 |
 | [결과가 여럿인 내부 함수](SPEC-several-results.md) | ✅ **구현 완료** (2026-12-25) | `let (goods, ship) = try priced(…)` — 결과의 이름을 선언에 적고, 자리가 바뀐 이름을 거부한다 | #387 / #388 · §9-89 |
-| [문자열을 돌려주는 내부 함수](SPEC-text-functions.md) | 🔨 **SPEC 확정 · 구현 전** (2026-12-26) | `return name + " " + try clock(opens)` — 호출은 돌려주는 문자열의 조각이고, 다른 자리에는 서지 않는다 | — / — |
+| [문자열을 돌려주는 내부 함수](SPEC-text-functions.md) | ✅ **구현 완료** (2026-12-26) | `return name + " " + try clock(opens)` — 호출은 돌려주는 문자열의 조각이고, 다른 자리에는 서지 않는다 | #392 / #393 · §9-91 |
 
 > **2026-09-25에 행을 한 줄로 접었다.** 접기 전의 서술은 [`../history/slices-index.md`](../history/slices-index.md)에
 > 바이트 그대로 있다. **새 행도 한 줄로 쓴다** — 행당 400 B(`every_slice_index_row_is_one_line`)이고, 경위는 그

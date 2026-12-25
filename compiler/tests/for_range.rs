@@ -329,3 +329,46 @@ fn recursion_through_a_loop_is_still_recursion() {
         assert!(msg.contains("recurs"), "{body}: {msg}");
     }
 }
+
+/// Four more questions asked by walking statements, each with the answer outside a loop beside
+/// it, so the row shows the loop being walked and not merely the rule existing.
+#[test]
+fn every_other_walk_looks_into_a_loop_and_its_bounds() {
+    // An infallible function has no status, so it may not index.
+    let plain = |s: &str| format!("export fn f(n: i32, xs: [i32]) -> i32 {{ {s} return n }}");
+    let want = refusal(&plain("let v = xs[n]"));
+    for s in [
+        "for i in 0..n { let v = xs[i] }",
+        "for i in xs[0]..n { }",
+        "for i in 0..xs[0] { }",
+    ] {
+        assert_eq!(refusal(&plain(s)), want, "{s}");
+    }
+
+    // A literal that is not ASCII may leave the module, and may not be compared.
+    let compare =
+        |s: &str| format!("export fn f(s: string, n: i32) -> bool {{ {s} return false }}");
+    let want = refusal(&compare("if s == \"승인\" { return true }"));
+    let inside = compare("for i in 0..n { if s == \"승인\" { return true } }");
+    assert_eq!(refusal(&inside), want);
+
+    // The header says the text is UTF-8 when the module holds any.
+    let header = |s: &str| {
+        let src = format!("export fn f(n: i32) -> string! {{ {s} return \"\" }}");
+        emit_c_header(&compile_to_ir(&src).expect("compile"), "m")
+    };
+    let outside = header("if n > 0 { return \"승인\" }");
+    assert_eq!(header("for i in 0..n { return \"승인\" }"), outside);
+    assert_ne!(header("if n > 0 { return \"ok\" }"), outside);
+
+    // The depth limit counts what a loop holds.
+    let deep = format!("n{}", " + n".repeat(80));
+    for s in [
+        format!("for i in {deep}..n {{ }}"),
+        format!("for i in 0..{deep} {{ }}"),
+        format!("for i in 0..n {{ let v = {deep} }}"),
+    ] {
+        let msg = refusal(&plain(&s));
+        assert!(msg.contains("levels deep"), "{msg}");
+    }
+}

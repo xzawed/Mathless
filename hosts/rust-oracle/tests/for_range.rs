@@ -148,7 +148,7 @@ fn build(tag: &str, src: &str) -> (common::TempOut, Module) {
 
 /// The raw address of an export; each caller names the type it was declared with.
 fn symbol(m: &Module, name: &str) -> *mut core::ffi::c_void {
-    unsafe { std::mem::transmute(m.symbol(format!("mlx_{name}\0").as_bytes()).unwrap()) }
+    m.symbol(format!("mlx_{name}\0").as_bytes()).unwrap()
 }
 
 fn plain(m: &Module, name: &str) -> Plain {

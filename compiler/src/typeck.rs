@@ -2558,12 +2558,15 @@ fn check_binop(
                 let how = match other {
                     IrType::I32 => "write `… as string`".to_string(),
                     IrType::F64 => format!("write `{FIXED_BUILTIN}(x, places)`"),
-                    IrType::Array(_) => "and an array has no text of its own; join one element \
-                                         at a time, `…[i]`"
-                        .to_string(),
-                    IrType::Bool | IrType::Str => format!(
+                    IrType::Array(IrArrayElem::I32) => {
+                        "join one element at a time, `…[i] as string`".to_string()
+                    }
+                    IrType::Array(IrArrayElem::F64) => {
+                        format!("join one element at a time, `{FIXED_BUILTIN}(…[i], places)`")
+                    }
+                    IrType::Bool | IrType::Str | IrType::Array(IrArrayElem::Bool) => format!(
                         "and there is no conversion from {other} to text; choose between \
-                         literals with `if`"
+                         literals with `if` on a bool"
                     ),
                 };
                 Err(TypeError::new(format!(

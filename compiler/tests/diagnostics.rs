@@ -834,8 +834,18 @@ fn a_refusal_says_what_to_write_instead() {
         ),
         (
             "export fn f(xs: [i32]) -> string! { return \"x\" + xs }",
-            &["one element", "`…[i]`"][..],
-            "joining text and an array",
+            &["one element", "`…[i] as string`"][..],
+            "joining text and whole numbers",
+        ),
+        (
+            "export fn f(xs: [f64]) -> string! { return \"x\" + xs }",
+            &["one element", "`fixed(…[i], places)`"][..],
+            "joining text and decimals",
+        ),
+        (
+            "export fn f(xs: [bool]) -> string! { return \"x\" + xs }",
+            &["no conversion from [bool]"][..],
+            "joining text and bools",
         ),
     ] {
         let shown = compile_to_ir(src)
@@ -873,6 +883,9 @@ fn what_the_refusals_recommend_compiles() {
         "const N = 8\nexport fn f(a: i32) -> i32 { let x = 1 let mut y = 1 return x + y + N }",
         "export fn f(a: i32) -> f64 { return floor(a as f64) }",
         "export fn f(x: f64) -> string! { return \"x\" + fixed(x, 2) }",
+        "export fn f(xs: [i32]) -> string! { return \"x\" + xs[0] as string }",
+        "export fn f(xs: [f64]) -> string! { return \"x\" + fixed(xs[0], 2) }",
+        "export fn f(xs: [bool]) -> string! { if xs[0] { return \"yes\" } return \"no\" }",
         "export fn f(a: f64, b: i32) -> bool { return a / b as f64 >= b as f64 }",
         "export fn f(b: bool) -> string! { if b { return \"yes\" } return \"no\" }",
     ] {

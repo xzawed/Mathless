@@ -45,7 +45,8 @@
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -166,7 +167,8 @@ int32_t mlx_add(int32_t /* a */, int32_t /* b */);
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -225,7 +227,8 @@ int32_t mlx_in_stock(const int32_t* /* stock */, int32_t /* stock_len */, bool* 
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -363,7 +366,8 @@ int32_t mlx_carrier_label(const char* /* scac */, int32_t* /* tier */, char* ml_
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -440,6 +444,13 @@ int32_t mlx_cart_points(int32_t /* each */, int32_t /* qty */, int32_t* out_valu
  * (D17), and the length is the one YOU passed alongside the pointer. */
 #ifndef ML_ST_INDEX_OUT_OF_RANGE
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
+#endif
+/* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
+ * The out-parameter is NOT written (D17); calling again gives the same answer. */
+#ifndef ML_ST_OVERFLOW
+#define ML_ST_OVERFLOW (-3)
 #endif
 #define ML_CLAIM_ERR_E_UNKNOWN_STATUS 1
 
@@ -989,7 +1000,8 @@ int32_t mlx_negate_if(int32_t /* x */, bool /* flip */);
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -1061,7 +1073,8 @@ int32_t mlx_state_label(int32_t /* state */, char* ml_buf, int32_t ml_cap, int32
 #define ML_PACK_IFACE_HASH 0xDA0077B3A04515ABULL
 
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -1136,7 +1149,8 @@ int32_t mlx_boxes_checked(int32_t /* qty */, int32_t /* per_box */, int32_t* out
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -1254,7 +1268,8 @@ int32_t mlx_line_check(int32_t /* qty */, int32_t* /* tier */, int32_t* out_valu
 #endif
 
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -1427,7 +1442,8 @@ int32_t mlx_safe_div(double /* a */, double /* b */, double* out_value);
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)
@@ -1491,7 +1507,8 @@ int32_t mlx_one_payment(int32_t /* principal */, int32_t /* months */, int32_t /
 #endif
 
 /* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
- * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN),
+ * or a joined text has more bytes than an i32 can count.
  * The out-parameter is NOT written (D17); calling again gives the same answer. */
 #ifndef ML_ST_OVERFLOW
 #define ML_ST_OVERFLOW (-3)

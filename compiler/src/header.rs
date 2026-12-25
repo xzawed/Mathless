@@ -361,7 +361,8 @@ pub fn emit_c_header(module: &IrModule, dll_name: &str) -> String {
         );
         let _ = writeln!(
             s,
-            " * its own body or in any function it calls -- has no i32 value (overflow, or NaN)."
+            " * its own body or in any function it calls -- has no i32 value (overflow, or NaN),\n \
+             * or a joined text has more bytes than an i32 can count."
         );
         let _ = writeln!(
             s,
@@ -873,7 +874,8 @@ pub fn emit_delphi_unit(module: &IrModule, dll_name: &str) -> String {
         );
         let _ = writeln!(
             s,
-            "    in its own body or in any function it calls -- has no i32 value (overflow, or NaN)."
+            "    in its own body or in any function it calls -- has no i32 value (overflow, or NaN),\n    \
+             or a joined text has more bytes than an i32 can count."
         );
         let _ = writeln!(s, "    The out-parameter is NOT written (D17). }}");
         let _ = writeln!(s, "  ML_ST_OVERFLOW = {};", crate::abi::ML_ST_OVERFLOW);

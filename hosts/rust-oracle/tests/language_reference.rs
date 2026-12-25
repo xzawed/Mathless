@@ -150,17 +150,27 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
         fn g(n: i32) -> i32 { return n }\nerror E = 1",
     );
     ok("error E = 1\nexport fn f(n: i32, out t: i32) -> i32! { if n < 0 { fail E } t = n return n }");
+    refused("export fn f(s: string) -> string! { return byte_slice(s, 3, 1) }");
+    refused("export fn f(s: string) -> string! { return byte_slice(s, -1, 1) }");
 }
 
-/// A line that starts with an operator belongs to the line above it, and a negative length is
-/// an empty result: the two sentences a compile check cannot see.
+/// The sentences a compile check cannot see: a line that starts with an operator belongs to the
+/// line above it, a negative length is an empty result, and a span outside the string is `-2`.
 #[test]
-fn a_leading_operator_joins_and_a_negative_length_is_empty() {
+fn a_leading_operator_joins_a_negative_length_is_empty_and_a_bad_span_fails() {
     let (_out, m) = load(
         "langref_values",
         "export fn joined(n: i32) -> i32 {\n  let a = n\n  -1\n  return a\n}\n\
-         export fn sized(n: i32) -> [i32]! { result n }\n",
+         export fn sized(n: i32) -> [i32]! { result n }\n\
+         export fn cut(a: i32, b: i32) -> string! { return byte_slice(\"abc\", a, b) }\n",
     );
+    let cut: unsafe extern "C" fn(i32, i32, *mut u8, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_cut\0").unwrap()) };
+    for (a, b, want) in [(0, 3, 0), (3, 3, 0), (0, 4, -2), (2, 1, -2), (-1, 1, -2)] {
+        let (mut buf, mut needed) = ([0u8; 8], 0);
+        let st = unsafe { cut(a, b, buf.as_mut_ptr(), 8, &mut needed) };
+        assert_eq!(st, want, "byte_slice(\"abc\", {a}, {b})");
+    }
     let joined: extern "C" fn(i32) -> i32 =
         unsafe { std::mem::transmute(m.symbol(b"mlx_joined\0").unwrap()) };
     assert_eq!(joined(3), 2);

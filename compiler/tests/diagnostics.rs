@@ -701,3 +701,124 @@ fn a_leading_dot_number_is_not_reported_as_field_access() {
         .unwrap_or_else(|e| e.to_string());
     assert!(field.contains("field access"), "{field}");
 }
+
+/// Naming the gap is half of the message; the other half is what to write instead.
+///
+/// Measured 2026-12-25: an author with two example programs and only these messages rewrote 24
+/// business rules, and gave up on eight of them as impossible in the language. All eight can be
+/// written (two other authors did, from the documentation). Each message below is one that
+/// author met; it said what was refused and not what does the job.
+#[test]
+fn a_refusal_says_what_to_write_instead() {
+    for (src, wants, met) in [
+        (
+            "export fn f(s: string) -> bool! { return s[0] == \"1\" }",
+            &["byte_slice(s, "][..],
+            "indexing a string",
+        ),
+        (
+            "fn pad(n: i32) -> string! { return n as string }\n\
+             export fn f(n: i32) -> string! { return n as string }",
+            &["`return`", "`+`"][..],
+            "a helper that returns text",
+        ),
+        (
+            // The same helper without the `!`. It used to be told to add one, and only then
+            // that an internal function cannot return a string at all.
+            "fn pad(n: i32) -> string { return n as string }\n\
+             export fn f(n: i32) -> string! { return n as string }",
+            &["internal", "`return`", "`+`"][..],
+            "a helper that returns text, without the `!`",
+        ),
+        (
+            "export fn f(s: string) -> string! { let t = s + \"x\" return t }",
+            &["`return`", "`+`"][..],
+            "a string local",
+        ),
+        (
+            "export fn f(n: i32) -> [i32]! { let mut out_list = [] return out_list }",
+            &["`result n`", "`result[i] = "][..],
+            "building a list to return",
+        ),
+        (
+            "export fn f(n: i32) -> string! { return to_text(n) }",
+            &["`n as string`", "byte_slice", "fixed"][..],
+            "a conversion function that does not exist",
+        ),
+        (
+            "export fn f(s: string) -> string! { return s[0..2] }",
+            &["range", "byte_slice(s, from, to)"][..],
+            "a range used to cut a string",
+        ),
+        (
+            "export fn f(n: i32) -> i32 { let x: i32 = n return x }",
+            &["`let x = "][..],
+            "a typed local",
+        ),
+        (
+            "export fn f(n: i32) -> i32 { let mut x: i32 = n return x }",
+            &["`let mut x = "][..],
+            "a typed mutable local",
+        ),
+        (
+            "const N: i32 = 8\nexport fn f(n: i32) -> i32 { return N }",
+            &["`const N = "][..],
+            "a typed constant",
+        ),
+        (
+            "export fn f(s: text) -> i32 { return 1 }",
+            &["`text`", "string"][..],
+            "a type name from another language",
+        ),
+        (
+            "export fn f(n: i64) -> i32 { return 1 }",
+            &["`i64`", "f64", "2^53"][..],
+            "a 64-bit integer",
+        ),
+        (
+            "export fn f(xs: [i64]) -> i32 { return 1 }",
+            &["`i64`", "2^53"][..],
+            "a list of 64-bit integers",
+        ),
+        (
+            "export fn f(n: i32) -> i32 { return n > 1 ? 1 : 2 }",
+            &["let mut x = b", "if c { x = a }"][..],
+            "a conditional expression",
+        ),
+    ] {
+        let shown = compile_to_ir(src)
+            .map(|_| String::from("<it compiled>"))
+            .unwrap_or_else(|e| e.to_string());
+        println!("{met}\n    {shown}");
+        for want in wants {
+            assert!(
+                shown.contains(want),
+                "{met}: the message never says {want:?}\n  source:  {src}\n  message: {shown}"
+            );
+        }
+        // `Ident("text")` is this compiler's name for the token, not the user's.
+        assert!(
+            !shown.contains("Ident("),
+            "{met}: the message leaks a token variant: {shown}"
+        );
+    }
+}
+
+/// The forms those messages recommend, compiled. Advice that does not compile is worse than a
+/// refusal that gives none.
+#[test]
+fn what_the_refusals_recommend_compiles() {
+    for src in [
+        "export fn f(s: string, i: i32) -> bool! { return byte_slice(s, i, i + 1) == \"0\" }",
+        "export fn f(s: string, n: i32) -> string! { return s + \"-\" + n as string }",
+        "export fn f(n: i32) -> string! { if n < 10 { return \"0\" + n as string } \
+         return n as string }",
+        "export fn f(n: i32) -> [i32]! { result n let mut i = 0 \
+         while i < n { result[i] = i i = i + 1 } }",
+        "export fn f(c: bool, a: i32, b: i32) -> i32 { let mut x = b if c { x = a } return x }",
+        "const N = 8\nexport fn f(a: i32) -> i32 { let x = 1 let mut y = 1 return x + y + N }",
+        "export fn f(a: i32) -> f64 { return floor(a as f64) }",
+    ] {
+        compile_to_ir(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    }
+}

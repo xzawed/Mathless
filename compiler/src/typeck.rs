@@ -240,11 +240,16 @@ pub fn check(module: &ast::Module) -> Result<IrModule, TypeError> {
             //
             // A fallible internal function that returns a STRING is still rejected: the Q12
             // buffer belongs to the host and only an export has one (DP-F7).
-            if f.fallible && f.ret == Type::Str {
+            //
+            // With or without the `!`: asking for the `!` first cost the author a round and
+            // then refused the function anyway (measured 2026-12-25).
+            if f.ret == Type::Str {
                 return Err(TypeError::new(format!(
-                    "internal function '{}' returns `string!` — a returned string is written \
-                     into the host's buffer, and only an `export` has one. Make it `export`, \
-                     or return a scalar",
+                    "internal function '{}' returns a string, and only an `export fn` can — the \
+                     text is written into the host's buffer (Q12). Build it in the export's own \
+                     `return` instead: `+` joins any number of pieces, as in \
+                     `return s + \"-\" + n as string`, and an `if` with its own `return` covers \
+                     each different shape",
                     f.name
                 )));
             }
@@ -1114,6 +1119,17 @@ fn check_block(
     Ok(out)
 }
 
+/// A call to something this file does not declare. The whole set of built-ins is short enough to
+/// print, which answers `min`, `sqrt` and `to_text` alike without guessing what was meant.
+fn unknown_function(fname: &str, callee: &str) -> TypeError {
+    TypeError::new(format!(
+        "function '{fname}': unknown function '{callee}' — a function is declared in the same \
+         file with `fn`, and the only built-ins are `floor`, `ceil`, `round`, `trunc`, \
+         `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, `{BYTE_SLICE_BUILTIN}` and `{FIXED_BUILTIN}`. An \
+         i32 becomes text with `n as string`"
+    ))
+}
+
 /// `try f(args)` in one of the three statement positions (SPEC-fallible-calls).
 ///
 /// Every rejection here names the fix, because the message this replaces was a dead end:
@@ -1130,9 +1146,7 @@ fn check_try_call(
     sigs: &Sigs,
 ) -> Result<IrStmt, TypeError> {
     let Some(sig) = sigs.get(callee) else {
-        return Err(TypeError::new(format!(
-            "function '{fname}': unknown function '{callee}'"
-        )));
+        return Err(unknown_function(fname, callee));
     };
     // The marker is checked in BOTH directions, so it can never lie: a fallible callee
     // without `try` is rejected at the call site, and `try` on an infallible one here.
@@ -1663,7 +1677,8 @@ fn check_stmt(
                     "function '{fname}': local '{name}' would be a `string`, which is not \
                      supported — a string can be a parameter or a `-> string!` return, but \
                      there is nowhere for a local to live (the module has no allocator). \
-                     Compare it in place, or return it directly, instead of binding it"
+                     Compare it in place, or write the whole text in the `return`, where `+` \
+                     joins any number of pieces"
                 )));
             }
             // An array is a parameter only (SPEC-array-input §2.1): it arrives as a pointer plus
@@ -2064,6 +2079,14 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                     "function '{fname}': unknown name '{name}'"
                 )));
             };
+            if *ty == IrType::Str {
+                return Err(TypeError::new(format!(
+                    "function '{fname}': '{name}' is a string, and `[ ]` reads array elements — \
+                     take bytes out of a string with `{BYTE_SLICE_BUILTIN}({name}, from, to)`, \
+                     as in `{BYTE_SLICE_BUILTIN}({name}, i, i + 1) == \"0\"`. The bytes can be \
+                     compared or returned, not kept in a local"
+                )));
+            }
             let IrType::Array(elem) = *ty else {
                 return Err(TypeError::new(format!(
                     "function '{fname}': '{name}' is {ty}, not an array — only an array \
@@ -2296,9 +2319,7 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         }
         Expr::Call { name, args } => {
             let Some(sig) = sigs.get(name) else {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': unknown function '{name}'"
-                )));
+                return Err(unknown_function(fname, name));
             };
             // A fallible callee lowers to `int32 status` + an out-param, so it is not a value
             // and cannot sit in an expression (DP-C1).

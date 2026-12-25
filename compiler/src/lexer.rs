@@ -491,7 +491,9 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
             '.' if (i > 0 && chars[i - 1] == '.')
                 || chars.get(i + 1).is_some_and(|n| *n == '.') =>
             {
-                "ranges are not in Mathless yet — `..` is not part of the language".to_string()
+                "ranges are not in Mathless yet — cut a string with `byte_slice(s, from, to)`, \
+                 and count with `while`"
+                    .to_string()
             }
             // A dot followed by a digit is someone writing `.5`, not reaching for a field.
             // Reporting it as field access asserted the opposite of the input — the `.` here
@@ -502,9 +504,11 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
             }
             '.' => "field access is not in Mathless yet — `.` is only part of a number literal"
                 .to_string(),
-            '?' => {
-                "`?` is not in Mathless — there is no option or null-safety type yet".to_string()
-            }
+            // One character, two features. Naming only the option type told the author of
+            // `n > 1 ? 1 : 2` about a type they had not written.
+            '?' => "`?` is not in Mathless — there is no conditional expression (write \
+                    `let mut x = b` and then `if c { x = a }`) and no option type"
+                .to_string(),
             // Quoting the character is useless when it has no glyph — a non-breaking space
             // printed as a space, so the message showed the user exactly what their editor
             // already showed them. Name the codepoint instead.

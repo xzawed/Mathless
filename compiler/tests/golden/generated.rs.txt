@@ -194,12 +194,12 @@ fn ml_fn_masked(acct: *const u8, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i
     if (ml_slen(acct) < 7i32) {
         return 1;
     }
-    let __p1 = b"-****-\0".as_ptr();
     let __s0 = acct;
     let __f0 = 0i32;
     let __t0 = 3i32;
     let __l0 = ml_sublen(__s0, __f0, __t0);
     if __l0 < 0 { return -2; }
+    let __p1 = b"-****-\0".as_ptr();
     let __s2 = acct;
     let __f2 = (match (ml_slen(acct)).checked_sub(4i32) { Some(__o) => __o, None => { return -3; } });
     let __t2 = ml_slen(acct);
@@ -767,11 +767,11 @@ pub extern "C" fn mlx_cart_total(each: i32, qty: i32, out_value: *mut i32) -> i3
 fn ml_fn_cart_label(each: i32, qty: i32, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
     let (goods, ship) = match ml_fn_priced(each, qty) { Ok(__v) => __v, Err(__e) => return __e };
     if (ship == 0i32) {
-        let __p1 = b"\xEC\x9B\x90 (\xEB\xAC\xB4\xEB\xA3\x8C\xEB\xB0\xB0\xEC\x86\xA1)\0".as_ptr();
         let __x0 = (goods as f64);
         let __k0 = 0i32;
         let (__v0, __ok0) = ml_fixscale(__x0, __k0);
         if !__ok0 { return -2; }
+        let __p1 = b"\xEC\x9B\x90 (\xEB\xAC\xB4\xEB\xA3\x8C\xEB\xB0\xB0\xEC\x86\xA1)\0".as_ptr();
         let mut __n: i32 = 1;
         __n += ml_grplen(__v0, __k0);
         __n += ml_slen(__p1);
@@ -783,16 +783,16 @@ fn ml_fn_cart_label(each: i32, qty: i32, ml_buf: *mut u8, ml_cap: i32, ml_needed
         unsafe { *ml_buf.add(__o as usize) = 0; }
         return 0;
     }
-    let __p1 = b"\xEC\x9B\x90 + \xEB\xB0\xB0\xEC\x86\xA1\xEB\xB9\x84 \0".as_ptr();
-    let __p3 = b"\xEC\x9B\x90\0".as_ptr();
     let __x0 = (goods as f64);
     let __k0 = 0i32;
     let (__v0, __ok0) = ml_fixscale(__x0, __k0);
     if !__ok0 { return -2; }
+    let __p1 = b"\xEC\x9B\x90 + \xEB\xB0\xB0\xEC\x86\xA1\xEB\xB9\x84 \0".as_ptr();
     let __x2 = (ship as f64);
     let __k2 = 0i32;
     let (__v2, __ok2) = ml_fixscale(__x2, __k2);
     if !__ok2 { return -2; }
+    let __p3 = b"\xEC\x9B\x90\0".as_ptr();
     let mut __n: i32 = 1;
     __n += ml_grplen(__v0, __k0);
     __n += ml_slen(__p1);
@@ -989,12 +989,12 @@ fn ml_fn_account_label(acct: *const u8, ml_buf: *mut u8, ml_cap: i32, ml_needed:
     if (ml_slen(acct) < 3i32) {
         return 1;
     }
-    let __p1 = b"\xEB\xB2\x88 \xEA\xB3\x84\xEC\xA2\x8C\0".as_ptr();
     let __s0 = acct;
     let __f0 = 0i32;
     let __t0 = 3i32;
     let __l0 = ml_sublen(__s0, __f0, __t0);
     if __l0 < 0 { return -2; }
+    let __p1 = b"\xEB\xB2\x88 \xEA\xB3\x84\xEC\xA2\x8C\0".as_ptr();
     let mut __n: i32 = 1;
     __n += __l0;
     __n += ml_slen(__p1);
@@ -1582,11 +1582,11 @@ pub extern "C" fn mlx_labelled(won: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed
 }
 
 fn ml_fn_rate(fraction: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
-    let __p1 = b"%\0".as_ptr();
     let __x0 = (fraction * 100.0f64);
     let __k0 = 1i32;
     let (__v0, __ok0) = ml_fixscale(__x0, __k0);
     if !__ok0 { return -2; }
+    let __p1 = b"%\0".as_ptr();
     let mut __n: i32 = 1;
     __n += ml_fixlen(__v0, __k0);
     __n += ml_slen(__p1);
@@ -1604,11 +1604,11 @@ pub extern "C" fn mlx_rate(fraction: f64, ml_buf: *mut u8, ml_cap: i32, ml_neede
 }
 
 fn ml_fn_total_line(items: i32, won: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
-    let __p1 = b" items, KRW \0".as_ptr();
     let __x0 = (items as f64);
     let __k0 = 0i32;
     let (__v0, __ok0) = ml_fixscale(__x0, __k0);
     if !__ok0 { return -2; }
+    let __p1 = b" items, KRW \0".as_ptr();
     let __x2 = won;
     let __k2 = 2i32;
     let (__v2, __ok2) = ml_fixscale(__x2, __k2);

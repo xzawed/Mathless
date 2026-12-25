@@ -1753,64 +1753,55 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
     // answer — but it is also the mechanism by which the two passes could disagree, and pass 1
     // is what sized the host's buffer. `ml_wint` already refuses to recount for exactly that
     // reason (it asks `ml_ilen`); this gives the string pieces the same guarantee.
+    //
+    // In SOURCE ORDER, each piece with its own check: `LANGUAGE.md` evaluates operands left to
+    // right, so the leftmost piece that has no value is the one whose status is returned. This
+    // was three loops, one per kind, and `byte_slice(s, 0, 9) + (n * 1000) as string` answered
+    // `-3` for a span that is out of range (§9-90.7;
+    // `string_slice.rs::the_leftmost_failing_piece_decides_the_status`).
+    //
+    // All of it stands before `*ml_needed` is written and before a byte is copied: D17 says a
+    // failed call leaves both alone, so no check can come later.
     for (i, p) in pieces.iter().enumerate() {
-        let e = match piece_kind(p) {
+        match piece_kind(p) {
             // A concat only ever exists in a `-> string!` body, which is StringOut by
             // construction (SPEC-string-concat 2.3).
-            PieceKind::Digits { operand } => emit_expr(operand, cx),
-            PieceKind::Bytes => emit_expr(p, cx),
-            // A span binds three values, not one, and is emitted separately below so the
-            // offsets are evaluated exactly once — the same guarantee the note above earns
-            // for the other kinds. `fixed` is the same: two values, and a scaling step whose
-            // result both passes must share.
-            PieceKind::Span { .. } | PieceKind::Decimal { .. } => continue,
-        };
-        let _ = writeln!(out, "{pad}let __p{i} = {e};");
-    }
-    // Spans: bind, then VALIDATE — before `*ml_needed` is written and before anything is
-    // copied. `SPEC-string-slice` §2.4: an out-of-range span is a failure, not a clamp, and
-    // D17 says a failed call leaves `*ml_needed` alone, so the check cannot come later.
-    for (i, p) in pieces.iter().enumerate() {
-        if let PieceKind::Span { s, from, to } = piece_kind(p) {
-            let _ = writeln!(out, "{pad}let __s{i} = {};", emit_expr(s, cx));
-            let _ = writeln!(out, "{pad}let __f{i} = {};", emit_expr(from, cx));
-            let _ = writeln!(out, "{pad}let __t{i} = {};", emit_expr(to, cx));
-            let _ = writeln!(out, "{pad}let __l{i} = ml_sublen(__s{i}, __f{i}, __t{i});");
-            let _ = writeln!(
-                out,
-                "{pad}if __l{i} < 0 {{ return {}; }}",
-                crate::abi::ML_ST_INDEX_OUT_OF_RANGE
-            );
-        }
-    }
-    // `fixed`: scale ONCE, here, and let both passes read the scaled integer.
-    //
-    // The same ordering rule the spans above follow, and for the same D17 reason — the three
-    // ways `fixed` can have no answer (`SPEC-fixed-decimals` §2.4: a NaN or infinite `x`, a
-    // `places` outside 0..=9, a product past i64) are decided before `*ml_needed` is written
-    // and before a byte is copied. And the same anti-drift rule `ml_wint` follows: the width
-    // pass 1 uses is the width pass 2 fills, because `ml_wfix` asks `ml_fixlen` rather than
-    // counting again.
-    //
-    // Note the binding order across the three loops above is BY KIND, not by source position:
-    // `"a" + byte_slice(..) + fixed(..)` binds the literal, then the span, then the decimal.
-    // Nothing observes that today — the language has no side effects and both out-of-range
-    // kinds bail with the same status — but the day either changes, the piece that reports
-    // first will stop being the leftmost one. Written down rather than restructured, because
-    // the alternative is one loop that must then re-derive which kind it is looking at.
-    for (i, p) in pieces.iter().enumerate() {
-        if let PieceKind::Decimal { x, places, .. } = piece_kind(p) {
-            let _ = writeln!(out, "{pad}let __x{i} = {};", emit_expr(x, cx));
-            let _ = writeln!(out, "{pad}let __k{i} = {};", emit_expr(places, cx));
-            let _ = writeln!(
-                out,
-                "{pad}let (__v{i}, __ok{i}) = ml_fixscale(__x{i}, __k{i});"
-            );
-            let _ = writeln!(
-                out,
-                "{pad}if !__ok{i} {{ return {}; }}",
-                crate::abi::ML_ST_INDEX_OUT_OF_RANGE
-            );
+            PieceKind::Digits { operand } => {
+                let _ = writeln!(out, "{pad}let __p{i} = {};", emit_expr(operand, cx));
+            }
+            PieceKind::Bytes => {
+                let _ = writeln!(out, "{pad}let __p{i} = {};", emit_expr(p, cx));
+            }
+            // `SPEC-string-slice` §2.4: an out-of-range span is a failure, not a clamp.
+            PieceKind::Span { s, from, to } => {
+                let _ = writeln!(out, "{pad}let __s{i} = {};", emit_expr(s, cx));
+                let _ = writeln!(out, "{pad}let __f{i} = {};", emit_expr(from, cx));
+                let _ = writeln!(out, "{pad}let __t{i} = {};", emit_expr(to, cx));
+                let _ = writeln!(out, "{pad}let __l{i} = ml_sublen(__s{i}, __f{i}, __t{i});");
+                let _ = writeln!(
+                    out,
+                    "{pad}if __l{i} < 0 {{ return {}; }}",
+                    crate::abi::ML_ST_INDEX_OUT_OF_RANGE
+                );
+            }
+            // Scaled ONCE, here, and both passes read the scaled integer. The three ways
+            // `fixed` can have no answer (`SPEC-fixed-decimals` §2.4: a NaN or infinite `x`, a
+            // `places` outside 0..=9, a product past i64) are decided here. The width pass 1
+            // uses is the width pass 2 fills, because `ml_wfix` asks `ml_fixlen` rather than
+            // counting again — the anti-drift rule `ml_wint` follows.
+            PieceKind::Decimal { x, places, .. } => {
+                let _ = writeln!(out, "{pad}let __x{i} = {};", emit_expr(x, cx));
+                let _ = writeln!(out, "{pad}let __k{i} = {};", emit_expr(places, cx));
+                let _ = writeln!(
+                    out,
+                    "{pad}let (__v{i}, __ok{i}) = ml_fixscale(__x{i}, __k{i});"
+                );
+                let _ = writeln!(
+                    out,
+                    "{pad}if !__ok{i} {{ return {}; }}",
+                    crate::abi::ML_ST_INDEX_OUT_OF_RANGE
+                );
+            }
         }
     }
     // Pass 1 — count. One byte for the NUL is always needed, so `__n` starts at 1 and an

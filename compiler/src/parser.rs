@@ -227,7 +227,7 @@ impl Parser {
 
     fn enter(&mut self) -> Result<(), ParseError> {
         if self.depth >= MAX_NESTING {
-            return self.err(format!(
+            return self.err_as_written(format!(
                 "expressions and blocks may not be nested more than {MAX_NESTING} levels deep \
                  — every pass of the compiler walks the tree recursively, so a deeper one would \
                  exhaust the stack instead of producing a message like this one"
@@ -251,21 +251,25 @@ impl Parser {
     }
 
     fn err<T>(&self, msg: impl Into<String>) -> Result<T, ParseError> {
+        // `..` is a token so that a `for` can use it, and no other rule accepts one. So wherever
+        // the parser stops ON it the range is what is wrong, whichever token was expected there:
+        // `s[0..3]` would otherwise be told about a `]`.
+        if self.peek() == &Token::DotDot {
+            return self.err_as_written(
+                "a range `a..b` belongs only in the header of a loop, `for i in a..b { … }` — \
+                 cut a string with `byte_slice(s, from, to)`",
+            );
+        }
+        self.err_as_written(msg)
+    }
+
+    /// [`Self::err`] for a rule about something other than the token the parser stands on: the
+    /// message is the one given, even on a `..`.
+    fn err_as_written<T>(&self, msg: impl Into<String>) -> Result<T, ParseError> {
         // Report at the current token, or the last one (the `Eof`) if `pos` is past the end;
         // `toks` is never empty (tokenize always appends `Eof`).
         let s = self.toks.get(self.pos).or_else(|| self.toks.last());
         let (line, col) = s.map(|s| (s.line, s.col)).unwrap_or((0, 0));
-        // `..` is a token so that a `for` can use it, and no other rule accepts one. So wherever
-        // the parser stops ON it the range is what is wrong, whichever token was expected there:
-        // `s[0..3]` would otherwise be told about a `]`.
-        if s.is_some_and(|s| s.tok == Token::DotDot) {
-            return Err(ParseError::new(
-                "a range `a..b` belongs only in the header of a loop, `for i in a..b { … }` — \
-                 cut a string with `byte_slice(s, from, to)`",
-                line,
-                col,
-            ));
-        }
         Err(ParseError::new(msg, line, col))
     }
 

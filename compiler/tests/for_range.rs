@@ -346,11 +346,20 @@ fn every_other_walk_looks_into_a_loop_and_its_bounds() {
     }
 
     // A literal that is not ASCII may leave the module, and may not be compared.
-    let compare =
-        |s: &str| format!("export fn f(s: string, n: i32) -> bool {{ {s} return false }}");
+    let compare = |s: &str| {
+        format!(
+            "fn flag(b: bool) -> i32 {{ if b {{ return 1 }} return 0 }}\n\
+             export fn f(s: string, n: i32) -> bool {{ {s} return false }}"
+        )
+    };
     let want = refusal(&compare("if s == \"승인\" { return true }"));
-    let inside = compare("for i in 0..n { if s == \"승인\" { return true } }");
-    assert_eq!(refusal(&inside), want);
+    for s in [
+        "for i in 0..n { if s == \"승인\" { return true } }",
+        "for i in flag(s == \"승인\")..n { }",
+        "for i in 0..flag(s == \"승인\") { }",
+    ] {
+        assert_eq!(refusal(&compare(s)), want, "{s}");
+    }
 
     // The header says the text is UTF-8 when the module holds any.
     let header = |s: &str| {
@@ -361,8 +370,9 @@ fn every_other_walk_looks_into_a_loop_and_its_bounds() {
     assert_eq!(header("for i in 0..n { return \"승인\" }"), outside);
     assert_ne!(header("if n > 0 { return \"ok\" }"), outside);
 
-    // The depth limit counts what a loop holds.
-    let deep = format!("n{}", " + n".repeat(80));
+    // The depth limit counts what a loop holds. 63 terms is the first length refused, and there
+    // the parser stops ON the `..`, whose own message must not take the place of this one.
+    let deep = format!("n{}", " + n".repeat(63));
     for s in [
         format!("for i in {deep}..n {{ }}"),
         format!("for i in 0..{deep} {{ }}"),

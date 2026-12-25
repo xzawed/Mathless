@@ -801,6 +801,37 @@ fn a_refusal_says_what_to_write_instead() {
             &["`*`", "`… as f64`", "`… as i32`"][..],
             "mixing two numeric types",
         ),
+        (
+            "export fn f(a: f64, b: i32) -> f64 { return a / b }",
+            &["`/`", "`… as f64`"][..],
+            "dividing two numeric types",
+        ),
+        (
+            "export fn f(a: f64, b: i32) -> bool { return a >= b }",
+            &["`>=`", "`… as f64`"][..],
+            "ordering two numeric types",
+        ),
+        (
+            "export fn f(a: f64, b: i32) -> bool { return a == b }",
+            &["`==`", "`… as f64`"][..],
+            "equating two numeric types",
+        ),
+        (
+            "export fn f(n: i32) -> string! { return \"x\" + n }",
+            &["`… as string`"][..],
+            "joining text and a whole number",
+        ),
+        (
+            // It used to recommend `<f64 expression> as string`, which does not exist.
+            "export fn f(x: f64) -> string! { return \"x\" + x }",
+            &["`fixed(x, places)`"][..],
+            "joining text and a decimal",
+        ),
+        (
+            "export fn f(b: bool) -> string! { return \"x\" + b }",
+            &["no conversion from bool"][..],
+            "joining text and a bool",
+        ),
     ] {
         let shown = compile_to_ir(src)
             .map(|_| String::from("<it compiled>"))
@@ -836,6 +867,9 @@ fn what_the_refusals_recommend_compiles() {
         "export fn f(c: bool, a: i32, b: i32) -> i32 { let mut x = b if c { x = a } return x }",
         "const N = 8\nexport fn f(a: i32) -> i32 { let x = 1 let mut y = 1 return x + y + N }",
         "export fn f(a: i32) -> f64 { return floor(a as f64) }",
+        "export fn f(x: f64) -> string! { return \"x\" + fixed(x, 2) }",
+        "export fn f(a: f64, b: i32) -> bool { return a / b as f64 >= b as f64 }",
+        "export fn f(b: bool) -> string! { if b { return \"yes\" } return \"no\" }",
     ] {
         compile_to_ir(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
     }

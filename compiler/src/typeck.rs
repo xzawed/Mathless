@@ -2522,6 +2522,19 @@ fn check_binop(
     fname: &str,
 ) -> Result<(IrBinOp, IrType), TypeError> {
     let sym = op.symbol();
+    // Only for the pair that has a conversion: `bool as i32` does not exist.
+    let convert = match (lt, rt) {
+        (IrType::F64, IrType::I32) | (IrType::I32, IrType::F64) => {
+            " — write the conversion, `… as f64` or `… as i32`"
+        }
+        _ => "",
+    };
+    let needs_two_numbers = || {
+        TypeError::new(format!(
+            "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} and \
+             {rt}{convert}"
+        ))
+    };
     match op {
         // Both sides bool, result bool. Numbers are not truthy — the same stance the `if`
         // and `while` conditions already take.
@@ -2539,26 +2552,28 @@ fn check_binop(
         // message says so rather than only refusing — the fix is one token away.
         BinOp::Add if lt == IrType::Str || rt == IrType::Str => match (lt, rt) {
             (IrType::Str, IrType::Str) => Ok((map_op(op), IrType::Str)),
-            (IrType::Str, other) | (other, IrType::Str) => Err(TypeError::new(format!(
-                "function '{fname}': cannot concatenate string and {other} — this language \
-                 never converts implicitly, so write `<{other} expression> as string` \
-                 (only `i32 as string` exists today)"
-            ))),
+            (IrType::Str, other) | (other, IrType::Str) => {
+                // Each type gets the way that exists for it. One sentence for all of them told
+                // the author of `"x" + 1.5` to write an `f64 as string` that is refused too.
+                let how = match other {
+                    IrType::I32 => "write `… as string`".to_string(),
+                    IrType::F64 => format!("write `{FIXED_BUILTIN}(x, places)`"),
+                    IrType::Bool | IrType::Str | IrType::Array(_) => format!(
+                        "and there is no conversion from {other} to text; choose between \
+                         literals with `if`"
+                    ),
+                };
+                Err(TypeError::new(format!(
+                    "function '{fname}': cannot concatenate string and {other} — nothing is \
+                     converted implicitly, {how}"
+                )))
+            }
             _ => unreachable!("guarded on one side being Str"),
         },
         BinOp::Add | BinOp::Sub | BinOp::Mul => match (lt, rt) {
             (IrType::F64, IrType::F64) => Ok((map_op(op), IrType::F64)),
             (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::I32)),
-            (IrType::F64, IrType::I32) | (IrType::I32, IrType::F64) => {
-                Err(TypeError::new(format!(
-                    "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} \
-                     and {rt} — write the conversion, `… as f64` or `… as i32`"
-                )))
-            }
-            _ => Err(TypeError::new(format!(
-                "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} and \
-                 {rt}"
-            ))),
+            _ => Err(needs_two_numbers()),
         },
         // `/` takes both numeric types. The two are lowered differently, though: `f64 /` is a
         // plain operator because `f64 /0` is `inf`, while `i32 /` is guarded in codegen — the
@@ -2567,9 +2582,7 @@ fn check_binop(
         BinOp::Div => match (lt, rt) {
             (IrType::F64, IrType::F64) => Ok((map_op(op), IrType::F64)),
             (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::I32)),
-            _ => Err(TypeError::new(format!(
-                "function '{fname}': operator / expects two f64 or two i32 operands, found {lt} and {rt}"
-            ))),
+            _ => Err(needs_two_numbers()),
         },
         // DP-D4: `%` is i32-only. Floating-point remainder is a separate semantic argument
         // (C's `fmod` truncates toward zero, IEEE `remainder` rounds to nearest-even), and
@@ -2582,15 +2595,14 @@ fn check_binop(
             ))),
         },
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => match (lt, rt) {
-            (IrType::F64, IrType::F64) | (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::Bool)),
+            (IrType::F64, IrType::F64) | (IrType::I32, IrType::I32) => {
+                Ok((map_op(op), IrType::Bool))
+            }
             (IrType::Str, IrType::Str) => Err(TypeError::new(format!(
                 "function '{fname}': `{sym}` cannot order strings — only `==` and `!=` compare \
                  them. To ask whether a byte is one of several, compare it with each"
             ))),
-            _ => Err(TypeError::new(format!(
-                "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} and \
-                 {rt}"
-            ))),
+            _ => Err(needs_two_numbers()),
         },
         BinOp::Eq | BinOp::Ne => {
             // An array value is a borrowed pointer, so the emitted `==` compared two
@@ -2603,7 +2615,8 @@ fn check_binop(
             }
             if lt != rt {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': `{sym}` requires equal operand types, found {lt} and {rt}"
+                    "function '{fname}': `{sym}` requires equal operand types, found {lt} and \
+                     {rt}{convert}"
                 )));
             }
             Ok((map_op(op), IrType::Bool))

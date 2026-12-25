@@ -38,15 +38,15 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
-/// The two complete modules the section shows: an array return, and several results.
-fn examples() -> [String; 2] {
+/// The complete modules the section shows: an array return, several results, and text functions.
+fn examples() -> [String; 3] {
     let section = section();
     let blocks: Vec<String> = section
         .split("```mls\n")
         .skip(1)
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
-    blocks.try_into().expect("two ```mls blocks")
+    blocks.try_into().expect("three ```mls blocks")
 }
 
 /// The document's one complete array-returning function answers what its own rules say.
@@ -119,6 +119,70 @@ fn the_documented_several_results_compile_and_answer() {
                      { let goods = 1 let ship = 2 return (ship, goods) }";
     assert!(mlc::compile_to_ir(&format!("{example}{exchanged}")).is_err());
     assert!(mlc::compile_to_ir("export fn g() -> (a: i32, b: i32) { return (1, 2) }").is_err());
+}
+
+/// The module with text functions, and what the bullets under it say. That a called one runs
+/// twice is counted in `compiler/tests/text_functions.rs`.
+#[test]
+fn the_documented_text_functions_compile_and_answer() {
+    let example = &examples()[2];
+    let more = "\nfn big(n: i32) -> string { return (n * 2) as string }\n\
+                export fn doubled(n: i32, m: i32) -> string! { return \"#\" + big(n) }\n";
+    let (_out, m) = load("langref_text", &format!("{example}{more}"));
+    let text = |status: i32, buf: [u8; 32], needed: i32| match status {
+        0 => Ok(String::from_utf8(buf[..needed as usize - 1].to_vec()).unwrap()),
+        failed => Err(failed),
+    };
+    let two = |name: &str, a: i32, b: i32| {
+        let f: unsafe extern "C" fn(i32, i32, *mut u8, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(format!("mlx_{name}\0").as_bytes()).unwrap()) };
+        let (mut buf, mut needed) = ([0; 32], 0);
+        let status = unsafe { f(a, b, buf.as_mut_ptr(), 32, &mut needed) };
+        text(status, buf, needed)
+    };
+    let sign = |a: i32, b: i32| {
+        let f: unsafe extern "C" fn(*const u8, i32, i32, *mut u8, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(b"mlx_sign\0").unwrap()) };
+        let (mut buf, mut needed) = ([0; 32], 0);
+        let name = c"Cafe".as_ptr().cast();
+        let status = unsafe { f(name, a, b, buf.as_mut_ptr(), 32, &mut needed) };
+        text(status, buf, needed)
+    };
+    assert_eq!(two("window", 540, 1325).as_deref(), Ok("09:00-22:05"));
+    assert_eq!(sign(540, 1325).as_deref(), Ok("Cafe 09:00-22:05"));
+    assert_eq!(sign(540, 540).as_deref(), Ok("Cafe (closed)"));
+    assert_eq!(sign(540, 1440), Err(1));
+    assert_eq!(two("doubled", 21, 0).as_deref(), Ok("#42"));
+    assert_eq!(two("doubled", i32::MAX, 0), Err(-3));
+
+    let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
+    for allowed in [
+        "export fn f(n: i32) -> string! { return two(n) }",
+        "fn f(n: i32) -> string { return \"#\" + two(n) }",
+        "fn f(s: string) -> string! { return \"#\" + byte_slice(s, 0, 1) }",
+    ] {
+        with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        "export fn f(n: i32) -> string! { let t = two(n) return \"#\" }",
+        "export fn f(n: i32) -> string! { return \"#\" + clock(n) }",
+        "fn f(n: i32) -> string { return \"#\" + try clock(n) }",
+        "export fn f(n: i32) -> bool { return two(n) == \"07\" }",
+        "fn g(s: string) -> i32 { return byte_len(s) }\n\
+         export fn f(n: i32) -> i32 { return g(two(n)) }",
+        "fn f(s: string) -> string! { return \"#\" + try byte_slice(s, 0, 1) }",
+        "fn f(s: string) -> string { return \"#\" + byte_slice(s, 0, 1) }",
+        "fn f(xs: [i32]) -> string { return xs[0] as string }",
+        "fn f(n: i32) -> string { return grouped(n as f64, 0) }",
+        "export fn f(n: i32) -> string { return two(n) }",
+        "export fn g(n: i32, out k: i32) -> string! { k = n return \"a\" }\n\
+         export fn f(n: i32) -> string! { return try g(n) }",
+    ] {
+        assert!(
+            with(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
 }
 
 /// Every row of the value table: the expression, built as a function body and called.

@@ -1,0 +1,46 @@
+// text-functions slice: the format of one piece of text, written once.
+//
+// Four sentences here show an amount and two show a time. Before this slice each of them had to
+// spell the format out again, because a function could not give text to another function of the
+// module — and a change of the format was a change in every sentence.
+
+error E_BAD_TIME = 1
+error E_BAD_SIZE = 2
+
+// Two digits: 9 is "09". It cannot fail, so it has no `!`.
+fn two(n: i32) -> string {
+  if n < 10 { return "0" + n as string }
+  return n as string
+}
+
+// The caller says `try`, because this one can.
+fn clock(minutes: i32) -> string! {
+  if minutes < 0 || minutes >= 1440 { fail E_BAD_TIME }
+  return two(minutes / 60) + ":" + two(minutes % 60)
+}
+
+fn won(n: i32) -> string! {
+  return grouped(n as f64, 0) + "원"
+}
+
+fn fee(grams: i32) -> i32! {
+  if grams < 1 { fail E_BAD_SIZE }
+  if grams > 5000 { return 6000 }
+  return 3500
+}
+
+// An export is a piece as well, when it has no `out`: the host calls it, and so does the next.
+export fn parcel_window(opens: i32, closes: i32) -> string! {
+  return try clock(opens) + "-" + try clock(closes)
+}
+
+export fn parcel_notice(name: string, grams: i32, opens: i32, closes: i32) -> string! {
+  let cost = try fee(grams)
+  return name + " " + try parcel_window(opens, closes) + " (" + try won(cost) + ")"
+}
+
+export fn parcel_receipt(grams: i32, paid: i32) -> string! {
+  let cost = try fee(grams)
+  if paid < cost { return try won(cost - paid) + " 부족" }
+  return try won(paid) + " - " + try won(cost) + " = " + try won(paid - cost)
+}

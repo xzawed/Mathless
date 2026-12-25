@@ -449,3 +449,50 @@ fn an_overlapping_buffer_is_never_written_or_read_past_its_end() {
     assert!(changed > 0 && changed < answers, "{changed} of {answers}");
     drop(m);
 }
+
+/// The example a host links against: its three exports, by name.
+#[test]
+fn the_parcel_example_answers() {
+    let out = common::TempOut::new("text_parcel");
+    let arts = emit_artifacts(include_str!("../../../examples/parcel.mls"), "parcel", &out)
+        .unwrap_or_else(|e| panic!("emit parcel: {e}"));
+    let m = Module::load(arts.dll.to_str().unwrap()).expect("load parcel.dll");
+    type Two = extern "C" fn(i32, i32, *mut u8, i32, *mut i32) -> i32;
+    type Notice = extern "C" fn(*const c_char, i32, i32, i32, *mut u8, i32, *mut i32) -> i32;
+    let window: Two = unsafe { std::mem::transmute(m.symbol(b"mlx_parcel_window\0").unwrap()) };
+    let receipt: Two = unsafe { std::mem::transmute(m.symbol(b"mlx_parcel_receipt\0").unwrap()) };
+    let notice: Notice = unsafe { std::mem::transmute(m.symbol(b"mlx_parcel_notice\0").unwrap()) };
+
+    let answer = |call: &dyn Fn(*mut u8, i32, *mut i32) -> i32| {
+        let mut buf = [0u8; 96];
+        let mut needed = UNTOUCHED;
+        let status = call(buf.as_mut_ptr(), 96, &mut needed);
+        if status != 0 {
+            assert_eq!((buf, needed), ([0; 96], UNTOUCHED));
+            return Err(status);
+        }
+        let text = std::str::from_utf8(&buf[..needed as usize - 1]).unwrap();
+        Ok(text.to_string())
+    };
+    let window = |a, b| answer(&|p, cap, n| window(a, b, p, cap, n));
+    let receipt = |grams, paid| answer(&|p, cap, n| receipt(grams, paid, p, cap, n));
+    let notice = |name: &CStr, grams, a, b| {
+        answer(&|p, cap, n| notice(name.as_ptr(), grams, a, b, p, cap, n))
+    };
+    let ok = |text: &str| Ok(text.to_string());
+    const E_BAD_TIME: i32 = 1;
+    const E_BAD_SIZE: i32 = 2;
+
+    assert_eq!(window(545, 1110), ok("09:05-18:30"));
+    assert_eq!(window(-1, 0), Err(E_BAD_TIME));
+    assert_eq!(window(0, 1440), Err(E_BAD_TIME));
+    assert_eq!(
+        notice(c"Kim", 700, 545, 1110),
+        ok("Kim 09:05-18:30 (3,500원)")
+    );
+    // The weight is looked at first, whatever the pieces are.
+    assert_eq!(notice(c"Kim", 0, 545, 1440), Err(E_BAD_SIZE));
+    assert_eq!(notice(c"Kim", 700, 545, 1440), Err(E_BAD_TIME));
+    assert_eq!(receipt(700, 5000), ok("5,000원 - 3,500원 = 1,500원"));
+    assert_eq!(receipt(5001, 5000), ok("1,000원 부족"));
+}

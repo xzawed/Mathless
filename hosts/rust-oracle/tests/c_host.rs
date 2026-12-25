@@ -308,6 +308,14 @@ fn a_real_c_host_loads_and_calls_the_module() {
     let cart = emit_artifacts(include_str!("../../../examples/cart.mls"), "cart", &work)
         .expect("emit cart");
 
+    // SPEC-text-functions acceptance L.
+    let parcel = emit_artifacts(
+        include_str!("../../../examples/parcel.mls"),
+        "parcel",
+        &work,
+    )
+    .expect("emit parcel");
+
     // SPEC-constants acceptance E. The host calls `order` by the header's ML_ORDER_CONST_*
     // names, and a copy with ONE exported constant renumbered — same C signatures, every
     // symbol resolving — must be refused at load. Before constants that exact change passed
@@ -664,6 +672,7 @@ export fn boxes_checked(qty: i32, per_box: i32) -> i32! {
         &quote.dll,
         &receipt.dll,
         &cart.dll,
+        &parcel.dll,
         &basket.dll,
         &schedule.dll,
         &allocate.dll,

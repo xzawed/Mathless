@@ -1,6 +1,9 @@
 # SPEC — 문자열을 돌려주는 내부 함수
 
-> **상태: 확정 · 구현 전** — DP-AA1~AA6 사용자 확인(권고안 그대로, AA2 · AA3 · AA4는 따로 물어 확인) 2026-12-26.
+> **기록 문서다.** 이 SPEC은 닫힌 슬라이스의 설계 기록이다 — 본문은 닫힌 날의 사실이고 다시 고치지 않는다.
+> 현재 상태는 [`docs/STATUS.md`](../STATUS.md)가 말한다.
+>
+> **상태: 구현 완료**(2026-12-26) — DP-AA1~AA6 사용자 확인(권고안 그대로, AA2 · AA3 · AA4는 따로 물어 확인) / SPEC #392 · 구현 #393 · 결과 `HISTORY.md` §9-91.
 > **근거 수준:** E2 — 네 조건을 시제품으로 쟀다(§9-90). 이 문서에서 새로 잰 것은 §0.2와 §0.3이다.
 
 - 선행: `SPEC-string-concat.md`, `SPEC-fallible-calls.md`(DP-F2 · F7), `SPEC-helper-check-propagation.md`, `SPEC-several-results.md`(DP-Z5).

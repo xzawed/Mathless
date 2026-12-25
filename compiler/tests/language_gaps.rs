@@ -79,8 +79,8 @@ fn control_flow_that_does_not_exist_yet() {
         "export fn f(a: f64, b: f64) -> f64 { while a > b { continue }  return a }",
     );
     rejected(
-        "for",
-        "export fn f(a: f64) -> f64 { for i in 0..3 { }  return a }",
+        "for over elements",
+        "export fn f(xs: [f64]) -> f64 { for x in xs { }  return 0.0 }",
     );
 }
 
@@ -282,7 +282,7 @@ const GAPS: &[(&str, &str)] = &[
     ("struct", "struct declaration"),
     ("`enum`", "enum declaration"),
     ("option", "option type"),
-    ("for", "for"),
+    ("원소 반복 `for v in xs`", "for over elements"),
     ("else", "else"),
     ("break", "break"),
     ("복합 대입", "compound assign"),

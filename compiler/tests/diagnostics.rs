@@ -442,15 +442,8 @@ fn naming_the_gap_does_not_name_the_wrong_gap() {
          expected, not the top-level rule: {shown}"
     );
 
-    // A range reaches the lexer two different ways: `0..3` leaves a dot whose PREVIOUS
-    // character is a dot (the number path ate `0.`), `a..b` leaves one whose NEXT is.
-    //
-    // These used to be `for i in 0..3` and `while a..b`. Both now report the STATEMENT
-    // instead — `for` loops are named, and the earlier-error rule prefers that over the
-    // range the lexer choked on later. That is a better answer, and this test asserting the
-    // old one would have made the improvement look like a regression: exactly what
-    // language_gaps.rs warns about, walked into by the test written to avoid it. The sources
-    // moved to a position where the range genuinely IS the first thing wrong.
+    // A range outside a loop's header, spelled both ways the lexer could mistake: the first
+    // dot of `0..3` could be read as the end of the number `0.`.
     for src in [
         "export fn f(a: f64) -> f64 { let x = 0..3  return a }",
         "export fn f(a: i32, b: i32) -> i32 { let x = a..b  return a }",
@@ -500,10 +493,6 @@ fn the_earlier_error_wins_even_when_the_later_one_is_a_lex_error() {
 #[test]
 fn control_flow_that_does_not_exist_is_named_in_statement_position() {
     for (src, want) in [
-        (
-            "export fn f(a: f64) -> f64 { for i in 0..3 { } return a }",
-            "for",
-        ),
         (
             "export fn f(a: f64, b: f64) -> f64 { if a > b { return a } else { return b } }",
             "else",

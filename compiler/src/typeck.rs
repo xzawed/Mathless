@@ -50,6 +50,9 @@ enum Binding {
     OutParam,
     Let,
     LetMut,
+    /// The variable of a `for`: a local that no declaration can make assignable, so a refusal
+    /// must not recommend `let mut` (SPEC-for-range DP-J4).
+    Loop,
 }
 
 type Scope = HashMap<String, (IrType, Binding)>;
@@ -479,6 +482,17 @@ fn fold_block(
                 fold_expr(cond, literal);
                 fold_block(body, literal, fname)?;
             }
+            Stmt::For {
+                var,
+                from,
+                to,
+                body,
+            } => {
+                hides(var)?;
+                fold_expr(from, literal);
+                fold_expr(to, literal);
+                fold_block(body, literal, fname)?;
+            }
             Stmt::Return(e) | Stmt::ResultLen(e) => fold_expr(e, literal),
             Stmt::Fail(_) => {}
             Stmt::Let { name, value, .. } => {
@@ -575,6 +589,11 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
         match s {
             Stmt::If { cond, body } | Stmt::While { cond, body } => {
                 expr(cond, out);
+                collect_calls(body, out);
+            }
+            Stmt::For { from, to, body, .. } => {
+                expr(from, out);
+                expr(to, out);
                 collect_calls(body, out);
             }
             // A call can hide in any of these, and this walker is what the recursion check
@@ -994,8 +1013,8 @@ fn check_function(
 
 /// Definite assignment for `out` parameters (DP-O2).
 ///
-/// Conservative and deliberately simple: an assignment inside an `if` or `while` body does
-/// NOT count once control leaves it, because neither is guaranteed to run — Mathless has no
+/// Conservative and deliberately simple: an assignment inside an `if`, `while` or `for` body
+/// does NOT count once control leaves it, because none is guaranteed to run — Mathless has no
 /// `else`, so there is no two-branch case to merge. A `return` inside such a body still sees
 /// the assignments made along its own path, which is what makes the natural shape
 /// (`if c { t = 0  return … }`) compile.
@@ -1029,7 +1048,7 @@ fn check_outs_assigned<'a>(
             }
             // A branch body may not run, so its assignments do not survive it. Returns inside
             // it are still checked, against the path that reaches them.
-            IrStmt::If { body, .. } | IrStmt::While { body, .. } => {
+            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
                 let mut inner = assigned.clone();
                 check_outs_assigned(body, outs, &mut inner, fname)?;
             }
@@ -1244,42 +1263,9 @@ fn check_try_call(
             IrTryDest::Return
         }
         ast::TryDest::Let { name, mutable } => {
-            // Same reserved-name policy a plain `let` gets — emitted raw into the module, and
-            // present in no binding (STATUS §4-2).
-            let targets = crate::reserved::reserving_targets_in(
-                name,
-                crate::reserved::NameScope::GeneratedModule,
-            );
-            if !targets.is_empty() {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': local '{name}' is a reserved word in {}",
-                    targets.join(", ")
-                )));
-            }
-            if let Some(prefix) = crate::reserved::generated_prefix(name) {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': local '{name}' starts with `{prefix}`, which the \
-                     compiler generates into the same scope — {}",
-                    crate::reserved::generated_prefix_reason(prefix)
-                )));
-            }
-            reject_generated_item("local", name, fname)?;
-            // And the rest of what a plain `let` owes. A try-let binds a name like any other
-            // binding form, so DP-L2 applies to it too — it was inserting straight into the
-            // scope map, which let `let v = try g(v)` silently shadow the parameter `v`.
-            reject_owned_local_name(name, scope, ret, fname)?;
-            if fallible && name == "out_value" {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': local 'out_value' is reserved in a fallible function \
-                     (it names the D17 out-param) — rename it"
-                )));
-            }
-            if scope.contains_key(name) {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': '{name}' is already in scope — no redeclaration or \
-                     shadowing"
-                )));
-            }
+            // A try-let binds a name like any other binding form. It once inserted straight into
+            // the scope map, which let `let v = try g(v)` silently shadow the parameter `v`.
+            check_local_name(name, scope, ret, fname, fallible)?;
             scope.insert(
                 name.clone(),
                 (
@@ -1320,6 +1306,7 @@ fn check_try_call(
                         "function '{fname}': '{name}' is not mutable — declare it `let mut`"
                     )))
                 }
+                Binding::Loop => return Err(assigns_the_loop_variable(fname, name)),
                 Binding::Param => {
                     return Err(TypeError::new(format!(
                         "function '{fname}': cannot assign to parameter '{name}' — parameters \
@@ -1367,19 +1354,30 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
     // useless to the author staring at the one they wrote.
     fn nested(body: &[ast::Stmt], fname: &str) -> Result<(), TypeError> {
         for s in body {
-            if let ast::Stmt::If { body, .. } | ast::Stmt::While { body, .. } = s {
-                for inner in body {
-                    if matches!(inner, ast::Stmt::ResultLen(_)) {
-                        return Err(TypeError::new(format!(
-                            "function '{fname}': `{RESULT} <n>` must be at the top level of the \
-                             function body. Inside an `if` or a `while` it may not run, and \
-                             then the module writes into the host's buffer without ever \
-                             checking its capacity"
-                        )));
-                    }
+            // Every statement is listed: this was an `if let`, which a new block statement
+            // would have walked straight past without a compile error (SPEC-for-range §6).
+            let body = match s {
+                ast::Stmt::If { body, .. }
+                | ast::Stmt::While { body, .. }
+                | ast::Stmt::For { body, .. } => body,
+                ast::Stmt::ResultLen(_)
+                | ast::Stmt::ResultSet { .. }
+                | ast::Stmt::Return(_)
+                | ast::Stmt::Fail(_)
+                | ast::Stmt::Let { .. }
+                | ast::Stmt::Assign { .. }
+                | ast::Stmt::TryCall { .. } => continue,
+            };
+            for inner in body {
+                if matches!(inner, ast::Stmt::ResultLen(_)) {
+                    return Err(TypeError::new(format!(
+                        "function '{fname}': `{RESULT} <n>` must be at the top level of the \
+                         function body. Inside an `if` or a loop it may not run, and then the \
+                         module writes into the host's buffer without ever checking its capacity"
+                    )));
                 }
-                nested(body, fname)?;
             }
+            nested(body, fname)?;
         }
         Ok(())
     }
@@ -1424,9 +1422,9 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
     fn writes_before(body: &[ast::Stmt], upto: usize) -> bool {
         body[..upto].iter().any(|s| match s {
             ast::Stmt::ResultSet { .. } => true,
-            ast::Stmt::If { body, .. } | ast::Stmt::While { body, .. } => {
-                writes_before(body, body.len())
-            }
+            ast::Stmt::If { body, .. }
+            | ast::Stmt::While { body, .. }
+            | ast::Stmt::For { body, .. } => writes_before(body, body.len()),
             ast::Stmt::ResultLen(_)
             | ast::Stmt::Return(_)
             | ast::Stmt::Fail(_)
@@ -1448,7 +1446,9 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
     fn fails_after(body: &[ast::Stmt]) -> bool {
         body.iter().any(|s| match s {
             ast::Stmt::Fail(_) | ast::Stmt::TryCall { .. } => true,
-            ast::Stmt::If { body, .. } | ast::Stmt::While { body, .. } => fails_after(body),
+            ast::Stmt::If { body, .. }
+            | ast::Stmt::While { body, .. }
+            | ast::Stmt::For { body, .. } => fails_after(body),
             ast::Stmt::ResultLen(_)
             | ast::Stmt::ResultSet { .. }
             | ast::Stmt::Return(_)
@@ -1551,6 +1551,35 @@ fn check_stmt(
             let body = check_block(body, scope, ret, fname, fallible, errors, sigs)?;
             Ok(IrStmt::While { cond, body })
         }
+        Stmt::For {
+            var,
+            from,
+            to,
+            body,
+        } => {
+            // The bounds first, in the scope outside: `i` is not visible in its own range.
+            let from = check_expr(from, scope, fname, sigs)?;
+            let to = check_expr(to, scope, fname, sigs)?;
+            for bound in [&from, &to] {
+                if bound.ty != IrType::I32 {
+                    return Err(TypeError::new(format!(
+                        "function '{fname}': the bounds of a `for` must be i32, found {}",
+                        bound.ty
+                    )));
+                }
+            }
+            reject_backwards_range(&from, &to, fname)?;
+            check_local_name(var, scope, ret, fname, fallible)?;
+            let mut inner = scope.clone();
+            inner.insert(var.clone(), (IrType::I32, Binding::Loop));
+            let body = check_block(body, &inner, ret, fname, fallible, errors, sigs)?;
+            Ok(IrStmt::For {
+                var: var.clone(),
+                from,
+                to,
+                body,
+            })
+        }
         Stmt::Return(e) => {
             // A function returning an array has no `return <value>`: its value IS the host's
             // buffer, which `result[i] = v` fills (SPEC-array-return §2.4). The backend has no
@@ -1642,6 +1671,7 @@ fn check_stmt(
                         "function '{fname}': '{name}' is immutable — declare it `let mut {name} = …` to reassign it"
                     )))
                 }
+                Binding::Loop => return Err(assigns_the_loop_variable(fname, name)),
                 Binding::Param => {
                     return Err(TypeError::new(format!(
                         "function '{fname}': cannot assign to parameter '{name}' — parameters are immutable (D16: an argument is borrowed for the call)"
@@ -1702,41 +1732,7 @@ fn check_stmt(
                      companion only the parameter has. Use the parameter directly"
                 )));
             }
-            // A local is emitted raw into the generated module and appears in no binding —
-            // measured as zero occurrences in the `.h` and the `.pas` (STATUS §4-2).
-            let targets = crate::reserved::reserving_targets_in(
-                name,
-                crate::reserved::NameScope::GeneratedModule,
-            );
-            if !targets.is_empty() {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': local '{name}' is a reserved word in {} — rename it",
-                    targets.join(", ")
-                )));
-            }
-            // Same reason as for parameters: a local shares the emitted scope with codegen's
-            // own bindings, and Rust shadowing is silent.
-            if let Some(prefix) = crate::reserved::generated_prefix(name) {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': local '{name}' starts with `{prefix}`, which the \
-                     compiler generates into the same scope — {}. Rename it.",
-                    crate::reserved::generated_prefix_reason(prefix)
-                )));
-            }
-            reject_generated_item("local", name, fname)?;
-            reject_owned_local_name(name, scope, ret, fname)?;
-            // In a fallible fn, `out_value` names the synthesized D17 out-param.
-            if fallible && name == "out_value" {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': local 'out_value' is reserved in a fallible function (it names the D17 out-param) — rename it"
-                )));
-            }
-            // No redeclaration or shadowing (DP-L2): the name must not already be in scope.
-            if scope.contains_key(name) {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': '{name}' is already in scope — no redeclaration or shadowing"
-                )));
-            }
+            check_local_name(name, scope, ret, fname, fallible)?;
             scope.insert(
                 name.clone(),
                 (
@@ -1755,6 +1751,96 @@ fn check_stmt(
             })
         }
     }
+}
+
+/// Everything a new local's NAME owes, for all three forms that bind one: `let`, `let … = try`
+/// and `for`. One function, because each form that had its own copy missed a rule at first — the
+/// try-let shadowed a parameter, and the `for` prototype accepted `match` and failed inside the
+/// generated Rust. The one rule not here is the constant's (DP-K6): constants are gone by the
+/// time a scope exists, so `fold_block` holds it.
+///
+/// A local is emitted raw into the generated module and appears in no binding — measured as
+/// zero occurrences in the `.h` and the `.pas` (STATUS §4-2).
+fn check_local_name(
+    name: &str,
+    scope: &Scope,
+    ret: IrType,
+    fname: &str,
+    fallible: bool,
+) -> Result<(), TypeError> {
+    let targets =
+        crate::reserved::reserving_targets_in(name, crate::reserved::NameScope::GeneratedModule);
+    if !targets.is_empty() {
+        return Err(TypeError::new(format!(
+            "function '{fname}': local '{name}' is a reserved word in {} — rename it",
+            targets.join(", ")
+        )));
+    }
+    // Same reason as for parameters: a local shares the emitted scope with codegen's own
+    // bindings, and Rust shadowing is silent.
+    if let Some(prefix) = crate::reserved::generated_prefix(name) {
+        return Err(TypeError::new(format!(
+            "function '{fname}': local '{name}' starts with `{prefix}`, which the compiler \
+             generates into the same scope — {}. Rename it.",
+            crate::reserved::generated_prefix_reason(prefix)
+        )));
+    }
+    reject_generated_item("local", name, fname)?;
+    reject_owned_local_name(name, scope, ret, fname)?;
+    // In a fallible fn, `out_value` names the synthesized D17 out-param.
+    if fallible && name == "out_value" {
+        return Err(TypeError::new(format!(
+            "function '{fname}': local 'out_value' is reserved in a fallible function (it names \
+             the D17 out-param) — rename it"
+        )));
+    }
+    // No redeclaration or shadowing (DP-L2): the name must not already be in scope.
+    if scope.contains_key(name) {
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{name}' is already in scope — no redeclaration or shadowing"
+        )));
+    }
+    Ok(())
+}
+
+fn assigns_the_loop_variable(fname: &str, name: &str) -> TypeError {
+    TypeError::new(format!(
+        "function '{fname}': cannot assign to '{name}' — the `for` loop moves its variable \
+         itself. To move a counter by hand, use `while`"
+    ))
+}
+
+/// A range the compiler can see runs backwards (SPEC-for-range DP-J5). It would be legal and
+/// run zero times, which for the author who meant to count down is a silent wrong answer.
+///
+/// Two cases: both bounds are known and `from > to`; or only the end is known and it is 0 or
+/// less, which is `n..0`. Equal bounds are fine — `0..TIERS` with `TIERS` set to 0 is a setting.
+/// Constants are literals by now, so they count as known.
+fn reject_backwards_range(from: &IrExpr, to: &IrExpr, fname: &str) -> Result<(), TypeError> {
+    let Some(end) = i32_literal(to) else {
+        return Ok(());
+    };
+    let what = match i32_literal(from) {
+        Some(start) if start <= end => return Ok(()),
+        Some(start) => {
+            format!("the range `{start}..{end}` runs backwards, so the loop would run zero times")
+        }
+        None if end > 0 => return Ok(()),
+        None => {
+            let range = if let IrExprKind::Var(name) = &from.kind {
+                format!("the range `{name}..{end}`")
+            } else {
+                "the range".to_string()
+            };
+            format!(
+                "{range} ends at {end}, so from any start above that it runs backwards and the \
+                 loop does nothing"
+            )
+        }
+    };
+    Err(TypeError::new(format!(
+        "function '{fname}': {what} — `for` only counts up. To count down, use `while`"
+    )))
 }
 
 /// A parameter or local may not take a name the generated Rust already has as an item — the

@@ -866,6 +866,21 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             }
             let _ = writeln!(out, "{pad}}}");
         }
+        IrStmt::For {
+            var,
+            from,
+            to,
+            body,
+        } => {
+            // A Rust range is the contract exactly: both ends read once, in order, before the
+            // first pass, and a step that never leaves i32.
+            let (from, to) = (emit_expr(from, cx), emit_expr(to, cx));
+            let _ = writeln!(out, "{pad}for {var} in ({from})..({to}) {{");
+            for st in body {
+                emit_stmt(st, indent + 1, cx, out);
+            }
+            let _ = writeln!(out, "{pad}}}");
+        }
         IrStmt::While { cond, body } => {
             // A module export may now fail to return (SPEC-while §5.1). There is nothing to
             // emit for that: no fuel counter without the VM R01 rejected, no timeout without a
@@ -1816,6 +1831,7 @@ fn uses_byte_len(module: &IrModule) -> bool {
             IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                 in_expr(cond) || in_stmts(body)
             }
+            IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
             IrStmt::Return(e)
@@ -1864,6 +1880,7 @@ fn builds_strings(module: &IrModule) -> bool {
             IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                 in_expr(cond) || in_stmts(body)
             }
+            IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
             IrStmt::Return(e)
@@ -2037,6 +2054,7 @@ fn compares_strings(module: &IrModule) -> bool {
             IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                 in_expr(cond) || in_stmts(body)
             }
+            IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
             IrStmt::Return(e)
@@ -2107,6 +2125,7 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                 in_expr(cond) || in_stmts(body)
             }
+            IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
             IrStmt::Return(e)
@@ -2181,14 +2200,20 @@ fn returns_a_span(module: &IrModule) -> bool {
         false
     }
     fn in_stmts(stmts: &[IrStmt]) -> bool {
-        stmts.iter().any(|s| {
-            if let IrStmt::If { body, .. } | IrStmt::While { body, .. } = s {
-                return in_stmts(body);
+        // Every statement is listed: this was an `if let`, which a new block statement would
+        // have walked straight past without a compile error (SPEC-for-range §6).
+        stmts.iter().any(|s| match s {
+            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
+                in_stmts(body)
             }
-            if let IrStmt::Return(e) = s {
-                return is_span_piece(e);
-            }
-            false
+            IrStmt::Return(e) => is_span_piece(e),
+            IrStmt::ResultLen(_)
+            | IrStmt::ResultSet { .. }
+            | IrStmt::Let { .. }
+            | IrStmt::Assign { .. }
+            | IrStmt::AssignOut { .. }
+            | IrStmt::TryCall { .. }
+            | IrStmt::Fail(_) => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2287,6 +2312,11 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
             match s {
                 IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                     walk_expr(cond, found);
+                    walk_stmts(body, found);
+                }
+                IrStmt::For { from, to, body, .. } => {
+                    walk_expr(from, found);
+                    walk_expr(to, found);
                     walk_stmts(body, found);
                 }
                 IrStmt::ResultLen(e) => walk_expr(e, found),
@@ -2432,6 +2462,9 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
         stmts.iter().any(|s| match s {
             IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                 in_expr(cond) || in_stmts(body, only_grouped)
+            }
+            IrStmt::For { from, to, body, .. } => {
+                in_expr(from) || in_expr(to) || in_stmts(body, only_grouped)
             }
             IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
             IrStmt::ResultLen(e)

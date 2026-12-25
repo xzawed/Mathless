@@ -19,6 +19,7 @@
 //! type      := 'f64' | 'bool' | 'i32' | 'string'
 //! block     := '{' stmt* '}'
 //! stmt      := 'if' expr block | 'while' expr block
+//!            | 'for' ident 'in' expr '..' expr block    … `for` and `in` are contextual
 //!            | 'return' expr | 'return' try_call
 //!            | 'fail' ident
 //!            | 'let' 'mut'? ident '=' (expr | try_call)
@@ -100,6 +101,11 @@ fn tree_depth(body: &[Stmt]) -> u32 {
             Node::S(s) => match s {
                 Stmt::If { cond, body } | Stmt::While { cond, body } => {
                     work.push((Node::E(cond), d + 1));
+                    work.extend(body.iter().map(|s| (Node::S(s), d + 1)));
+                }
+                Stmt::For { from, to, body, .. } => {
+                    work.push((Node::E(from), d + 1));
+                    work.push((Node::E(to), d + 1));
                     work.extend(body.iter().map(|s| (Node::S(s), d + 1)));
                 }
                 Stmt::Return(e)
@@ -221,7 +227,7 @@ impl Parser {
 
     fn enter(&mut self) -> Result<(), ParseError> {
         if self.depth >= MAX_NESTING {
-            return self.err(format!(
+            return self.err_as_written(format!(
                 "expressions and blocks may not be nested more than {MAX_NESTING} levels deep \
                  — every pass of the compiler walks the tree recursively, so a deeper one would \
                  exhaust the stack instead of producing a message like this one"
@@ -245,6 +251,21 @@ impl Parser {
     }
 
     fn err<T>(&self, msg: impl Into<String>) -> Result<T, ParseError> {
+        // `..` is a token so that a `for` can use it, and no other rule accepts one. So wherever
+        // the parser stops ON it the range is what is wrong, whichever token was expected there:
+        // `s[0..3]` would otherwise be told about a `]`.
+        if self.peek() == &Token::DotDot {
+            return self.err_as_written(
+                "a range `a..b` belongs only in the header of a loop, `for i in a..b { … }` — \
+                 cut a string with `byte_slice(s, from, to)`",
+            );
+        }
+        self.err_as_written(msg)
+    }
+
+    /// [`Self::err`] for a rule about something other than the token the parser stands on: the
+    /// message is the one given, even on a `..`.
+    fn err_as_written<T>(&self, msg: impl Into<String>) -> Result<T, ParseError> {
         // Report at the current token, or the last one (the `Eof`) if `pos` is past the end;
         // `toks` is never empty (tokenize always appends `Eof`).
         let s = self.toks.get(self.pos).or_else(|| self.toks.last());
@@ -470,7 +491,6 @@ impl Parser {
     /// ordinary names, and this only improves the message where a statement was expected.
     fn unsupported_statement(name: &str) -> Option<&'static str> {
         match name {
-            "for" | "foreach" => Some("`for` loops"),
             "else" => Some("`else` branches"),
             "break" => Some("`break` statements"),
             "continue" => Some("`continue` statements"),
@@ -745,15 +765,21 @@ impl Parser {
                 let value = self.parse_expr()?;
                 Ok(Stmt::Assign { name, value })
             }
+            // `for` is not a keyword: no other statement starts with it, so nothing else has to
+            // give the name up.
+            Token::Ident(name) if name == "for" => {
+                self.pos += 1;
+                self.parse_for()
+            }
+            Token::Ident(name) if name == "foreach" => self.err(Self::FOR_COUNTS),
             // Control flow the language does not have yet arrives here as a plain identifier,
             // so the fallback below names the token instead of the gap — the same defect the
-            // top level had (#144). `for i in 0..3` was worse still: lexing died on the `..`
-            // first, so the user heard about ranges rather than about `for`.
+            // top level had (#144).
             Token::Ident(name) if Self::unsupported_statement(name).is_some() => {
                 let gap = Self::unsupported_statement(name).expect("checked in the guard");
                 self.err(format!(
-                    "{gap} are not in Mathless yet — a statement is if, while, return, fail, \
-                     let, or an assignment"
+                    "{gap} are not in Mathless yet — a statement is if, while, for, return, \
+                     fail, let, or an assignment"
                 ))
             }
             // `result[i] = v` — write one element of an array return (SPEC-array-return §2.4).
@@ -822,9 +848,50 @@ impl Parser {
                 ))
             }
             other => self.err(format!(
-                "expected statement (if|while|return|fail|let|assignment), found {other:?}"
+                "expected statement (if|while|for|return|fail|let|assignment), found {other:?}"
             )),
         }
+    }
+
+    /// What a header that is not `for NAME in …` is told, whatever it was.
+    const FOR_COUNTS: &'static str = "a loop over a range is written `for i in 0..n { … }` — \
+         `i` takes each value from 0 up to, but not including, `n`";
+
+    /// `NAME in FROM..TO { … }`, after `for` (SPEC-for-range §2).
+    fn parse_for(&mut self) -> Result<Stmt, ParseError> {
+        if !matches!(self.peek_at(1), Token::Ident(word) if word == "in") {
+            return self.err(Self::FOR_COUNTS);
+        }
+        let var = self.ident("the name of the loop variable")?;
+        self.pos += 1; // `in`
+        let from = self.parse_expr()?;
+        if self.peek() != &Token::DotDot {
+            // `for v in xs` (DP-J6). The parser does not know whether the name is an array, so
+            // the message says when each half applies.
+            return match &from {
+                Expr::Var(name) => self.err(format!(
+                    "`for` needs a range: `for i in 0..{name} {{ … }}` counts up to, but not \
+                     including, `{name}`. If `{name}` is an array, walk its indices — \
+                     `for i in 0..len({name})`, reading `{name}[i]`"
+                )),
+                _ => self.err(Self::FOR_COUNTS),
+            };
+        }
+        self.pos += 1;
+        if self.peek() == &Token::Assign {
+            return self.err(
+                "there is no `..=` in Mathless — the end of a range is not visited, so to \
+                 include `b` write `a..b + 1`",
+            );
+        }
+        let to = self.parse_expr()?;
+        let body = self.parse_block()?;
+        Ok(Stmt::For {
+            var,
+            from,
+            to,
+            body,
+        })
     }
 
     /// `try IDENT ( args )` — the ONLY shape `try` accepts (DP-F2/DP-F3).

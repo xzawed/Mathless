@@ -114,6 +114,14 @@ pub enum Stmt {
     If { cond: Expr, body: Vec<Stmt> },
     /// `while <cond> { <body> }`. Not a terminator — the body may run zero times.
     While { cond: Expr, body: Vec<Stmt> },
+    /// `for <var> in <from>..<to> { <body> }` — `to` is not visited (SPEC-for-range). Not a
+    /// terminator either.
+    For {
+        var: String,
+        from: Expr,
+        to: Expr,
+        body: Vec<Stmt>,
+    },
     /// `return <expr>`.
     Return(Expr),
     /// `fail <CODE>` — fail with a declared error code (only in a fallible function).

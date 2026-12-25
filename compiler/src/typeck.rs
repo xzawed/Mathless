@@ -2218,7 +2218,9 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                     IrType::I32 => {
                         format!("there is no implicit conversion, write `{name}(… as f64, places)`")
                     }
-                    _ => format!("and there is no conversion from {} to f64", x.ty),
+                    IrType::F64 | IrType::Bool | IrType::Str | IrType::Array(_) => {
+                        format!("and there is no conversion from {} to f64", x.ty)
+                    }
                 };
                 return Err(TypeError::new(format!(
                     "function '{fname}': `{name}` formats an f64, found {} — {how}",

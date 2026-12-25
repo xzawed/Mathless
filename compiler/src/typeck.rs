@@ -220,48 +220,10 @@ pub fn check(module: &ast::Module) -> Result<IrModule, TypeError> {
             )));
         }
         check_results_declaration(f)?;
-        // (SPEC-export-wrappers DP-W4.) Two checks used to live here, and both have lost their reason.
-        //
-        // An internal function's name used to be emitted RAW into the generated Rust, so it
-        // needed the target's reserved words rejected (`fn match` would not parse) and the
-        // compiler's own prefixes reserved (`fn ml_floor` would collide with a helper).
-        // Since the wrapper refactor every function is emitted as `ml_fn_<name>` — no user
-        // function name reaches the generated Rust at all — so neither collision is reachable.
-        //
-        // Removing them takes a restriction AWAY. `fn match` and `fn type` are now legal, and
-        // `export fn match`, which compiled all along because the `mlx_` prefix hid it, keeps
-        // working. The same checks stay in force for PARAMETERS and LOCALS, which are still
-        // emitted raw.
-        if !f.exported {
-            // D17's error ABI is a HOST-BOUNDARY convention: an i32 status plus an
-            // `out_value` out-param appended to the *exported* signature. There is no
-            // internal calling convention for it, and DP-C1 forbids calling a fallible
-            // callee, so an internal `-> T!` is unreachable by construction. Left to
-            // codegen it lowered wrong, because a non-exported fn is emitted with
-            // `fallible = false`: `fail E` became a plain `return <code>;` — a silent
-            // wrong answer for `-> i32!`, and a rustc E0308 for the other types that
-            // reached the user only as "cargo build of generated crate failed".
-            // (Lifted by SPEC-fallible-calls DP-F3.) An internal `-> T!` used to be rejected
-            // here because DP-C1 made it uncallable, so codegen had no shape for it and
-            // lowered `fail` as a plain `return <code>` — a silent wrong answer. `try` gives
-            // it a call form and codegen gives it `Result<T, i32>`, so the ban is gone.
-            //
-            // A fallible internal function that returns a STRING is still rejected: the Q12
-            // buffer belongs to the host and only an export has one (DP-F7).
-            //
-            // With or without the `!`: asking for the `!` first cost the author a round and
-            // then refused the function anyway (measured 2026-12-25).
-            if f.ret == Type::Str {
-                return Err(TypeError::new(format!(
-                    "internal function '{}' returns a string, and only an `export fn` can — the \
-                     text is written into the host's buffer (Q12). Build it in the export's own \
-                     `return` instead: `+` joins any number of pieces, as in \
-                     `return s + \"-\" + n as string`, and an `if` with its own `return` covers \
-                     each different shape",
-                    f.name
-                )));
-            }
-        }
+        // Nothing is asked of the NAME of a function beyond that. Every function is emitted
+        // behind a prefix of the compiler's (`ml_fn_`, `mlx_`, `ml_ck_`, `ml_st_`), so
+        // `fn match` and `fn ml_floor` collide with nothing (SPEC-export-wrappers DP-W4). The
+        // checks stay in force for PARAMETERS and LOCALS, which are emitted raw.
         functions.push(f);
     }
 
@@ -538,7 +500,7 @@ fn fold_expr(e: &mut Expr, literal: &HashMap<&str, Expr>) {
             }
         }
         Expr::Number(_) | Expr::Str(_) | Expr::Int(_) | Expr::Bool(_) => {}
-        Expr::Call { args, .. } => {
+        Expr::Call { args, .. } | Expr::TryCall { args, .. } => {
             for a in args {
                 fold_expr(a, literal);
             }
@@ -707,9 +669,17 @@ fn check_results_declaration(f: &ast::Function) -> Result<(), TypeError> {
         }
         let what = match r.ty {
             Type::F64 | Type::Bool | Type::I32 => continue,
-            Type::Str => "a string",
             Type::Array(_) => "an array",
             Type::Several => "a list of results",
+            Type::Str => {
+                return Err(TypeError::new(format!(
+                    "function '{}': result '{}' is a string, and a string is returned alone — it \
+                     is not a value but a piece of the text that goes into the host's buffer. \
+                     Give it a function of its own, `fn … -> string`; the results of a function \
+                     are i32, f64 or bool",
+                    f.name, r.name
+                )));
+            }
         };
         return Err(TypeError::new(format!(
             "function '{}': result '{}' is {what}, and only an `export fn` can return one — it \
@@ -725,7 +695,9 @@ fn check_results_declaration(f: &ast::Function) -> Result<(), TypeError> {
 fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
     fn expr(e: &Expr, out: &mut Vec<String>) {
         match e {
-            Expr::Call { name, args } => {
+            // A text call is an edge like any other: a cycle through one would overflow the
+            // host's stack too.
+            Expr::Call { name, args } | Expr::TryCall { name, args } => {
                 out.push(name.clone());
                 for a in args {
                     expr(a, out);
@@ -1018,10 +990,9 @@ fn check_function(
             f.name
         )));
     }
-    // SPEC-string-return: a returned string uses the Q12 caller-allocates protocol, which
-    // means the module ALWAYS has a status to report — truncation is possible on every call.
-    // So `!` is mandatory (DP-T1): the surface's one mark for "check the status" must not
-    // come apart from the C-level `int32_t` return.
+    // SPEC-string-return: an exported string uses the Q12 caller-allocates protocol, which
+    // means the module ALWAYS has a status to report — truncation is possible on every call. So
+    // its `!` is mandatory (DP-T1), and the check below asks for it.
     // An array RETURN uses that same Q12 buffer, so it carries the same two rules for the
     // same reasons: `!` because truncation is possible on every call (DP-R2), and export-only
     // because the buffer, its capacity and the needed length are a host-boundary protocol
@@ -1051,28 +1022,16 @@ fn check_function(
         }
     }
     check_result_placement(f)?;
-    if f.ret == Type::Str {
-        if !f.fallible {
-            return Err(TypeError::new(format!(
-                "function '{}' returns `string`, so it must be declared `-> string!` — the host \
-                 supplies the buffer (Q12), and a buffer too small is reported as a negative \
-                 status, so every call returns one. Write `-> string!` and the header will \
-                 declare `int32_t mlx_{}(…, char* ml_buf, int32_t ml_cap, int32_t* ml_needed)`",
-                f.name, f.name
-            )));
-        }
-        // Export-only, exactly as `-> T!` is (DP-O5 / SPEC-calls section 5.3): D17 and the
-        // buffer triple are host-boundary conventions, and there is no internal calling
-        // convention for either. The generic fallible check above already rejects an internal
-        // `-> T!`, so this is unreachable today; it stays as a guard because the two rules
-        // have different reasons and the other one could be relaxed first.
-        if !f.exported {
-            return Err(TypeError::new(format!(
-                "function '{}' returns `string!`, which must be `export`ed — the caller-allocates \
-                 buffer protocol is a host-boundary convention with no internal counterpart",
-                f.name
-            )));
-        }
+    // An internal function has no buffer to be too small: the `!` is asked of it only for what
+    // its own body does, further down (SPEC-text-functions §2.1).
+    if f.ret == Type::Str && f.exported && !f.fallible {
+        return Err(TypeError::new(format!(
+            "function '{}' returns `string`, so it must be declared `-> string!` — the host \
+             supplies the buffer (Q12), and a buffer too small is reported as a negative \
+             status, so every call returns one. Write `-> string!` and the header will \
+             declare `int32_t mlx_{}(…, char* ml_buf, int32_t ml_cap, int32_t* ml_needed)`",
+            f.name, f.name
+        )));
     }
     let ret = ir_type(f.ret);
     let body = check_block(&f.body, &scope, ret, &f.name, f.fallible, errors, sigs)?;
@@ -1147,6 +1106,17 @@ fn check_function(
                 spelled(&f.name, sigs)
             )));
         }
+        // And about a returned piece that may have no text to give. An export never gets here
+        // with one: its `!` was asked for above.
+        if let Some(builtin) = crate::ir::piece_that_can_fail(&body) {
+            return Err(TypeError::new(format!(
+                "function '{}' returns a `{builtin}`, so it can fail — declare it `-> {}!`, and \
+                 call it with `try`. Arguments it has no answer for are reported as a reserved \
+                 negative status",
+                f.name,
+                spelled(&f.name, sigs)
+            )));
+        }
     }
 
     // Where a non-ASCII literal may sit — checked here for the same stated reason the two
@@ -1169,7 +1139,8 @@ fn check_function(
         params,
         ret,
         results: f.results.iter().map(|r| ir_type(r.ty)).collect(),
-        fallible: f.fallible,
+        // A text function runs only as part of a text that can fail, so it can (§2.3).
+        fallible: f.fallible || f.ret == Type::Str,
         exported: f.exported,
         body,
     })
@@ -1336,6 +1307,20 @@ fn unknown_function(fname: &str, callee: &str) -> TypeError {
     ))
 }
 
+/// `try` before a name this file does not declare. Three built-ins can fail and take no mark,
+/// so an author who has just written `try clock(n)` writes `try byte_slice(…)` next.
+fn unknown_tried(fname: &str, callee: &str) -> TypeError {
+    match callee {
+        LEN_BUILTIN | BYTE_LEN_BUILTIN | BYTE_SLICE_BUILTIN | FIXED_BUILTIN | GROUPED_BUILTIN => {
+            TypeError::new(format!(
+                "function '{fname}': `{callee}` is a built-in, and `try` marks only calls to \
+                 functions of this file. Drop the `try`"
+            ))
+        }
+        _ => unknown_function(fname, callee),
+    }
+}
+
 /// `try f(args)` in one of the three statement positions (SPEC-fallible-calls).
 ///
 /// Every rejection here names the fix, because the message this replaces was a dead end:
@@ -1352,13 +1337,25 @@ fn check_try_call(
     sigs: &Sigs,
 ) -> Result<IrStmt, TypeError> {
     let Some(sig) = sigs.get(callee) else {
-        return Err(unknown_function(fname, callee));
+        return Err(unknown_tried(fname, callee));
     };
     if !sig.results.is_empty() {
         return match dest {
             ast::TryDest::Return => check_call_many(None, true, callee, args, scope, fname, sigs),
             ast::TryDest::Let { .. } | ast::TryDest::Assign(_) => {
                 Err(not_one_value(callee, scope, fname, sigs))
+            }
+        };
+    }
+    // Text is not received: it is the one piece of what is returned, or it is refused.
+    if sig.ret == IrType::Str {
+        return match dest {
+            ast::TryDest::Return if ret == IrType::Str => Ok(IrStmt::Return(text_call(
+                callee, true, args, scope, fname, sigs,
+            )?)),
+            ast::TryDest::Return => Err(returns_another_type(fname, sig.ret, sigs)),
+            ast::TryDest::Let { .. } | ast::TryDest::Assign(_) => {
+                Err(text_is_a_piece(callee, fname, sigs))
             }
         };
     }
@@ -1483,21 +1480,16 @@ fn refuse_misused_try(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), Type
     Ok(())
 }
 
-/// A function that returns text or an array has no result a module function could receive,
-/// whether or not it also has `out` parameters.
+/// A function that returns text or an array has no VALUE a module function could receive,
+/// whether or not it also has `out` parameters. (Text has a place all the same, as a piece of a
+/// `return`: [`text_call`]. This is asked where the call stands anywhere else.)
 ///
 /// (DP-F5 lifted by SPEC-export-wrappers.) An exported callee as such is fine: every function
 /// has ONE body in the Rust-native shape and `export` means only "also visible outside" (DP-C3).
 fn refuse_buffer_return(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), TypeError> {
     let sig = &sigs[callee];
-    // DP-F7: the returned string is written into the host's buffer, which a callee does not
-    // have, and a string local has nowhere to live.
     if sig.ret == IrType::Str {
-        return Err(TypeError::new(format!(
-            "function '{fname}': '{callee}' returns `string!`, which cannot be `try`-called \
-             yet — the bytes go into the host's buffer, so there is nowhere for the result to \
-             land inside a module function"
-        )));
+        return Err(text_is_a_piece(callee, fname, sigs));
     }
     // The same for an ARRAY return: its elements go into the host's buffer too (Q12), and a
     // module function has no array local for them. Accepted until 2026-09-26, it failed in
@@ -1510,6 +1502,130 @@ fn refuse_buffer_return(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), Ty
         )));
     }
     Ok(())
+}
+
+/// A call to a function that returns text, standing where a text cannot (SPEC-text-functions
+/// §2.5). It shows the call itself, with the mark it needs, in the place it can have.
+fn text_is_a_piece(callee: &str, fname: &str, sigs: &Sigs) -> TypeError {
+    let sig = &sigs[callee];
+    if !sig.outs.is_empty() {
+        return text_with_outs(callee, fname);
+    }
+    let marker = if sig.fallible { "try " } else { "" };
+    TypeError::new(format!(
+        "function '{fname}': '{callee}' returns text, and a module has nowhere to keep one — a \
+         call to it is a piece of what is returned, alone or joined with `+`, in a function that \
+         returns a string: `return {marker}{callee}(…)`, or `return \"…\" + {marker}{callee}(…)`"
+    ))
+}
+
+fn text_with_outs(callee: &str, fname: &str) -> TypeError {
+    TypeError::new(format!(
+        "function '{fname}': '{callee}' returns text and has `out` parameters as well, so only a \
+         host can call it — inside the module its text is a piece of a `return`, and a `return` \
+         has nowhere to receive the rest. Move the text into an internal `fn … -> string!` that \
+         both of them call"
+    ))
+}
+
+/// `[try] f(args)` as a piece of a returned text (SPEC-text-functions §2.2).
+fn text_call(
+    callee: &str,
+    tried: bool,
+    args: &[Expr],
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<IrExpr, TypeError> {
+    let sig = &sigs[callee];
+    if !sig.outs.is_empty() {
+        return Err(text_with_outs(callee, fname));
+    }
+    if tried {
+        refuse_misused_try(callee, fname, sigs)?;
+    } else if sig.fallible {
+        // Both marks at once: told only about the first, the author meets the second next.
+        let own = if sigs[fname].fallible {
+            String::new()
+        } else {
+            format!(", and declare '{fname}' `-> string!` so the failure can leave")
+        };
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{callee}' can fail, and each piece that can is marked where it \
+             stands — write `try {callee}(…)`{own}"
+        )));
+    }
+    Ok(IrExpr {
+        ty: IrType::Str,
+        kind: IrExprKind::TextCall {
+            name: callee.to_string(),
+            args: check_args(args, callee, scope, fname, sigs)?,
+        },
+    })
+}
+
+/// The expression of a `return` in a function that returns text: a `+` chain whose pieces may
+/// be text calls. This walk IS the rule of where such a call may stand — everything that is
+/// neither a `+` nor a text call goes to [`check_expr`], which refuses one at any depth.
+fn check_text(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExpr, TypeError> {
+    let is_text = |name: &str| sigs.get(name).is_some_and(|sig| sig.ret == IrType::Str);
+    match e {
+        Expr::Call { name, args } if is_text(name) => {
+            text_call(name, false, args, scope, fname, sigs)
+        }
+        Expr::TryCall { name, args } if is_text(name) => {
+            text_call(name, true, args, scope, fname, sigs)
+        }
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            let lhs = check_text(lhs, scope, fname, sigs)?;
+            let rhs = check_text(rhs, scope, fname, sigs)?;
+            let (op, ty) = check_binop(BinOp::Add, lhs.ty, rhs.ty, fname)?;
+            Ok(IrExpr {
+                ty,
+                kind: IrExprKind::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+            })
+        }
+        Expr::Number(_)
+        | Expr::Str(_)
+        | Expr::Int(_)
+        | Expr::Bool(_)
+        | Expr::Var(_)
+        | Expr::Call { .. }
+        | Expr::TryCall { .. }
+        | Expr::Unary { .. }
+        | Expr::Cast { .. }
+        | Expr::Binary { .. }
+        | Expr::Index { .. } => check_expr(e, scope, fname, sigs),
+    }
+}
+
+/// `try f(…)` inside a larger expression, where it is not a piece of a returned text. The
+/// mistakes that are wrong in any position come first, in the words they have elsewhere.
+fn misplaced_try(callee: &str, scope: &Scope, fname: &str, sigs: &Sigs) -> TypeError {
+    let Some(sig) = sigs.get(callee) else {
+        return unknown_tried(fname, callee);
+    };
+    if !sig.results.is_empty() {
+        return not_one_value(callee, scope, fname, sigs);
+    }
+    let wrong_anywhere = refuse_buffer_return(callee, fname, sigs)
+        .and_then(|()| refuse_misused_try(callee, fname, sigs));
+    if let Err(e) = wrong_anywhere {
+        return e;
+    }
+    TypeError::new(format!(
+        "function '{fname}': '{callee}' can fail, and a value that can is received before it is \
+         used — write `let x = try {callee}(…)` first, and `x` here. Inside a larger expression \
+         `try` marks only a piece of a returned text"
+    ))
 }
 
 /// The arguments of a call, whichever form it stands in.
@@ -2043,8 +2159,16 @@ fn check_stmt(
                 if sigs.get(name).is_some_and(|sig| !sig.results.is_empty()) {
                     return check_call_many(None, false, name, args, scope, fname, sigs);
                 }
+                let text = sigs.get(name).is_some_and(|sig| sig.ret == IrType::Str);
+                if text && ret != IrType::Str {
+                    return Err(returns_another_type(fname, IrType::Str, sigs));
+                }
             }
-            let e = check_expr(e, scope, fname, sigs)?;
+            let e = if ret == IrType::Str {
+                check_text(e, scope, fname, sigs)?
+            } else {
+                check_expr(e, scope, fname, sigs)?
+            };
             if e.ty != ret {
                 return Err(returns_another_type(fname, e.ty, sigs));
             }
@@ -2080,12 +2204,15 @@ fn check_stmt(
                         // appear in — and unlike one, it does not produce any bytes of its
                         // own, so DP-S2 stays exactly as narrow as DP-K9 left it.
                         | IrExprKind::ByteSlice { .. }
+                        // And a text function's text, which its callee writes there
+                        // (SPEC-text-functions).
+                        | IrExprKind::TextCall { .. }
                 )
             {
                 return Err(TypeError::new(format!(
                     "function '{fname}': a returned string must be a literal, a `string` \
-                     parameter, a `{BYTE_SLICE_BUILTIN}` of one, or a concatenation of those \
-                     and `i32 as string`"
+                     parameter, a `{BYTE_SLICE_BUILTIN}` of one, a call to a function that \
+                     returns text, or a concatenation of those and `i32 as string`"
                 )));
             }
             Ok(IrStmt::Return(e))
@@ -2173,10 +2300,11 @@ fn check_stmt(
             if value.ty == IrType::Str {
                 return Err(TypeError::new(format!(
                     "function '{fname}': local '{name}' would be a `string`, which is not \
-                     supported — a string can be a parameter or a `-> string!` return, but \
+                     supported — a string can be a parameter or what a function returns, but \
                      there is nowhere for a local to live (the module has no allocator). \
                      Compare it in place, or write the whole text in the `return`, where `+` \
-                     joins any number of pieces"
+                     joins any number of pieces — a piece needed in several places can be a \
+                     function of its own, `fn … -> string`"
                 )));
             }
             // An array is a parameter only (SPEC-array-input §2.1): it arrives as a pointer plus
@@ -2410,6 +2538,8 @@ fn is_built_string(e: &IrExpr) -> bool {
         // Pieces appended into the caller's buffer, and the digits of `n as string` — both
         // are bytes this module produces.
         IrExprKind::Concat(_) | IrExprKind::Cast { .. } => true,
+        // Bytes the callee appends there. No pointer to them is ever handed back.
+        IrExprKind::TextCall { .. } => true,
         // Digits this module renders, exactly like `n as string`: they exist only while they
         // are written into the caller's buffer.
         IrExprKind::Fixed { .. } => true,
@@ -2446,8 +2576,8 @@ fn is_built_string(e: &IrExpr) -> bool {
             | IrBinOp::Or => false,
         },
         // A literal and a `string` parameter/local are bytes the module BORROWS — from its
-        // own image or from the host — so they outlive the call and need no buffer. A call
-        // returning `string!` is not an expression: it goes through `try` (SPEC-string-return).
+        // own image or from the host — so they outlive the call and need no buffer. (`Call` is
+        // never `Str`: a call that returns text is a `TextCall`.)
         IrExprKind::ConstStr(_)
         | IrExprKind::Var(_)
         | IrExprKind::Call { .. }
@@ -2888,6 +3018,7 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 },
             })
         }
+        Expr::TryCall { name, .. } => Err(misplaced_try(name, scope, fname, sigs)),
         Expr::Call { name, args } => {
             let Some(sig) = sigs.get(name) else {
                 return Err(unknown_function(fname, name));
@@ -2895,13 +3026,15 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             if !sig.results.is_empty() {
                 return Err(not_one_value(name, scope, fname, sigs));
             }
+            // Before the mark: with it or without, neither of the two is a value.
+            refuse_buffer_return(name, fname, sigs)?;
             // A fallible callee lowers to `int32 status` + an out-param, so it is not a value
             // and cannot sit in an expression (DP-C1).
             if sig.fallible {
                 return Err(TypeError::new(format!(
                     "function '{fname}': '{name}' is fallible (`-> T!`) — call it with `try`, \
-                     as in `let x = try {name}(…)`, so its failure propagates. `try` is a \
-                     statement form and cannot appear inside a larger expression"
+                     as in `let x = try {name}(…)`, so its failure propagates. The value is \
+                     received first: `try {name}(…)` cannot stand inside a larger expression"
                 )));
             }
             Ok(IrExpr {

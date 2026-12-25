@@ -75,14 +75,13 @@ pub struct NamedResult {
 pub enum Type {
     /// `string` — a NUL-terminated byte sequence that the module never owns.
     ///
-    /// Legal in a **parameter** (borrowed from the host, D16) and in a **`-> string!`
-    /// return**, where the bytes go into the host's own buffer under the Q12 protocol
-    /// (SPEC-string-return). The `!` is not optional there: a buffer too small is reported as
-    /// a status, so every such call has one.
+    /// Legal in a **parameter** (borrowed from the host, D16) and as a **return**. An export
+    /// writes the bytes into the host's own buffer under the Q12 protocol, so its `!` is not
+    /// optional (SPEC-string-return); an internal function's text is a piece of the text that
+    /// calls it (SPEC-text-functions).
     ///
-    /// Still NOT a local and not an `out` — both would ask where the bytes live, and the
-    /// module has no allocator. This doc said "**Parameter position only**" until the return
-    /// slice landed and did not move with it.
+    /// NOT a local and not an `out`: both would ask where the bytes live, and the module has no
+    /// allocator.
     Str,
     F64,
     Bool,
@@ -172,11 +171,9 @@ pub enum Stmt {
     ResultSet { index: Expr, value: Expr },
     /// `<dest> = try <callee>(<args>)` — call a fallible function, propagating its status.
     ///
-    /// Deliberately a STATEMENT and not an expression (DP-F2). There is no try-call node in
-    /// [`Expr`], so `1 + try f(x)`, `f(try g(x))` and `if try f(x)` are unrepresentable rather
-    /// than merely rejected — which is what keeps two measured hazards out of reach: the i32
-    /// division guard evaluates its RIGHT operand first, and hoisting a prelude out of a `&&`
-    /// condition would evaluate the right operand unconditionally.
+    /// A STATEMENT and not an expression (DP-F2): a number or a bool that can fail is received
+    /// before it is used. The one place `try` stands inside an expression is in front of a call
+    /// that is a piece of a returned text, [`Expr::TryCall`]; the typechecker refuses the rest.
     TryCall {
         dest: TryDest,
         callee: String,
@@ -225,6 +222,13 @@ pub enum Expr {
     Var(String),
     /// `NAME(arg, …)` — a call to another function in this module.
     Call {
+        name: String,
+        args: Vec<Expr>,
+    },
+    /// `try NAME(arg, …)` inside a larger expression. Legal only as a piece of a returned text
+    /// (SPEC-text-functions DP-AA2). Alone after `return`, `let x =` or `x =` it is
+    /// [`Stmt::TryCall`] and never this node: the parser turns one into the other.
+    TryCall {
         name: String,
         args: Vec<Expr>,
     },

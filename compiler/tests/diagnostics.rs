@@ -341,8 +341,9 @@ fn no_diagnostic_leaks_a_newline_or_source_indentation() {
         "error E = 1
 fn g(x: i32, out t: i32) -> i32! { t = 1 fail E }
 export fn f(x: i32) -> i32! { let y = try g(x) return y }",
-        "fn g(s: string) -> string! { return s }
-export fn f(s: string) -> string! { return try g(s) }",
+        "fn g(s: string) -> string! { return byte_slice(s, 0, 1) }
+export fn f(s: string) -> bool! { return try g(s) == \"a\" }",
+        "export fn f(s: string) -> string! { return s + try byte_slice(s, 0, 1) }",
         "error E = 1\nfn g(x: i32) -> i32! { fail E }\nexport fn f(x: i32) -> i32! { let y = g(x) return y }",
         "error E = 1\nfn g(x: i32) -> i32! { fail E }\nexport fn f(x: i32) -> i32! { let y = try g(x, 1) return y }",
         "fn g() -> i32 { return g() }\nexport fn f() -> i32 { return 0 }",
@@ -707,18 +708,15 @@ fn a_refusal_says_what_to_write_instead() {
             "indexing a string",
         ),
         (
-            "fn pad(n: i32) -> string! { return n as string }\n\
-             export fn f(n: i32) -> string! { return n as string }",
-            &["`return`", "`+`"][..],
-            "a helper that returns text",
+            "fn pad(n: i32) -> string { return n as string }\n\
+             export fn f(n: i32) -> string! { let t = pad(n) return \"#\" + t }",
+            &["`return pad(…)`", "`+`"][..],
+            "a local for the text of a helper",
         ),
         (
-            // The same helper without the `!`. It used to be told to add one, and only then
-            // that an internal function cannot return a string at all.
-            "fn pad(n: i32) -> string { return n as string }\n\
-             export fn f(n: i32) -> string! { return n as string }",
-            &["internal", "`return`", "`+`"][..],
-            "a helper that returns text, without the `!`",
+            "export fn f(s: string) -> string! { let t = byte_slice(s, 0, 2) return t + t }",
+            &["`return`", "`+`", "`fn … -> string`"][..],
+            "a local for a piece that is needed twice",
         ),
         (
             "export fn f(s: string) -> string! { let t = s + \"x\" return t }",

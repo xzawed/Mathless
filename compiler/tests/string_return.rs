@@ -84,14 +84,14 @@ fn a_bare_string_return_is_still_rejected_and_names_the_fix() {
 }
 
 #[test]
-fn an_internal_function_may_not_return_a_string() {
-    // Same reason `-> T!` is export-only (DP-O5): D17 is a host-boundary convention and
-    // there is no internal calling convention for the buffer triple.
-    let msg = err_of(
+fn an_internal_function_that_returns_a_string_has_no_buffer_triple() {
+    // It has nobody to give it one: the text is a piece of an export's (SPEC-text-functions).
+    let rust = compile_to_rust(
         "fn helper(s: string) -> string! { return s }\n\
          export fn f(s: string) -> bool { return true }",
-    );
-    assert!(msg.contains("export"), "{msg}");
+    )
+    .expect("compile");
+    assert!(!rust.contains("ml_needed"), "{rust}");
 }
 
 #[test]

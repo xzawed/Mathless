@@ -99,6 +99,9 @@ pub struct IrFunction {
     /// names end in typecheck: nothing after it reads them.
     pub results: Vec<IrType>,
     /// Fallible (`-> T!`): lowers to `int32 status` return + a `*mut T` out-param (D17).
+    ///
+    /// Also `true` for an internal `-> string` without the `!`: it runs only for the sake of a
+    /// text that is fallible, so an i32 overflow in it is `-3` (SPEC-text-functions §2.3).
     pub fallible: bool,
     /// Exported to hosts. Internal functions are emitted as plain Rust functions, so they
     /// stay out of the export table and out of the generated bindings.
@@ -284,6 +287,18 @@ pub enum IrExprKind {
         name: String,
         args: Vec<IrExpr>,
     },
+    /// A call to a function that returns text, as a piece of the text being returned
+    /// (SPEC-text-functions §2.2). Always the whole expression of a [`IrStmt::Return`] or a
+    /// direct piece of its [`Concat`](IrExprKind::Concat).
+    ///
+    /// A BUILT string and not a value: the callee appends its bytes to the caller's buffer. It
+    /// is run once to count and once to write, and the counting run meets every failure first,
+    /// so a status that leaves the function always leaves before a byte is written. The `try`
+    /// of the surface is not recorded: whether the callee can fail is the callee's to say.
+    TextCall {
+        name: String,
+        args: Vec<IrExpr>,
+    },
     Unary {
         op: IrUnOp,
         operand: Box<IrExpr>,
@@ -424,9 +439,9 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
             // and `fixed(x, xs[i])` hides one in the place count.
             IrExprKind::Fixed { x, places, .. } => in_expr(x).or_else(|| in_expr(places)),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs).or_else(|| in_expr(rhs)),
-            IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => {
-                args.iter().find_map(in_expr)
-            }
+            IrExprKind::Call { args, .. }
+            | IrExprKind::TextCall { args, .. }
+            | IrExprKind::Concat(args) => args.iter().find_map(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
@@ -517,7 +532,10 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
             IrExprKind::Binary { lhs, rhs, .. } => {
                 in_expr(lhs, false).or_else(|| in_expr(rhs, false))
             }
-            IrExprKind::Call { args, .. } => args.iter().find_map(|a| in_expr(a, false)),
+            // What a text function returns is written out, but what it is GIVEN it may compare.
+            IrExprKind::Call { args, .. } | IrExprKind::TextCall { args, .. } => {
+                args.iter().find_map(|a| in_expr(a, false))
+            }
             // These two INHERIT rather than reset. No `ConstStr` can reach either today — a
             // cast's operand is an `i32` and a negation's is numeric — so it makes no
             // difference to any program that compiles. It is written this way because the
@@ -598,7 +616,9 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
-            IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
+            IrExprKind::Call { args, .. }
+            | IrExprKind::TextCall { args, .. }
+            | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
@@ -667,7 +687,9 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
             IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
-            IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
+            IrExprKind::Call { args, .. }
+            | IrExprKind::TextCall { args, .. }
+            | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
@@ -701,7 +723,8 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
 ///
 /// These are the only calls to INFALLIBLE functions: calling a fallible one takes a `try`
 /// statement, whose callee is not listed here — but whose arguments are walked, because a
-/// helper call can sit inside them. Built-in rounders are `Call`s too; they name no module
+/// helper call can sit inside them. A text call is the same: every text function counts as
+/// fallible ([`IrFunction::fallible`]). Built-in rounders are `Call`s too; they name no module
 /// function, so a lookup by name simply misses them.
 pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
     fn in_expr<'a>(e: &'a IrExpr, out: &mut Vec<&'a str>) {
@@ -710,7 +733,9 @@ pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
                 out.push(name.as_str());
                 args.iter().for_each(|a| in_expr(a, out));
             }
-            IrExprKind::Concat(args) => args.iter().for_each(|a| in_expr(a, out)),
+            IrExprKind::TextCall { args, .. } | IrExprKind::Concat(args) => {
+                args.iter().for_each(|a| in_expr(a, out))
+            }
             IrExprKind::Binary { lhs, rhs, .. } => {
                 in_expr(lhs, out);
                 in_expr(rhs, out);
@@ -961,7 +986,11 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             // cannot carry a literal's bytes out however its children are written.
             IrExprKind::Fixed { x, places, .. } => in_expr(x, false) || in_expr(places, false),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs, false) || in_expr(rhs, false),
-            IrExprKind::Call { args, .. } => args.iter().any(|a| in_expr(a, false)),
+            // The callee's own `return` is walked with the callee, so what a text function
+            // writes is counted there.
+            IrExprKind::Call { args, .. } | IrExprKind::TextCall { args, .. } => {
+                args.iter().any(|a| in_expr(a, false))
+            }
             IrExprKind::Index { index, .. } => in_expr(index, false),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
@@ -998,8 +1027,9 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
     module.functions.iter().any(|f| in_stmts(&f.body))
 }
 
-/// Only an EQUALITY whose operand is a span counts. A span in a `return` does not: that is
-/// the string-return path, which is `-> string!` by construction.
+/// Only an EQUALITY whose operand is a span counts. A span in a `return` is a text's business:
+/// an export that returns text is `!` whatever it does, and for an internal function
+/// [`piece_that_can_fail`] asks.
 pub fn compares_a_span(body: &[IrStmt]) -> bool {
     fn in_expr(e: &IrExpr) -> bool {
         match &e.kind {
@@ -1020,7 +1050,9 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
             // signature rather than about the node.
             IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             IrExprKind::Index { index, .. } => in_expr(index),
-            IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
+            IrExprKind::Call { args, .. }
+            | IrExprKind::TextCall { args, .. }
+            | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
@@ -1045,6 +1077,86 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
         }
         IrStmt::Fail(_) => false,
     })
+}
+
+/// The expressions this body returns, wherever the `return` stands.
+fn returned(body: &[IrStmt]) -> Vec<&IrExpr> {
+    let mut out = Vec::new();
+    for s in body {
+        match s {
+            IrStmt::Return(e) => out.push(e),
+            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
+                out.extend(returned(body))
+            }
+            IrStmt::ResultLen(_)
+            | IrStmt::ResultSet { .. }
+            | IrStmt::Let { .. }
+            | IrStmt::Assign { .. }
+            | IrStmt::AssignOut { .. }
+            | IrStmt::TryCall { .. }
+            | IrStmt::CallMany { .. }
+            | IrStmt::ReturnMany(_)
+            | IrStmt::Fail(_) => {}
+        }
+    }
+    out
+}
+
+impl IrExpr {
+    /// The pieces of a returned text, in source order. A text that is not a concatenation is
+    /// its own only piece.
+    pub fn pieces(&self) -> &[IrExpr] {
+        if let IrExprKind::Concat(pieces) = &self.kind {
+            return pieces;
+        }
+        core::slice::from_ref(self)
+    }
+}
+
+/// The text functions this body calls, in order, with repeats (SPEC-text-functions). A text
+/// call stands nowhere but among the pieces of a `return`, so nothing else is looked at.
+pub fn text_callees(body: &[IrStmt]) -> Vec<&str> {
+    let mut out = Vec::new();
+    for piece in returned(body).into_iter().flat_map(IrExpr::pieces) {
+        if let IrExprKind::TextCall { name, .. } = &piece.kind {
+            out.push(name.as_str());
+        }
+    }
+    out
+}
+
+/// The built-in whose text this body returns and which may have none to give: `byte_slice`,
+/// `fixed` or `grouped`. A function that returns one of them needs a `!` for the reason one that
+/// reads an array does (SPEC-text-functions §2.1).
+pub fn piece_that_can_fail(body: &[IrStmt]) -> Option<&'static str> {
+    returned(body)
+        .into_iter()
+        .flat_map(IrExpr::pieces)
+        .find_map(|piece| match &piece.kind {
+            IrExprKind::ByteSlice { .. } => Some(crate::typeck::BYTE_SLICE_BUILTIN),
+            IrExprKind::Fixed { grouped, .. } => Some(if *grouped {
+                crate::typeck::GROUPED_BUILTIN
+            } else {
+                crate::typeck::FIXED_BUILTIN
+            }),
+            // A callee that can fail is written with `try`, which the call itself is checked
+            // for; an i32 overflow asks for no mark in any helper. And a numeric operand is
+            // `first_index`'s and `compares_a_span`'s to walk.
+            IrExprKind::TextCall { .. }
+            | IrExprKind::Cast { .. }
+            | IrExprKind::ConstStr(_)
+            | IrExprKind::Var(_)
+            | IrExprKind::Concat(_)
+            | IrExprKind::Call { .. }
+            | IrExprKind::Index { .. }
+            | IrExprKind::Len { .. }
+            | IrExprKind::ByteLen(_)
+            | IrExprKind::ConstF64(_)
+            | IrExprKind::ConstI32(_)
+            | IrExprKind::ConstBool(_)
+            | IrExprKind::Unary { .. }
+            | IrExprKind::Binary { .. } => None,
+        })
 }
 
 /// Whether a statement list is guaranteed to exit the function: its last statement is a

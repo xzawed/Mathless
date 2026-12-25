@@ -4,9 +4,10 @@
 //! declared, and an exported one could not be called. This slice adds `try` and lifts both.
 //!
 //! The load-bearing part is the POSITION restriction. `try` is a statement form, never an
-//! expression, and that is what keeps two measured hazards unreachable rather than merely
+//! expression, and that is what kept two measured hazards unreachable rather than merely
 //! tested — the `i32` division guard evaluates its right operand first, and hoisting a
-//! prelude out of a `&&` condition would evaluate the right operand unconditionally.
+//! prelude out of a `&&` condition would evaluate the right operand unconditionally. The one
+//! exception came later: a piece of a returned text (`text_functions.rs`).
 //!
 //! The values are measured against a loaded module in `hosts/rust-oracle/tests/fallible_calls.rs`.
 
@@ -104,9 +105,8 @@ fn a_non_fallible_caller_is_rejected() {
 
 #[test]
 fn try_may_not_appear_inside_an_expression() {
-    // DP-F2, and the reason the slice is shaped this way. Each of these is rejected by the
-    // PARSER: there is no try-call expression node in the AST, so they are unrepresentable
-    // rather than merely refused.
+    // DP-F2, and the reason the slice is shaped this way. The typechecker refuses each of these,
+    // and says how to receive the value first (`text_functions.rs` reads the message).
     const PRELUDE: &str = "error E = 1\nfn g(x: i32) -> i32! { if x < 0 { fail E } return x }\n";
     for tail in [
         "export fn f(x: i32) -> i32! { let y = 1 + try g(x) return y }",
@@ -166,17 +166,6 @@ fn an_exported_callee_may_now_be_try_called() {
         rust.contains(r#"pub extern "C" fn mlx_g("#),
         "...and the export still exists for the host:\n{rust}"
     );
-}
-
-#[test]
-fn a_string_returning_callee_may_not_be_try_called_yet() {
-    // DP-F7: the returned string has nowhere to land — string locals are rejected, and
-    // `return try g(x)` would violate DP-T5's literal-or-parameter rule.
-    let msg = err_of(
-        "fn g(s: string) -> string! { return s }\n\
-         export fn f(s: string) -> string! { return try g(s) }",
-    );
-    assert!(!msg.is_empty(), "must be rejected");
 }
 
 #[test]

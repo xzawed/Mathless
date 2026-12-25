@@ -253,22 +253,20 @@ fn the_marker_of_a_call_that_can_fail_is_checked_both_ways() {
 }
 
 #[test]
-fn a_function_that_returns_text_or_an_array_is_still_not_called() {
-    let callee = "export fn t(n: i32, out k: i32) -> string! { k = n return \"a\" }\n\
-                  export fn r(n: i32, out k: i32) -> [i32]! { result n k = n }\n";
-    for call in ["t(n)", "r(n)"] {
-        for stmt in [
-            format!("let (a, b) = try {call}"),
-            format!("let a = try {call}"),
-            format!("return try {call}"),
-        ] {
-            let msg = refusal(&format!(
-                "{callee}export fn f(n: i32) -> i32! {{ {stmt} return 1 }}"
-            ));
-            says(&msg, &["host's buffer"]);
-            // It must not send the author to a form that is refused as well.
-            assert!(!msg.contains("let ("), "{stmt}: {msg}");
-        }
+fn a_function_that_returns_an_array_is_still_not_called() {
+    let callee = "export fn r(n: i32, out k: i32) -> [i32]! { result n k = n }\n";
+    for stmt in [
+        "let (a, b) = try r(n)",
+        "let a = try r(n)",
+        "let a = r(n)",
+        "return try r(n)",
+    ] {
+        let msg = refusal(&format!(
+            "{callee}export fn f(n: i32) -> i32! {{ {stmt} return 1 }}"
+        ));
+        says(&msg, &["host's buffer"]);
+        // It must not send the author to a form that is refused as well.
+        assert!(!msg.contains("`let "), "{stmt}: {msg}");
     }
 }
 

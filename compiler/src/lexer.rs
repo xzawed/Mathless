@@ -79,6 +79,61 @@ pub enum Token {
 }
 
 impl Token {
+    /// This token as a message shows it: the author's own text, in backticks. No wildcard, so a
+    /// new token has to say how it is written instead of showing its variant name.
+    pub fn shown(&self) -> String {
+        let text = match self {
+            Token::Eof => return "the end of the file".to_string(),
+            // It can be any length, so it is described rather than repeated.
+            Token::Str(_) => return "a string literal".to_string(),
+            Token::Int(i) => return format!("`{i}`"),
+            // Plain `{x}` prints `2.0` as `2`, which is the other type.
+            Token::Number(x) if x.fract() == 0.0 => return format!("`{x:.1}`"),
+            Token::Number(x) => return format!("`{x}`"),
+            Token::Ident(name) => name.as_str(),
+            Token::Export => "export",
+            Token::Fn => "fn",
+            Token::If => "if",
+            Token::Return => "return",
+            Token::True => "true",
+            Token::False => "false",
+            Token::Error => "error",
+            Token::Fail => "fail",
+            Token::Try => "try",
+            Token::Let => "let",
+            Token::Mut => "mut",
+            Token::Out => "out",
+            Token::While => "while",
+            Token::As => "as",
+            Token::Arrow => "->",
+            Token::LParen => "(",
+            Token::RParen => ")",
+            Token::LBrace => "{",
+            Token::RBrace => "}",
+            Token::Comma => ",",
+            Token::Colon => ":",
+            Token::LBracket => "[",
+            Token::RBracket => "]",
+            Token::Assign => "=",
+            Token::Bang => "!",
+            Token::Plus => "+",
+            Token::Minus => "-",
+            Token::Star => "*",
+            Token::Slash => "/",
+            Token::Percent => "%",
+            Token::DotDot => "..",
+            Token::Lt => "<",
+            Token::Gt => ">",
+            Token::Le => "<=",
+            Token::Ge => ">=",
+            Token::EqEq => "==",
+            Token::Ne => "!=",
+            Token::AndAnd => "&&",
+            Token::OrOr => "||",
+        };
+        format!("`{text}`")
+    }
+
     /// The surface spelling, if this token is a keyword. Lets the parser say "`mut` is a
     /// keyword" instead of dumping the `Debug` variant name at the user.
     pub fn keyword_text(&self) -> Option<&'static str> {

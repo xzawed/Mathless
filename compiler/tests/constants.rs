@@ -213,7 +213,7 @@ fn the_item_after_a_constant_answers_for_itself() {
             "struct declarations are not in Mathless yet",
         ),
         ("import fn log(x: i32)", "imports are not in Mathless yet"),
-        ("let b = 2", "found Let"),
+        ("let b = 2", "found `let`"),
     ] {
         let src = format!("const A = 1\n{next}\nexport fn f() -> i32 {{ return A }}");
         let e = refused(&src);

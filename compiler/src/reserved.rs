@@ -6,9 +6,10 @@
 //! check that protects all backends (WBS hardening).
 //!
 //! **Function** names are safe without this check: every function body is emitted as
-//! `ml_fn_<name>` (SPEC-export-wrappers DP-W4, #101), its export adapter as `mlx_<name>`, and a
-//! checked copy as `ml_ck_<name>` (SPEC-helper-check-propagation DP-P7) — prefixes no parameter
-//! or local may take (see [`generated_prefix`]).
+//! `ml_fn_<name>` (SPEC-export-wrappers DP-W4, #101), its export adapter as `mlx_<name>`, a
+//! checked copy as `ml_ck_<name>` (SPEC-helper-check-propagation DP-P7), and the writer of a text
+//! as `ml_st_<name>` (SPEC-text-functions) — prefixes no parameter or local may take (see
+//! [`generated_prefix`]).
 //!
 //! Target keywords are only half the problem. codegen also injects its OWN identifiers into
 //! the same emitted scope, and those need reserving as well — see [`generated_prefix`].

@@ -64,6 +64,7 @@
 #include "quote.h"
 #include "receipt.h"
 #include "cart.h"
+#include "parcel.h"
 #include "basket.h"
 #include "schedule.h"
 #include "allocate.h"
@@ -163,6 +164,10 @@ typedef int32_t (*int_to_str_fn)(int32_t, char *, int32_t, int32_t *);
 typedef int32_t (*two_i32_fallible_fn)(int32_t, int32_t, int32_t *);
 typedef int32_t (*cart_label_fn)(int32_t, int32_t, char *, int32_t, int32_t *);
 typedef int32_t (*cart_parts_fn)(int32_t, int32_t, int32_t *, int32_t *);
+/* parcel.mls: the text functions of the module do not reach this file either
+   (SPEC-text-functions 2.6); window and receipt have cart_label's shape. */
+typedef int32_t (*parcel_notice_fn)(const char *, int32_t, int32_t, int32_t, char *, int32_t,
+                                    int32_t *);
 /* shapes.mls: the nine export shapes a wrong adapter reproduces without complaint. Their
    header was included here from N1 onward and none of them was ever CALLED by a C host - the
    values lived only behind hand-written transmutes in the Rust oracle, which is the emitter's
@@ -303,6 +308,12 @@ _Static_assert(_Generic(&mlx_cart_label, cart_label_fn: 1, default: 0),
                "generated mlx_cart_label signature changed");
 _Static_assert(_Generic(&mlx_cart_parts, cart_parts_fn: 1, default: 0),
                "generated mlx_cart_parts signature changed");
+_Static_assert(_Generic(&mlx_parcel_window, cart_label_fn: 1, default: 0),
+               "generated mlx_parcel_window signature changed");
+_Static_assert(_Generic(&mlx_parcel_receipt, cart_label_fn: 1, default: 0),
+               "generated mlx_parcel_receipt signature changed");
+_Static_assert(_Generic(&mlx_parcel_notice, parcel_notice_fn: 1, default: 0),
+               "generated mlx_parcel_notice signature changed");
 
 static int failures = 0;
 
@@ -1164,6 +1175,60 @@ int main(int argc, char **argv) {
         }
     }
     FreeLibrary(ct);
+
+    /* --- parcel.dll: internal functions that return text (SPEC-text-functions) ---
+     * One sentence is written by five functions of the module, into one buffer: this one. */
+    HMODULE pa = load(dir, "parcel.dll", expected_abi, ML_PARCEL_IFACE_HASH);
+    if (pa == NULL) {
+        return 1;
+    }
+    {
+        cart_label_fn window = (cart_label_fn)sym(pa, "mlx_parcel_window");
+        cart_label_fn paid = (cart_label_fn)sym(pa, "mlx_parcel_receipt");
+        parcel_notice_fn notice = (parcel_notice_fn)sym(pa, "mlx_parcel_notice");
+        if (window && paid && notice) {
+            char b[64];
+            int32_t need = -1;
+            memset(b, 'Z', sizeof b);
+            check(window(545, 1110, b, (int32_t)sizeof b, &need) == 0 &&
+                      strcmp(b, "09:05-18:30") == 0 && need == 12 && b[12] == 'Z',
+                  "parcel_window(545, 1110) is \"09:05-18:30\" and nothing past its NUL");
+            /* The export the host has just called, called by the module. The bytes of the
+               currency are UTF-8, so they are not spelled here. */
+            memset(b, 'Z', sizeof b);
+            check(notice("Kim", 700, 545, 1110, b, (int32_t)sizeof b, &need) == 0 &&
+                      strncmp(b, "Kim 09:05-18:30 (3,500", 22) == 0 &&
+                      need == (int32_t)strlen(b) + 1 && b[need] == 'Z',
+                  "parcel_notice joins the pieces of five functions in order");
+
+            /* Q12 with a length no single function knows: the probe, one byte short, exact. */
+            int32_t probed = -1;
+            check(notice("Kim", 700, 545, 1110, NULL, 0, &probed) == ML_ST_INSUFFICIENT_BUFFER &&
+                      probed == need,
+                  "a NULL probe tells the whole length");
+            memset(b, 'Z', sizeof b);
+            check(notice("Kim", 700, 545, 1110, b, need - 1, &probed) ==
+                          ML_ST_INSUFFICIENT_BUFFER &&
+                      probed == need && b[0] == 'Z' && b[need - 2] == 'Z',
+                  "one byte short writes nothing");
+            check(notice("Kim", 700, 545, 1110, b, need, &probed) == 0 && probed == need &&
+                      b[need - 1] == '\0' && b[need] == 'Z',
+                  "the exact length succeeds");
+
+            /* The last piece of a function that is itself the second piece. */
+            memset(b, 'Z', sizeof b);
+            probed = -7;
+            check(notice("Kim", 700, 545, 1440, b, (int32_t)sizeof b, &probed) ==
+                          ML_PARCEL_ERR_E_BAD_TIME &&
+                      probed == -7 && b[0] == 'Z',
+                  "a failure in the deepest piece keeps its code and writes nothing");
+            check(paid(700, 5000, b, (int32_t)sizeof b, &need) == 0 &&
+                      strncmp(b, "5,000", 5) == 0 && strstr(b, " - 3,500") != NULL &&
+                      strstr(b, " = 1,500") != NULL,
+                  "parcel_receipt calls one function three times in one line");
+        }
+    }
+    FreeLibrary(pa);
 
     /* --- shapes.dll: the nine export shapes a wrong adapter gets wrong QUIETLY ---
      *

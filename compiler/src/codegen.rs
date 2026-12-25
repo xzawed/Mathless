@@ -197,13 +197,21 @@ pub fn emit(module: &IrModule, module_name: &str) -> Result<String, CodegenError
     let checked = crate::ir::checked_helpers(module);
     let loop_free = crate::ir::loop_free_functions(module);
     let plain = plain_bodies(module, &checked);
+    let writers = text_writers(module);
     for f in &module.functions {
-        if plain.contains(f.name.as_str()) {
+        // An internal function that returns text has no body but its writer: `ml_fn_` with the
+        // buffer triple is what a host calls.
+        let hosted = f.exported || f.ret != IrType::Str;
+        if hosted && plain.contains(f.name.as_str()) {
             emit_function(f, &checked, &loop_free, &mut out)?;
             out.push('\n');
         }
         if checked.contains(&f.name) {
             emit_checked_copy(f, &checked, &loop_free, &mut out)?;
+            out.push('\n');
+        }
+        if writers.contains(f.name.as_str()) {
+            emit_text_writer(f, &checked, &loop_free, &mut out)?;
             out.push('\n');
         }
     }
@@ -307,6 +315,75 @@ fn emit_checked_copy(
     out.push_str("}\n");
     Ok(())
 }
+
+/// The functions emitted as `ml_st_<name>` (SPEC-text-functions): every internal one that
+/// returns text, and every export whose text the module itself uses. An export nobody calls
+/// inside has none, so its module is what it was.
+fn text_writers(module: &IrModule) -> BTreeSet<&str> {
+    let internal = module
+        .functions
+        .iter()
+        .filter(|f| !f.exported && f.ret == IrType::Str)
+        .map(|f| f.name.as_str());
+    let called = module
+        .functions
+        .iter()
+        .flat_map(|f| crate::ir::text_callees(&f.body));
+    internal.chain(called).collect()
+}
+
+/// A function that returns text, as its callers in the module run it: it APPENDS its text and
+/// answers a status (SPEC-text-functions §2.3, §2.4).
+///
+/// `__o` is where the text goes on; `__w` is the host's buffer, or null, and then the bytes are
+/// only counted. An export runs its text calls once in each way. Everything a call can fail
+/// with, it fails with while counting, before `*ml_needed` or the buffer is touched — that is
+/// how a failure in the last piece of the deepest call still leaves both alone.
+///
+/// Inside a writer there is one run and not two: it counts or it writes, and it passes `__w` on.
+/// So a text function runs twice for a call from the host however deep it stands.
+///
+/// **The NUL at `__o`** is for a host that overlaps its input with its output. The text of the
+/// input is read again here while the output is being written, and the NUL that ended it may be
+/// gone; `byte_len` would walk on into memory nobody gave the module. With a NUL kept where the
+/// written part ends, a string that begins in it ends there. It is inside the buffer: every
+/// writer stops at `cap - 1`. The host that keeps the two apart sees it overwritten.
+fn emit_text_writer(
+    f: &IrFunction,
+    checked: &BTreeSet<String>,
+    loop_free: &BTreeSet<String>,
+    out: &mut String,
+) -> Result<(), CodegenError> {
+    if f.ret != IrType::Str || f.params.iter().any(|p| p.out) {
+        return Err(CodegenError::new(format!(
+            "internal: '{}' cannot be a piece of a text",
+            f.name
+        )));
+    }
+    if !block_always_returns(&f.body) {
+        return Err(CodegenError::new(format!(
+            "function '{}' may not return on all paths",
+            f.name
+        )));
+    }
+    let mut params = rust_params(&f.params);
+    params.extend(["__w: *mut u8", "__cap: i32", "__o: &mut i32"].map(String::from));
+    let _ = writeln!(out, "fn ml_st_{}({}) -> i32 {{", f.name, params.join(", "));
+    let _ = writeln!(out, "    {END_THE_TEXT}");
+    let cx = Cx {
+        abi: RetAbi::Text,
+        checked,
+        loop_free,
+    };
+    for s in &f.body {
+        emit_stmt(s, 1, cx, out);
+    }
+    out.push_str("}\n");
+    Ok(())
+}
+
+/// See [`emit_text_writer`].
+const END_THE_TEXT: &str = "if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }";
 
 fn emit_function(
     f: &IrFunction,
@@ -643,6 +720,9 @@ enum RetAbi {
     /// the caller's buffer. The element type rides along because it decides the pointer type
     /// and the value the zero fill writes (SPEC-array-return 2.5).
     ArrayOut(IrArrayElem),
+    /// Text for a caller in the module: the body appends to a buffer it is handed, or only
+    /// counts, and returns the status ([`emit_text_writer`]).
+    Text,
 }
 
 impl RetAbi {
@@ -659,7 +739,7 @@ impl RetAbi {
             // `compiler/tests/fallible_calls.rs`). An arm believed unreachable is an arm nobody
             // tests, which is how a wrong one would have survived — this one happens to be
             // right.
-            RetAbi::StringOut | RetAbi::ArrayOut(_) => "return __e",
+            RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => "return __e",
             // Unreachable from source: typeck requires a `try` caller to be fallible. Kept
             // total so hand-built IR cannot fall through to something worse.
             RetAbi::Plain => "return __e",
@@ -709,9 +789,11 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
         IrStmt::ResultLen(n) => {
             let elem = match abi {
                 RetAbi::ArrayOut(e) => e,
-                RetAbi::Plain | RetAbi::Fallible | RetAbi::StringOut => unreachable!(
-                    "`result <n>` outside an array-returning function -- typeck refuses it"
-                ),
+                RetAbi::Plain | RetAbi::Fallible | RetAbi::StringOut | RetAbi::Text => {
+                    unreachable!(
+                        "`result <n>` outside an array-returning function -- typeck refuses it"
+                    )
+                }
             };
             let zero = match elem {
                 IrArrayElem::F64 => "0.0",
@@ -774,6 +856,7 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 "`return <expr>` in an array-returning function -- typeck refuses it, because \
                  the value is the caller's buffer"
             ),
+            RetAbi::Text => emit_text_return(e.pieces(), indent, cx, out),
             // A string return IS the write into the caller's buffer.
             RetAbi::StringOut => match &e.kind {
                 // Built here: pieces appended in order (SPEC-string-concat §2.3).
@@ -790,6 +873,10 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 // And so does a lone `fixed(x, n)`, for the same reason and one more: it is
                 // not a pointer at all. `ml_strout` would take the f64's bits as an address.
                 IrExprKind::Fixed { .. } => {
+                    emit_concat_return(core::slice::from_ref(e), indent, cx, out)
+                }
+                // A lone text call too: its callee does the writing, and there is no pointer.
+                IrExprKind::TextCall { .. } => {
                     emit_concat_return(core::slice::from_ref(e), indent, cx, out)
                 }
                 // Borrowed: one pointer, the #92 path, unchanged. Spelled out rather than
@@ -848,7 +935,7 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             // `-> i32!` the code came back as an ordinary value.
             if abi == RetAbi::Fallible {
                 let _ = writeln!(out, "{pad}return Err({code});");
-            } else if abi == RetAbi::StringOut {
+            } else if abi == RetAbi::StringOut || abi == RetAbi::Text {
                 // The body already returns the status directly, so the domain code IS the
                 // return value. `ml_needed` is deliberately left alone: D17 says a failed call
                 // writes no out-param, and `needed` is one.
@@ -986,7 +1073,7 @@ fn emit_return_many(tuple: &str, pad: &str, abi: RetAbi, out: &mut String) {
     let _ = match abi {
         RetAbi::Plain => writeln!(out, "{pad}return {tuple};"),
         RetAbi::Fallible => writeln!(out, "{pad}return Ok({tuple});"),
-        RetAbi::StringOut | RetAbi::ArrayOut(_) => unreachable!(
+        RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => unreachable!(
             "several results from a function that returns through the caller's buffer -- typeck \
              refuses it"
         ),
@@ -999,7 +1086,7 @@ fn emit_return_many(tuple: &str, pad: &str, abi: RetAbi, out: &mut String) {
 fn overflow_bail(abi: RetAbi) -> Option<String> {
     match abi {
         RetAbi::Fallible => Some(format!("return Err({});", crate::abi::ML_ST_OVERFLOW)),
-        RetAbi::StringOut | RetAbi::ArrayOut(_) => {
+        RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => {
             Some(format!("return {};", crate::abi::ML_ST_OVERFLOW))
         }
         RetAbi::Plain => None,
@@ -1038,6 +1125,7 @@ fn is_i32_arith(e: &IrExpr) -> bool {
         | IrExprKind::ByteSlice { .. }
         | IrExprKind::Fixed { .. }
         | IrExprKind::Call { .. }
+        | IrExprKind::TextCall { .. }
         | IrExprKind::Concat(_)
         | IrExprKind::Cast { .. }
         | IrExprKind::ConstF64(_)
@@ -1071,6 +1159,7 @@ fn is_pure(e: &IrExpr, cx: Cx<'_>) -> bool {
             | IrExprKind::ByteSlice { .. }
             | IrExprKind::Fixed { .. }
             | IrExprKind::Call { .. }
+            | IrExprKind::TextCall { .. }
             | IrExprKind::Concat(_)
             | IrExprKind::Cast { .. }
             | IrExprKind::ConstF64(_)
@@ -1089,6 +1178,7 @@ fn is_pure(e: &IrExpr, cx: Cx<'_>) -> bool {
         | IrExprKind::ByteLen(_)
         | IrExprKind::ByteSlice { .. }
         | IrExprKind::Fixed { .. }
+        | IrExprKind::TextCall { .. }
         | IrExprKind::Concat(_)
         | IrExprKind::Cast { .. }
         | IrExprKind::Unary { .. }
@@ -1115,6 +1205,7 @@ fn is_leaf_argument(a: &IrExpr, cx: Cx<'_>) -> bool {
         | IrExprKind::ByteSlice { .. }
         | IrExprKind::Fixed { .. }
         | IrExprKind::Call { .. }
+        | IrExprKind::TextCall { .. }
         | IrExprKind::Concat(_)
         | IrExprKind::Cast { .. }
         | IrExprKind::Unary { .. }
@@ -1170,6 +1261,7 @@ fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
         | IrExprKind::ByteSlice { .. }
         | IrExprKind::Fixed { .. }
         | IrExprKind::Call { .. }
+        | IrExprKind::TextCall { .. }
         | IrExprKind::Concat(_)
         | IrExprKind::Cast { .. }
         | IrExprKind::ConstF64(_)
@@ -1244,7 +1336,7 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
                 RetAbi::Fallible => {
                     format!("return Err({});", crate::abi::ML_ST_INDEX_OUT_OF_RANGE)
                 }
-                RetAbi::StringOut | RetAbi::ArrayOut(_) => {
+                RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => {
                     format!("return {};", crate::abi::ML_ST_INDEX_OUT_OF_RANGE)
                 }
                 RetAbi::Plain => unreachable!(
@@ -1264,8 +1356,9 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
         IrExprKind::ByteLen(operand) => format!("ml_slen({})", emit_expr(operand, cx)),
         // A concatenation is not an expression in the emitted Rust: it has no value until it
         // is written into the caller's buffer, which is what `emit_concat_return` does. Typeck
-        // confines it to `return` (DP-K3) precisely so this arm is unreachable.
-        IrExprKind::Concat(_) => unreachable!(
+        // confines it to `return` (DP-K3) precisely so this arm is unreachable. A text call is
+        // the same.
+        IrExprKind::Concat(_) | IrExprKind::TextCall { .. } => unreachable!(
             "a built string is only lowered at `return` — typeck rejects every other position"
         ),
         // Same reason, same rule: a span has no value until it is copied into the caller's
@@ -1544,7 +1637,7 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
                             RetAbi::Fallible => {
                                 format!("return Err({});", crate::abi::ML_ST_INDEX_OUT_OF_RANGE)
                             }
-                            RetAbi::StringOut | RetAbi::ArrayOut(_) => {
+                            RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => {
                                 format!("return {};", crate::abi::ML_ST_INDEX_OUT_OF_RANGE)
                             }
                             RetAbi::Plain => unreachable!(
@@ -1641,21 +1734,6 @@ fn emit_strout_helper(module: &IrModule, out: &mut String) {
     );
 }
 
-/// Emit `return <pieces appended into the caller's buffer>` (SPEC-string-concat §2.3).
-///
-/// Two passes, and the order is the contract:
-///
-/// 1. Sum every piece's length, plus one for the NUL, into `__n`, and publish it through
-///    `*ml_needed` — the host's `cap = *needed` retry depends on it being exact even when the
-///    call fails.
-/// 2. `cap < __n` returns `-1` having written **nothing**. Q12 says a truncated call leaves
-///    the buffer untouched, DP-T2 confirmed that table unchanged, and with no allocator there
-///    is nowhere to stage a partial result anyway.
-/// 3. Only then append, in source order, and terminate.
-///
-/// `ml_ilen` and `ml_wint` must agree to the byte or pass 2 walks off the end of the host's
-/// buffer. They agree by construction: `ml_wint` asks `ml_ilen` for the width and fills that
-/// exact span right-to-left (SPEC §5.2).
 /// How one concat piece reaches the host's buffer.
 ///
 /// The three passes of [`emit_concat_return`] each asked this question separately, with their
@@ -1698,6 +1776,12 @@ enum PieceKind<'a> {
         places: &'a IrExpr,
         grouped: bool,
     },
+    /// The text of another function of this module (`SPEC-text-functions`).
+    ///
+    /// The one piece with no length to compute and no writer of its own kind: the callee is run
+    /// to count, and run again to write. Not `Bytes` — a call hands back a status, which the
+    /// fallback would read as an address.
+    Text { name: &'a str, args: &'a [IrExpr] },
 }
 
 fn piece_kind(p: &IrExpr) -> PieceKind<'_> {
@@ -1709,6 +1793,7 @@ fn piece_kind(p: &IrExpr) -> PieceKind<'_> {
             places,
             grouped: *grouped,
         },
+        IrExprKind::TextCall { name, args } => PieceKind::Text { name, args },
         // Array elements are scalars, so neither of these is ever `Str` and neither can reach
         // a concatenation. Named rather than lumped in below, because "already a pointer" is
         // false for both — treating one as an address is the bug this match exists to prevent.
@@ -1736,6 +1821,175 @@ fn piece_kind(p: &IrExpr) -> PieceKind<'_> {
     }
 }
 
+/// Bind piece `i` to `__…{i}`, and leave the function if it has no value.
+///
+/// Each piece is evaluated ONCE, whatever counts and writes it afterwards. It was emitted twice
+/// — inlined into the `ml_slen`/`ml_ilen` line and again into the `ml_wstr`/`ml_wint` line.
+/// Measured on
+///   `export fn label(…) -> string! { return "eq=" + score(a == b) as string }`
+/// the generated Rust called `ml_fn_score(…)` in both passes, so a helper ran twice per
+/// invocation. Today's language has no side effects, so that was cost and not a wrong answer —
+/// but it is also the mechanism by which the two passes could disagree, and pass 1 is what
+/// sized the host's buffer. `ml_wint` already refuses to recount for exactly that reason (it
+/// asks `ml_ilen`); this gives the string pieces the same guarantee.
+fn bind_piece(i: usize, p: &IrExpr, pad: &str, cx: Cx<'_>, out: &mut String) {
+    match piece_kind(p) {
+        PieceKind::Digits { operand } => {
+            let _ = writeln!(out, "{pad}let __p{i} = {};", emit_expr(operand, cx));
+        }
+        PieceKind::Bytes => {
+            let _ = writeln!(out, "{pad}let __p{i} = {};", emit_expr(p, cx));
+        }
+        // `SPEC-string-slice` §2.4: an out-of-range span is a failure, not a clamp.
+        PieceKind::Span { s, from, to } => {
+            let _ = writeln!(out, "{pad}let __s{i} = {};", emit_expr(s, cx));
+            let _ = writeln!(out, "{pad}let __f{i} = {};", emit_expr(from, cx));
+            let _ = writeln!(out, "{pad}let __t{i} = {};", emit_expr(to, cx));
+            let _ = writeln!(out, "{pad}let __l{i} = ml_sublen(__s{i}, __f{i}, __t{i});");
+            let _ = writeln!(
+                out,
+                "{pad}if __l{i} < 0 {{ return {}; }}",
+                crate::abi::ML_ST_INDEX_OUT_OF_RANGE
+            );
+        }
+        // Scaled ONCE, here, and both passes read the scaled integer. The three ways
+        // `fixed` can have no answer (`SPEC-fixed-decimals` §2.4: a NaN or infinite `x`, a
+        // `places` outside 0..=9, a product past i64) are decided here. The width pass 1
+        // uses is the width pass 2 fills, because `ml_wfix` asks `ml_fixlen` rather than
+        // counting again — the anti-drift rule `ml_wint` follows.
+        PieceKind::Decimal { x, places, .. } => {
+            let _ = writeln!(out, "{pad}let __x{i} = {};", emit_expr(x, cx));
+            let _ = writeln!(out, "{pad}let __k{i} = {};", emit_expr(places, cx));
+            let _ = writeln!(
+                out,
+                "{pad}let (__v{i}, __ok{i}) = ml_fixscale(__x{i}, __k{i});"
+            );
+            let _ = writeln!(
+                out,
+                "{pad}if !__ok{i} {{ return {}; }}",
+                crate::abi::ML_ST_INDEX_OUT_OF_RANGE
+            );
+        }
+        // Its arguments, once, and then the run that counts. A failure anywhere below leaves
+        // from here, in the piece's own turn.
+        PieceKind::Text { name, args } => {
+            for (k, a) in args.iter().enumerate() {
+                if !matches!(a.ty, IrType::Array(_)) {
+                    let _ = writeln!(out, "{pad}let __a{i}_{k} = {};", emit_expr(a, cx));
+                }
+            }
+            let _ = writeln!(out, "{pad}let mut __c{i}: i32 = 0;");
+            let call = text_run(
+                name,
+                bound_args(i, args, cx),
+                "core::ptr::null_mut(), 0, &mut",
+                &format!("__c{i}"),
+            );
+            let _ = writeln!(out, "{pad}{call}");
+        }
+    }
+}
+
+/// The arguments [`bind_piece`] bound for text call `i`. An array is a parameter's own name, so
+/// it is passed as it is, with its length.
+fn bound_args(i: usize, args: &[IrExpr], cx: Cx<'_>) -> Vec<String> {
+    let bound = |(k, a): (usize, &IrExpr)| {
+        if matches!(a.ty, IrType::Array(_)) {
+            emit_call_arg(a, cx)
+        } else {
+            format!("__a{i}_{k}")
+        }
+    };
+    args.iter().enumerate().map(bound).collect()
+}
+
+/// One run of a text function, and the way out if it fails. `into` is the buffer, its capacity,
+/// and how the offset is passed.
+fn text_run(name: &str, mut args: Vec<String>, into: &str, offset: &str) -> String {
+    args.push(format!("{into} {offset}"));
+    let call = format!("ml_st_{name}({})", args.join(", "));
+    format!("{{ let __e = {call}; if __e != 0 {{ return __e; }} }}")
+}
+
+/// How many bytes the bound piece `i` takes, or `None` for a text call, which was counted by
+/// running it.
+fn piece_len(i: usize, p: &IrExpr) -> Option<String> {
+    match piece_kind(p) {
+        PieceKind::Digits { .. } => Some(format!("ml_ilen(__p{i})")),
+        PieceKind::Bytes => Some(format!("ml_slen(__p{i})")),
+        // `to - from`, already computed and already proved in range. NOT `ml_slen`, which
+        // would count to the source's NUL and size the buffer for the whole suffix.
+        PieceKind::Span { .. } => Some(format!("__l{i}")),
+        // From the scaled integer — never from the f64, which would need the same decisions
+        // taken twice.
+        PieceKind::Decimal { grouped, .. } => {
+            let len = if grouped { "ml_grplen" } else { "ml_fixlen" };
+            Some(format!("{len}(__v{i}, __k{i})"))
+        }
+        PieceKind::Text { .. } => None,
+    }
+}
+
+/// Write the bound piece `i` into `buf` from `off`; the value is the offset after it. `None`
+/// for a text call, which moves the offset itself.
+fn piece_write(i: usize, p: &IrExpr, buf: &str, off: &str, cap: &str) -> Option<String> {
+    match piece_kind(p) {
+        PieceKind::Digits { .. } => Some(format!("ml_wint({buf}, {off}, __p{i}, {cap})")),
+        PieceKind::Bytes => Some(format!("ml_wstr({buf}, {off}, __p{i}, {cap})")),
+        // Length-bounded, not NUL-bounded. `cap` is still a hard stop for the aliasing case
+        // [`emit_concat_return`] describes.
+        PieceKind::Span { .. } => Some(format!(
+            "ml_wsub({buf}, {off}, __s{i}, __f{i}, __l{i}, {cap})"
+        )),
+        PieceKind::Decimal { grouped, .. } => {
+            let write = if grouped { "ml_wgrp" } else { "ml_wfix" };
+            Some(format!("{write}({buf}, {off}, __v{i}, __k{i}, {cap})"))
+        }
+        PieceKind::Text { .. } => None,
+    }
+}
+
+/// `return <text>` in a text function: each piece is appended, or counted, in its turn
+/// ([`emit_text_writer`]).
+fn emit_text_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut String) {
+    let pad = "    ".repeat(indent);
+    for (i, p) in pieces.iter().enumerate() {
+        if i > 0 {
+            let _ = writeln!(out, "{pad}{END_THE_TEXT}");
+        }
+        // Another text function gets this one's buffer, null or not, and moves the same offset.
+        if let PieceKind::Text { name, args } = piece_kind(p) {
+            let args = args.iter().map(|a| emit_call_arg(a, cx)).collect();
+            let _ = writeln!(out, "{pad}{}", text_run(name, args, "__w, __cap,", "__o"));
+            continue;
+        }
+        bind_piece(i, p, &pad, cx, out);
+        let sized = piece_len(i, p).zip(piece_write(i, p, "__w", "*__o", "__cap"));
+        let (len, write) = sized.expect("only a text call has no length of its own");
+        let _ = writeln!(
+            out,
+            "{pad}*__o = if __w.is_null() {{ *__o + {len} }} else {{ {write} }};"
+        );
+    }
+    let _ = writeln!(out, "{pad}return 0;");
+}
+
+/// Emit `return <pieces appended into the caller's buffer>` (SPEC-string-concat §2.3).
+///
+/// Two passes, and the order is the contract:
+///
+/// 1. Sum every piece's length, plus one for the NUL, into `__n`, and publish it through
+///    `*ml_needed` — the host's `cap = *needed` retry depends on it being exact even when the
+///    call fails.
+/// 2. `cap < __n` returns `-1` having written **nothing**. Q12 says a truncated call leaves
+///    the buffer untouched, DP-T2 confirmed that table unchanged, and with no allocator there
+///    is nowhere to stage a partial result anyway.
+/// 3. Only then append, in source order, and terminate.
+///
+/// `ml_ilen` and `ml_wint` must agree to the byte or pass 2 walks off the end of the host's
+/// buffer. They agree by construction: `ml_wint` asks `ml_ilen` for the width and fills that
+/// exact span right-to-left (SPEC §5.2). A text call is counted by running it, and written by
+/// running it again.
 fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut String) {
     // Every piece is emitted into a string body, whatever called this.
     let cx = Cx {
@@ -1743,16 +1997,7 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
         ..cx
     };
     let pad = "    ".repeat(indent);
-    // Each piece is bound ONCE, before either pass, and both passes use the binding.
-    //
-    // It was emitted twice — inlined into the `ml_slen`/`ml_ilen` line and again into the
-    // `ml_wstr`/`ml_wint` line. Measured on
-    //   `export fn label(…) -> string! { return "eq=" + score(a == b) as string }`
-    // the generated Rust called `ml_fn_score(…)` in both passes, so a helper ran twice per
-    // invocation. Today's language has no side effects, so that was cost and not a wrong
-    // answer — but it is also the mechanism by which the two passes could disagree, and pass 1
-    // is what sized the host's buffer. `ml_wint` already refuses to recount for exactly that
-    // reason (it asks `ml_ilen`); this gives the string pieces the same guarantee.
+    // Each piece is bound before either pass, and both passes use the binding.
     //
     // In SOURCE ORDER, each piece with its own check: `LANGUAGE.md` evaluates operands left to
     // right, so the leftmost piece that has no value is the one whose status is returned. This
@@ -1763,70 +2008,14 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
     // All of it stands before `*ml_needed` is written and before a byte is copied: D17 says a
     // failed call leaves both alone, so no check can come later.
     for (i, p) in pieces.iter().enumerate() {
-        match piece_kind(p) {
-            // A concat only ever exists in a `-> string!` body, which is StringOut by
-            // construction (SPEC-string-concat 2.3).
-            PieceKind::Digits { operand } => {
-                let _ = writeln!(out, "{pad}let __p{i} = {};", emit_expr(operand, cx));
-            }
-            PieceKind::Bytes => {
-                let _ = writeln!(out, "{pad}let __p{i} = {};", emit_expr(p, cx));
-            }
-            // `SPEC-string-slice` §2.4: an out-of-range span is a failure, not a clamp.
-            PieceKind::Span { s, from, to } => {
-                let _ = writeln!(out, "{pad}let __s{i} = {};", emit_expr(s, cx));
-                let _ = writeln!(out, "{pad}let __f{i} = {};", emit_expr(from, cx));
-                let _ = writeln!(out, "{pad}let __t{i} = {};", emit_expr(to, cx));
-                let _ = writeln!(out, "{pad}let __l{i} = ml_sublen(__s{i}, __f{i}, __t{i});");
-                let _ = writeln!(
-                    out,
-                    "{pad}if __l{i} < 0 {{ return {}; }}",
-                    crate::abi::ML_ST_INDEX_OUT_OF_RANGE
-                );
-            }
-            // Scaled ONCE, here, and both passes read the scaled integer. The three ways
-            // `fixed` can have no answer (`SPEC-fixed-decimals` §2.4: a NaN or infinite `x`, a
-            // `places` outside 0..=9, a product past i64) are decided here. The width pass 1
-            // uses is the width pass 2 fills, because `ml_wfix` asks `ml_fixlen` rather than
-            // counting again — the anti-drift rule `ml_wint` follows.
-            PieceKind::Decimal { x, places, .. } => {
-                let _ = writeln!(out, "{pad}let __x{i} = {};", emit_expr(x, cx));
-                let _ = writeln!(out, "{pad}let __k{i} = {};", emit_expr(places, cx));
-                let _ = writeln!(
-                    out,
-                    "{pad}let (__v{i}, __ok{i}) = ml_fixscale(__x{i}, __k{i});"
-                );
-                let _ = writeln!(
-                    out,
-                    "{pad}if !__ok{i} {{ return {}; }}",
-                    crate::abi::ML_ST_INDEX_OUT_OF_RANGE
-                );
-            }
-        }
+        bind_piece(i, p, &pad, cx, out);
     }
     // Pass 1 — count. One byte for the NUL is always needed, so `__n` starts at 1 and an
     // empty result is 1, never 0. That keeps `*needed == 0` impossible, exactly as #92.
     let _ = writeln!(out, "{pad}let mut __n: i32 = 1;");
     for (i, p) in pieces.iter().enumerate() {
-        match piece_kind(p) {
-            PieceKind::Digits { .. } => {
-                let _ = writeln!(out, "{pad}__n += ml_ilen(__p{i});");
-            }
-            PieceKind::Bytes => {
-                let _ = writeln!(out, "{pad}__n += ml_slen(__p{i});");
-            }
-            // `to - from`, already computed and already proved in range. NOT `ml_slen`, which
-            // would count to the source's NUL and size the buffer for the whole suffix.
-            PieceKind::Span { .. } => {
-                let _ = writeln!(out, "{pad}__n += __l{i};");
-            }
-            // From the scaled integer bound above — never from the f64, which would need the
-            // same decisions taken twice.
-            PieceKind::Decimal { grouped, .. } => {
-                let len = if grouped { "ml_grplen" } else { "ml_fixlen" };
-                let _ = writeln!(out, "{pad}__n += {len}(__v{i}, __k{i});");
-            }
-        }
+        let len = piece_len(i, p).unwrap_or_else(|| format!("__c{i}"));
+        let _ = writeln!(out, "{pad}__n += {len};");
     }
     let _ = writeln!(out, "{pad}unsafe {{ *ml_needed = __n; }}");
     // This line is the capacity test AND the NULL-probe contract, and the second job is the
@@ -1838,7 +2027,7 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
     let _ = writeln!(out, "{pad}if ml_cap < __n {{ return -1; }}");
     // Pass 2 — append. `__o` is the running offset; every helper returns the next one.
     //
-    // `ml_cap` is handed to `ml_wstr` as a hard stop. Binding the pieces above makes the two
+    // `ml_cap` is handed to every writer as a hard stop. Binding the pieces above makes the two
     // passes read the same POINTER, but not necessarily the same BYTES: nothing in the C ABI
     // tells a host its output buffer may not overlap a string it passes in, and `ml_wstr`
     // copies until it finds a NUL in the source. Under that aliasing it would feed on its own
@@ -1847,32 +2036,14 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
     // conforming host nothing, because `ml_cap >= __n` was already checked above.
     let _ = writeln!(out, "{pad}let mut __o: i32 = 0;");
     for (i, p) in pieces.iter().enumerate() {
-        match piece_kind(p) {
-            PieceKind::Digits { .. } => {
-                let _ = writeln!(out, "{pad}__o = ml_wint(ml_buf, __o, __p{i}, ml_cap);");
-            }
-            PieceKind::Bytes => {
-                let _ = writeln!(out, "{pad}__o = ml_wstr(ml_buf, __o, __p{i}, ml_cap);");
-            }
-            // Length-bounded, not NUL-bounded. `ml_cap` is still a hard stop for the aliasing
-            // case the note above describes.
-            PieceKind::Span { .. } => {
-                let _ = writeln!(
-                    out,
-                    "{pad}__o = ml_wsub(ml_buf, __o, __s{i}, __f{i}, __l{i}, ml_cap);"
-                );
-            }
-            // No `ml_cap` bound, unlike the two above, and the reason is the difference
-            // between them: those two COPY from a host pointer that may alias the output
-            // buffer. These bytes come from an i64 in a register, so the only address in
-            // play is the destination — and `ml_cap >= __n` was checked above.
-            PieceKind::Decimal { grouped, .. } => {
-                let write = if grouped { "ml_wgrp" } else { "ml_wfix" };
-                let _ = writeln!(
-                    out,
-                    "{pad}__o = {write}(ml_buf, __o, __v{i}, __k{i}, ml_cap);"
-                );
-            }
+        if let PieceKind::Text { name, args } = piece_kind(p) {
+            // It met every failure while it counted, so on a conforming call it cannot fail
+            // here. Under aliasing it can, and then the status is what the host is told.
+            let args = bound_args(i, args, cx);
+            let call = text_run(name, args, "ml_buf, ml_cap, &mut", "__o");
+            let _ = writeln!(out, "{pad}{call}");
+        } else if let Some(write) = piece_write(i, p, "ml_buf", "__o", "ml_cap") {
+            let _ = writeln!(out, "{pad}__o = {write};");
         }
     }
     let _ = writeln!(out, "{pad}unsafe {{ *ml_buf.add(__o as usize) = 0; }}");
@@ -1907,7 +2078,9 @@ fn uses_byte_len(module: &IrModule) -> bool {
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
                 in_expr(operand)
             }
-            IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
+            IrExprKind::Call { args, .. }
+            | IrExprKind::TextCall { args, .. }
+            | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
@@ -1941,6 +2114,9 @@ fn builds_strings(module: &IrModule) -> bool {
     fn in_expr(e: &IrExpr) -> bool {
         match &e.kind {
             IrExprKind::Concat(_) => true,
+            // Its callee is a writer, and `text_writers` is asked below. Its arguments cannot
+            // build a string.
+            IrExprKind::TextCall { .. } => true,
             // A span IS a built string (`is_built_string` says so), and it is emitted through
             // the concat writer, so the module needs the whole helper set.
             IrExprKind::ByteSlice { .. } => true,
@@ -1985,7 +2161,9 @@ fn builds_strings(module: &IrModule) -> bool {
             IrStmt::Fail(_) => false,
         })
     }
-    module.functions.iter().any(|f| in_stmts(&f.body))
+    // A writer appends even a lone borrowed string with `ml_wstr`, where an export has
+    // `ml_strout`.
+    !text_writers(module).is_empty() || module.functions.iter().any(|f| in_stmts(&f.body))
 }
 
 /// `ml_slen` — bytes up to the NUL, terminator NOT counted.
@@ -2134,7 +2312,9 @@ fn compares_strings(module: &IrModule) -> bool {
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
                 in_expr(operand)
             }
-            IrExprKind::Call { args, .. } => args.iter().any(in_expr),
+            IrExprKind::Call { args, .. } | IrExprKind::TextCall { args, .. } => {
+                args.iter().any(in_expr)
+            }
             IrExprKind::Concat(pieces) => pieces.iter().any(in_expr),
             IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
@@ -2207,7 +2387,9 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             IrExprKind::Unary { operand, .. }
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand),
-            IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
+            IrExprKind::Call { args, .. }
+            | IrExprKind::TextCall { args, .. }
+            | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
@@ -2387,6 +2569,11 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
                     walk_expr(a, found);
                 }
             }
+            IrExprKind::TextCall { args, .. } => {
+                for a in args {
+                    walk_expr(a, found);
+                }
+            }
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
                 walk_expr(operand, found)
             }
@@ -2550,7 +2737,9 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
             IrExprKind::Unary { operand, .. }
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand),
-            IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
+            IrExprKind::Call { args, .. }
+            | IrExprKind::TextCall { args, .. }
+            | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)

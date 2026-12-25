@@ -4,7 +4,9 @@
 //! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
 //! writes 400 functions per seed — `let`, assignment, `if`, bounded `while`, `for`, `return`, `fail`,
 //! i32 arithmetic, `len`, `xs[i]`, conditions, `out` parameters, `result n`, `result[i] = e`, and
-//! internal helpers with several results, received with names and `_` or handed on — builds them into one DLL, calls each 40 times, and compares everything the host can see
+//! internal helpers with several results, received with names and `_` or handed on, and text
+//! functions, internal or exported, that call one another as pieces of a returned text —
+//! builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
 //! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
 //! not promise is not compared. Nothing here uses the compiler's parser, AST or IR: a shared
@@ -24,8 +26,8 @@
 //! here (DP-X4). At most half of such calls may answer `-3`, so losing wide intermediates
 //! altogether is still a failure.
 //!
-//! What green means: these seeds found nothing on this surface. Strings, `f64`, `bool` elements
-//! and outs, calls with one result and `const` are not generated.
+//! What green means: these seeds found nothing on this surface. Strings a host passes in, `f64`,
+//! `bool` elements and outs, calls with one result and `const` are not generated.
 #![cfg(windows)]
 
 use std::fmt::Write as _;
@@ -123,6 +125,32 @@ enum Stmt {
     ReturnMany(Vec<Num>),
     /// `return [try] helper(…)`, in a helper.
     HandOn(Call2),
+    /// `return piece + piece + …`.
+    ReturnText(Vec<Piece>),
+}
+
+/// Literals a text is made of. The last is not ASCII, so it is only returned, never passed.
+const TEXTS: [&str; 6] = ["", "#", " x", "a-b", "total:", "원"];
+const PASSED: usize = TEXTS.len() - 1;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Text {
+    Lit(&'static str),
+    /// The body's own string parameter.
+    Own(usize),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Piece {
+    Text(Text),
+    /// `e as string`
+    Digits(Num),
+    /// `grouped(e as f64, 0)`, in a body with `!`.
+    Grouped(Num),
+    /// `byte_slice(s, from, to)`, in a body with `!`.
+    Slice(Text, Num, Num),
+    /// `[try] helper(…, s)`
+    Call(Call2, Text),
 }
 
 /// A call to the helper with this number: `a`, `b`, and the caller's arrays, exchanged or not.
@@ -134,14 +162,25 @@ struct Call2 {
     exchanged: bool,
 }
 
-/// `fn h(i32, i32, [i32], [i32]) -> (i32, i32, …)`, with or without `!`. It may call the helpers
-/// with a lower number, so nothing recurses. Its locals and the names of its results have
-/// numbers of their own in the whole function's numbering.
+/// `fn h(i32, i32, [i32], [i32]) -> (i32, i32, …)`, or with a string at the end, `-> string`;
+/// with or without `!`. It may call the helpers with a lower number, so nothing recurses. Its
+/// locals, its string and the names of its results have numbers of their own in the whole
+/// function's numbering.
 #[derive(Debug, Clone, PartialEq)]
 struct Helper {
     fallible: bool,
-    results: Vec<usize>,
+    gives: Gives,
     body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Gives {
+    Numbers(Vec<usize>),
+    /// `s` is the number of its string parameter.
+    Text {
+        s: usize,
+        exported: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -152,10 +191,12 @@ enum Returns {
     Fallible,
     /// `-> [i32]!`
     Array,
+    /// `-> string!`
+    Text,
 }
 
 /// `(i32, i32, [i32], [i32])`, then two `out` i32 parameters or none, returning one of
-/// [`Returns`]: six signatures.
+/// [`Returns`]: eight signatures.
 #[derive(Debug, Clone, PartialEq)]
 struct Function {
     returns: Returns,
@@ -175,6 +216,8 @@ struct Gen<'a> {
     helpers: &'a [Helper],
     /// How many results this body has when it is a helper's, and 0 when it is the export's.
     results: usize,
+    /// This body returns text, and this is its own string parameter if it has one.
+    text: Option<Option<usize>>,
     /// `result n` has been written: from here on the body may write elements and may not fail.
     declared: bool,
     /// The `out` parameters every path to this point has assigned.
@@ -192,10 +235,11 @@ struct Gen<'a> {
 }
 
 fn generate(rng: &mut Rng) -> Function {
-    let returns = match rng.below(8) {
+    let returns = match rng.below(11) {
         0 | 1 => Returns::Plain,
         2..=4 => Returns::Fallible,
-        _ => Returns::Array,
+        5..=7 => Returns::Array,
+        _ => Returns::Text,
     };
     let outs = rng.below(2) == 0;
     let mut vars = FIRST_LOCAL;
@@ -210,11 +254,33 @@ fn generate(rng: &mut Rng) -> Function {
         vars = g.vars;
         helpers.push(Helper {
             fallible: returns == Returns::Fallible,
-            results,
+            gives: Gives::Numbers(results),
             body,
         });
     }
+    if returns == Returns::Text {
+        for _ in 0..1 + rng.below(3) {
+            let returns = *rng.pick(&[Returns::Plain, Returns::Fallible]);
+            let s = vars;
+            // An export that returns text always has the `!`.
+            let exported = returns == Returns::Fallible && rng.below(3) == 0;
+            let mut g = Gen::new(rng, returns, false, &helpers, 0, vars + 1);
+            g.text = Some(Some(s));
+            // Shallower than an export's own body: most of these should reach their text.
+            let mut body = g.block(2);
+            body.push(g.leaves(2));
+            vars = g.vars;
+            helpers.push(Helper {
+                fallible: returns == Returns::Fallible,
+                gives: Gives::Text { s, exported },
+                body,
+            });
+        }
+    }
     let mut g = Gen::new(rng, returns, outs, &helpers, 0, vars);
+    if returns == Returns::Text {
+        g.text = Some(None);
+    }
     let mut body = g.block(3);
     if returns == Returns::Array {
         let length = g.length();
@@ -280,6 +346,7 @@ impl<'a> Gen<'a> {
             outs,
             helpers,
             results,
+            text: None,
             declared: false,
             assigned: [false; OUTS],
             reads: false,
@@ -312,21 +379,69 @@ impl<'a> Gen<'a> {
 
     /// The statement that ends a body which returns something.
     fn leaves(&mut self, depth: u32) -> Stmt {
+        if self.text.is_some() {
+            let count = 1 + self.rng.below(4);
+            return Stmt::ReturnText((0..count).map(|_| self.piece(depth - 1)).collect());
+        }
         if self.results == 0 {
             return Stmt::Return(self.expr(depth));
         }
         let results = self.results;
         if self.chance(2) {
-            if let Some(call) = self.call(|h| h.results.len() == results) {
+            let same = |h: &Helper| matches!(&h.gives, Gives::Numbers(all) if all.len() == results);
+            if let Some(call) = self.call(same) {
                 return Stmt::HandOn(call);
             }
         }
         Stmt::ReturnMany((0..results).map(|_| self.expr(depth - 1)).collect())
     }
 
+    fn piece(&mut self, depth: u32) -> Piece {
+        let may_fail = self.returns != Returns::Plain;
+        match self.rng.below(10) {
+            0..=4 => {
+                if let Some(call) = self.call(|h| matches!(h.gives, Gives::Text { .. })) {
+                    let s = self.string(PASSED);
+                    return Piece::Call(call, s);
+                }
+            }
+            5 | 6 => return Piece::Digits(self.expr(depth)),
+            7 if may_fail => return Piece::Grouped(self.expr(depth)),
+            8 if may_fail => {
+                let s = self.string(PASSED);
+                let from = self.rng.below(3) as i32;
+                let to = if self.chance(4) {
+                    self.expr(1)
+                } else {
+                    Num::Lit(from + self.rng.below(3) as i32)
+                };
+                // A literal end before a literal start is refused by design.
+                let to = match known(&to) {
+                    Some(end) if end < from => Num::Lit(from),
+                    _ => to,
+                };
+                return Piece::Slice(s, Num::Lit(from), to);
+            }
+            _ => {}
+        }
+        Piece::Text(self.string(TEXTS.len()))
+    }
+
+    /// The body's own string, or one of the first `literals` of [`TEXTS`].
+    fn string(&mut self, literals: usize) -> Text {
+        let own = self.text.flatten().filter(|_| self.chance(2));
+        match own {
+            Some(s) => Text::Own(s),
+            None => Text::Lit(TEXTS[self.rng.below(literals)]),
+        }
+    }
+
     fn receive(&mut self) -> Option<Stmt> {
-        let call = self.call(|_| true)?;
-        let names = (0..self.helpers[call.helper].results.len())
+        let call = self.call(|h| matches!(h.gives, Gives::Numbers(_)))?;
+        let Gives::Numbers(results) = &self.helpers[call.helper].gives else {
+            unreachable!("asked for one that gives numbers");
+        };
+        let names = (0..results.len())
             .map(|_| (!self.chance(3)).then(|| self.new_var()))
             .collect::<Vec<_>>();
         self.readable.extend(names.iter().flatten());
@@ -608,7 +723,7 @@ fn assigns_every_out(f: &Function) -> bool {
                 assigned[*k] = true;
                 true
             }
-            Stmt::Return(_) => assigned.iter().all(|a| *a),
+            Stmt::Return(_) | Stmt::ReturnText(_) => assigned.iter().all(|a| *a),
             Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => {
                 walk(body, &mut assigned.clone())
             }
@@ -678,6 +793,10 @@ impl Writer<'_> {
     }
 
     fn call(&self, c: &Call2) -> String {
+        self.call_with(c, None)
+    }
+
+    fn call_with(&self, c: &Call2, s: Option<&Text>) -> String {
         let marker = if self.helpers[c.helper].fallible {
             "try "
         } else {
@@ -685,14 +804,36 @@ impl Writer<'_> {
         };
         let (xs, ys) = if c.exchanged { (YS, XS) } else { (XS, YS) };
         format!(
-            "{marker}h{}_{}({}, {}, {}, {})",
+            "{marker}h{}_{}({}, {}, {}, {}{})",
             self.number,
             c.helper,
             self.num(&c.a, 0),
             self.num(&c.b, 0),
             self.names[xs],
-            self.names[ys]
+            self.names[ys],
+            s.map_or(String::new(), |s| format!(", {}", self.text(s)))
         )
+    }
+
+    fn text(&self, t: &Text) -> String {
+        match t {
+            Text::Lit(text) => format!("\"{text}\""),
+            Text::Own(s) => self.names[*s].clone(),
+        }
+    }
+
+    fn piece(&self, p: &Piece) -> String {
+        match p {
+            Piece::Text(t) => self.text(t),
+            // `as` binds looser than `-x` and tighter than `*`.
+            Piece::Digits(e) => format!("{} as string", self.num(e, UNARY)),
+            Piece::Grouped(e) => format!("grouped({} as f64, 0)", self.num(e, UNARY)),
+            Piece::Slice(s, from, to) => {
+                let (from, to) = (self.num(from, 0), self.num(to, 0));
+                format!("byte_slice({}, {from}, {to})", self.text(s))
+            }
+            Piece::Call(call, s) => self.call_with(call, Some(s)),
+        }
     }
 
     fn block(&self, body: &[Stmt], indent: usize, out: &mut String) {
@@ -758,6 +899,10 @@ impl Writer<'_> {
                 Stmt::HandOn(call) => {
                     let _ = writeln!(out, "{pad}return {}", self.call(call));
                 }
+                Stmt::ReturnText(pieces) => {
+                    let each: Vec<String> = pieces.iter().map(|p| self.piece(p)).collect();
+                    let _ = writeln!(out, "{pad}return {}", each.join(" + "));
+                }
             }
         }
     }
@@ -773,19 +918,27 @@ fn source(f: &Function, number: usize, names: &[String]) -> String {
         number,
     };
     for (k, h) in f.helpers.iter().enumerate() {
-        let results: Vec<String> = h
-            .results
-            .iter()
-            .map(|r| format!("{}: i32", names[*r]))
-            .collect();
+        let (export, s, gives) = match &h.gives {
+            Gives::Numbers(results) => {
+                let each: Vec<String> = results
+                    .iter()
+                    .map(|r| format!("{}: i32", names[*r]))
+                    .collect();
+                ("", String::new(), format!("({})", each.join(", ")))
+            }
+            Gives::Text { s, exported } => (
+                if *exported { "export " } else { "" },
+                format!(", {}: string", names[*s]),
+                "string".to_string(),
+            ),
+        };
         let _ = writeln!(
             out,
-            "fn h{number}_{k}({}: i32, {}: i32, {}: [i32], {}: [i32]) -> ({}){} {{",
+            "{export}fn h{number}_{k}({}: i32, {}: i32, {}: [i32], {}: [i32]{s}) -> {gives}{} {{",
             names[A],
             names[B],
             names[XS],
             names[YS],
-            results.join(", "),
             if h.fallible { "!" } else { "" }
         );
         writer.block(&h.body, 1, &mut out);
@@ -800,6 +953,7 @@ fn source(f: &Function, number: usize, names: &[String]) -> String {
         Returns::Plain => "i32",
         Returns::Fallible => "i32!",
         Returns::Array => "[i32]!",
+        Returns::Text => "string!",
     };
     let _ = writeln!(
         out,
@@ -891,13 +1045,23 @@ struct Args {
     b: i32,
     xs: Vec<i32>,
     ys: Vec<i32>,
-    /// `ml_cap`, for an array-returning function. Never more than [`ROOM`], which is what the
+    /// `ml_cap`, for an array-returning function, and a fifth of it for one that returns text
+    /// ([`capacity`]). Never more than [`ROOM`], which is what the
     /// child's buffer really holds; at 0 the child passes a NULL buffer (Q12's probe).
     cap: i32,
 }
 
 /// Elements in the child's buffer. The ones past `ml_cap` are there to be left alone.
 const ROOM: usize = 12;
+
+/// What the host passes as `ml_cap`. A text is counted in bytes, and the same buffer holds four
+/// to an element: 40 of its 48 at most.
+fn capacity(returns: Returns, cap: i32) -> i32 {
+    match returns {
+        Returns::Text => cap.saturating_mul(5),
+        Returns::Plain | Returns::Fallible | Returns::Array => cap,
+    }
+}
 
 /// Everything a host can see after a call, in one row: the status, the returned value or
 /// `*out_value`, the two `out` parameters, `*ml_needed`, and the whole buffer. A slot the
@@ -933,6 +1097,9 @@ struct Eval<'a> {
     /// The declared length and the elements, once `result n` ran.
     needed: Option<i32>,
     elements: Vec<i32>,
+    /// The running body's own string, and the text returned so far.
+    own: &'static str,
+    text: String,
     /// An intermediate left i32: the only reason a `-3` the model does not expect is tolerated.
     left_i32: bool,
 }
@@ -951,15 +1118,26 @@ fn expected(f: &Function, args: &Args) -> (Expected, bool) {
         outs: [CANARY; OUTS],
         needed: None,
         elements: Vec::new(),
+        own: "",
+        text: String::new(),
         left_i32: false,
     };
     e.vars[A] = i128::from(args.a);
     e.vars[B] = i128::from(args.b);
-    let ended = e.block(&f.body);
+    let mut ended = e.block(&f.body);
+    if f.returns == Returns::Text && ended.is_ok() {
+        // The NUL is counted, and a text that does not fit whole is a failure.
+        let needed = e.text.len() as i32 + 1;
+        e.needed = Some(needed);
+        if capacity(f.returns, args.cap) < needed {
+            ended = Err(INSUFFICIENT);
+        }
+    }
     let value = match ended {
         Ok(value) => {
             assert_eq!(value.is_none(), f.returns == Returns::Array);
-            value.map(|values| values[0])
+            assert!(e.text.is_empty() || f.returns == Returns::Text);
+            value.and_then(|values| values.first().copied())
         }
         Err(status) => return (failure(f, args, status, e.needed), e.left_i32),
     };
@@ -977,6 +1155,16 @@ fn expected(f: &Function, args: &Args) -> (Expected, bool) {
     for (slot, element) in want[BUFFER..].iter_mut().zip(e.elements) {
         *slot = Some(element);
     }
+    if f.returns == Returns::Text {
+        // Exactly the text and its NUL. The bytes after it stay the host's, inside `ml_cap` too.
+        let mut written = e.text.into_bytes();
+        written.push(0);
+        for (slot, bytes) in want[BUFFER..].iter_mut().zip(written.chunks(4)) {
+            let mut word = CANARY.to_ne_bytes();
+            word[..bytes.len()].copy_from_slice(bytes);
+            *slot = Some(i32::from_ne_bytes(word));
+        }
+    }
     (want, e.left_i32)
 }
 
@@ -992,6 +1180,10 @@ fn failure(f: &Function, args: &Args, status: i32, needed: Option<i32>) -> Expec
     if f.outs {
         // Written or not: DP-O3 promises neither.
         want[FIRST_OUT..NEEDED].fill(None);
+    }
+    // A text is measured before anything is written: only the length is ever told.
+    if f.returns == Returns::Text && status == INSUFFICIENT {
+        want[NEEDED] = needed;
     }
     if f.returns == Returns::Array {
         if status == INSUFFICIENT {
@@ -1020,6 +1212,51 @@ impl Eval<'_> {
         [self.vars[A], self.vars[B]] = vars;
         self.arrays = arrays;
         Ok(results.expect("a helper ends with a `return`"))
+    }
+
+    fn string(&self, t: &Text) -> &'static str {
+        match t {
+            Text::Lit(text) => text,
+            Text::Own(_) => self.own,
+        }
+    }
+
+    /// Append a piece. The leftmost one with no value decides the status.
+    fn piece(&mut self, p: &Piece) -> Step<()> {
+        match p {
+            Piece::Text(t) => self.text.push_str(self.string(t)),
+            Piece::Digits(e) => {
+                let n = self.narrow(e)?;
+                self.text.push_str(&n.to_string());
+            }
+            Piece::Grouped(e) => {
+                let n = self.narrow(e)?;
+                let digits = n.unsigned_abs().to_string();
+                if n < 0 {
+                    self.text.push('-');
+                }
+                for (at, digit) in digits.chars().enumerate() {
+                    if at > 0 && (digits.len() - at) % 3 == 0 {
+                        self.text.push(',');
+                    }
+                    self.text.push(digit);
+                }
+            }
+            Piece::Slice(s, from, to) => {
+                let s = self.string(s);
+                let (from, to) = (self.narrow(from)?, self.narrow(to)?);
+                let span = usize::try_from(from).ok().zip(usize::try_from(to).ok());
+                let found = span.and_then(|(from, to)| s.get(from..to));
+                self.text.push_str(found.ok_or(OUT_OF_RANGE)?);
+            }
+            Piece::Call(call, s) => {
+                let passed = self.string(s);
+                let own = std::mem::replace(&mut self.own, passed);
+                self.call(call)?;
+                self.own = own;
+            }
+        }
+        Ok(())
     }
 
     /// The results, once a `return` ran.
@@ -1054,6 +1291,12 @@ impl Eval<'_> {
                     Some(each.collect::<Step<Vec<i32>>>()?)
                 }
                 Stmt::HandOn(call) => Some(self.call(call)?),
+                Stmt::ReturnText(pieces) => {
+                    for p in pieces {
+                        self.piece(p)?;
+                    }
+                    Some(Vec::new())
+                }
                 Stmt::Receive(names, call) => {
                     let results = self.call(call)?;
                     assert_eq!(names.len(), results.len());
@@ -1266,7 +1509,7 @@ fn call_in_child(dir: &Path, dll: &Path, plan: &[Call], deadline: Duration) -> R
             c.args.a,
             c.args.b,
             list(&c.args.ys),
-            c.args.cap
+            capacity(c.returns, c.args.cap)
         );
     }
     std::fs::write(dir.join("plan"), text).expect("write the plan");
@@ -1378,8 +1621,8 @@ fn the_child_makes_the_calls() {
             "Plain+outs" => (*status, *value) = (0, call!(o => Out, p => Out)),
             "Fallible" => *status = call!(value => Out),
             "Fallible+outs" => *status = call!(o => Out, p => Out, value => Out),
-            "Array" => *status = call!(buffer => Out, cap => i32, needed => Out),
-            "Array+outs" => {
+            "Array" | "Text" => *status = call!(buffer => Out, cap => i32, needed => Out),
+            "Array+outs" | "Text+outs" => {
                 *status = call!(o => Out, p => Out, buffer => Out, cap => i32, needed => Out)
             }
             other => panic!("the plan says {other:?}"),
@@ -1436,6 +1679,8 @@ struct Tally {
     values: usize,
     /// Successful calls that returned at least one element.
     arrays: usize,
+    /// Successful calls that returned a text that is not empty.
+    texts: usize,
     domain_errors: usize,
     truncated: usize,
     out_of_range: usize,
@@ -1480,6 +1725,7 @@ fn compare(
         tally.calls += 1;
         match got[STATUS] {
             0 if f.returns == Returns::Array => tally.arrays += usize::from(got[NEEDED] > 0),
+            0 if f.returns == Returns::Text => tally.texts += usize::from(got[NEEDED] > 1),
             0 => tally.values += 1,
             INSUFFICIENT => tally.truncated += 1,
             OUT_OF_RANGE => tally.out_of_range += 1,
@@ -1574,11 +1820,32 @@ fn explore(seed: u64) {
         shapes.iter().all(|n| *n > 0),
         "a shape is missing: {shapes:?}"
     );
+    // And with a text function, by where the call stands and what is called.
+    fn text_calls(l: &str) -> bool {
+        l.starts_with("return ") && l.contains("\")")
+    }
+    let shapes = [
+        lines(|l| l.starts_with("export fn h")),
+        lines(|l| l.starts_with("fn h") && l.ends_with("-> string {")),
+        lines(|l| l.starts_with("fn h") && l.ends_with("-> string! {")),
+        lines(|l| text_calls(l) && l.starts_with("return h")),
+        lines(|l| text_calls(l) && l.contains(" + h")),
+        lines(|l| text_calls(l) && l.contains(" + try h")),
+    ];
+    println!(
+        "  seed {seed:#x}, text: exported, without `!`, with `!`, called first, called later, \
+         with `try`: {shapes:?}"
+    );
+    assert!(
+        shapes.iter().all(|n| *n > 0),
+        "a shape is missing: {shapes:?}"
+    );
     let tally = compare(&functions, &plain, &calls, &dir, seed);
     println!("  seed {seed:#x}, plain names: {tally:?}");
     assert!(
         tally.values > 0
             && tally.arrays > 0
+            && tally.texts > 0
             && tally.domain_errors > 0
             && tally.truncated > 0
             && tally.out_of_range > 0

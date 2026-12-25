@@ -160,6 +160,41 @@ export fn points(prices: [i32], island: bool) -> i32! {
 - **결과 하나가 넘치면 전체가 `-3`이다** — `!` 함수에서 부르면 `_`로 버린 결과가 넘쳐도 그렇다. 합계 둘을 한 함수로 합치면, 하나만 쓰던 `export`도
   다른 하나의 넘침으로 실패한다.
 
+**내부 함수는 문자열도 돌려줄 수 있다**(SPEC-text-functions). 부른 자리에는 그 문자열이 이어 쓰인다. 같은 서식을 여러 문구가 쓰면 한 번만 적는다:
+
+```mls
+error BAD_TIME = 1
+
+fn two(n: i32) -> string {
+  if n < 10 { return "0" + n as string }
+  return n as string
+}
+
+fn clock(minutes: i32) -> string! {
+  if minutes < 0 || minutes >= 1440 { fail BAD_TIME }
+  return two(minutes / 60) + ":" + two(minutes % 60)
+}
+
+export fn window(opens: i32, closes: i32) -> string! {
+  return try clock(opens) + "-" + try clock(closes)
+}
+
+export fn sign(name: string, opens: i32, closes: i32) -> string! {
+  if opens == closes { return name + " (closed)" }
+  return name + " " + try window(opens, closes)
+}
+```
+
+- **부르는 자리는 문자열을 돌려주는 함수의 `return`뿐이다** — 홀로, 또는 `+`로 이은 조각으로. `let t = two(n)`, 인자, `==`에는 쓸 수 없다.
+  이름을 붙이고 싶은 문구는 함수로 만든다.
+- **실패할 수 있는 조각마다 바로 앞에 `try`를 적는다.** 부르는 함수도 `!`여야 한다. `try`가 `+` 사슬 가운데 서는 것은 이 호출뿐이다.
+  `byte_slice` · `fixed` · `grouped`는 내장 함수라 `try`를 붙이지 않는다.
+- **`!`는 `fail`, `try`, 배열 읽기, `byte_slice` · `fixed` · `grouped`가 있을 때 붙인다.** `two`처럼 없으면 `-> string`이고, `export fn`은 언제나 `-> string!`이다.
+  `!`가 없는 문자열 함수도 `i32`가 넘치면 `-3`이 되어 `export`까지 올라간다.
+- **`out`이 없는 `export`도 같은 문법으로 부른다**(`try window(…)`). `out`이 있으면 호스트만 부를 수 있다.
+- **불린 문자열 함수는 `export`가 불릴 때마다 두 번 돈다** — 길이를 재면서 한 번, 쓰면서 한 번. `export`의 본문은 한 번이다. 긴 반복문은 `export`의 본문이나
+  숫자를 돌려주는 함수에 두고, 문자열 함수에는 그 값을 넘긴다.
+
 | 식 | 타입 | 값 | 무엇을 보여 주나 |
 |---|---|---|---|
 | `-7 / 2` | `i32` | `-3` | 정수 `/`는 0 쪽으로 자른다 |
@@ -176,7 +211,7 @@ export fn points(prices: [i32], island: bool) -> i32! {
 ### 구현된 것
 
 - 타입: `f64`, `bool`, `i32`, `string`, 그리고 **배열** `[f64]`·`[i32]`·`[bool]`.
-  `string`은 **파라미터**와 **`-> string!` 반환** 둘 다 되고(지역 변수는 아직 안 된다 — 모듈에
+  `string`은 **파라미터**와 **반환** 둘 다 되고(지역 변수는 아직 안 된다 — 모듈에
   할당자가 없다), 배열은 **입력**(빌린 포인터)과 **반환**(`-> [T]!`, Q12) 둘 다 된다. 각각의
   계약은 아래 해당 항목에 있다.
   > *(2026-09-22 정정: 이 줄이 `string`을 **파라미터 자리에만** 쓸 수 있는 것으로 적고 배열을
@@ -194,9 +229,10 @@ export fn points(prices: [i32], island: bool) -> i32! {
 - **실패 가능 함수 호출** `let x = try f(a)` · `x = try f(a)` · `return try f(a)` — 피호출자가
   실패하면 **호출자가 그 자리에서 즉시 반환**하며 status는 피호출자의 코드 **그대로**다.
   **호출자도 `-> T!`여야 한다**(status 채널이 필요하다). `try`는 **문장 형태**이므로 식 안에
-  들어갈 수 없다(`1 + try f(x)`·`f(try g(x))`·`if try f(x)`는 파서가 거부). v1의 피호출자는
+  들어갈 수 없다(`1 + try f(x)`·`f(try g(x))`·`if try f(x)`는 거부된다). 예외는 돌려주는 문자열의
+  조각 하나다(`return "a" + try t(x)`, SPEC-text-functions). 피호출자는
   **내부 `fn`과 `export fn` 둘 다**이고(#101이 모든 함수를 `ml_fn_<이름>` 본문 + 얇은 어댑터로
-  쪼갠 뒤부터), `-> string!`·`-> [T]!`인 함수는 아직 부를 수 없다(결과가 호스트 버퍼로 가는데 모듈 안에 받을 자리가 없다).
+  쪼갠 뒤부터), `-> [T]!`인 함수는 아직 부를 수 없다(결과가 호스트 버퍼로 가는데 모듈 안에 받을 자리가 없다).
   결과가 여럿이거나 `out`이 있는 함수는 `let (…) = try f(a)`로 받는다
   > *(2026-09-22 정정: 이 줄이 피호출자를 **내부 함수로만** 한정하고 있었다 — 같은 항목 열 줄
   > 아래가 export도 `try`로 부를 수 있다(#101)고 적는데도.)*
@@ -342,8 +378,8 @@ export fn points(prices: [i32], island: bool) -> i32! {
   codegen 대상이 아니기** 때문이다
 - **문자열 입력** `export fn f(code: string) -> f64` — 입력은 **파라미터**로만 받는다(내부 `fn`의
   파라미터도 된다). **지역 변수는 거부한다** — 그 문자열이 살 곳이 없다(모듈에 할당자가 없다).
-  **`out`도 거부한다** — 돌려주는 길은 아래 **문자열 반환** 하나이고(`export fn`의 `-> string!`, Q12),
-  한 함수가 돌려주는 문자열은 하나다. `!` 없는 `-> string`과 내부 `fn`의 문자열 반환은 거부한다.
+  **`out`도 거부한다** — 돌려주는 길은 아래 **문자열 반환** 하나이고(호스트에게는 `-> string!`, Q12),
+  한 함수가 돌려주는 문자열은 하나다. `export fn`의 `!` 없는 `-> string`은 거부한다.
   ABI는 **NUL 종료 `const char*`**(Delphi `PAnsiChar`), 호출 동안 **빌린다**(D16 (1)).
   연산은 **`==`·`!=`, 그리고 `byte_len(s)`** 다. `byte_len`은 **첫 NUL 앞까지의 바이트 수**이고
   (`""` → `0`) **문자 수가 아니다** — UTF-8 한글 두 글자는 **6**이다(실측). 인코딩을 정하지 않은
@@ -356,7 +392,8 @@ export fn points(prices: [i32], island: bool) -> i32! {
   C는 `int32_t mlx_f(…, char* ml_buf, int32_t ml_cap, int32_t* ml_needed)`, Delphi는 `ml_buf: PByte`.
   `ml_cap`·`*ml_needed`는 **NUL 포함 총 바이트**이고, **절단은 성공이 아니라 실패**(음수 status)이며
   그때 버퍼는 **한 바이트도 쓰이지 않는다**. 길이를 모르면 `ml_cap = 0`(버퍼는 NULL 가능)으로
-  한 번 물어보고 다시 부른다 — **항상 2회에 수렴한다**. `export fn` 전용(SPEC-string-return)
+  한 번 물어보고 다시 부른다 — **항상 2회에 수렴한다**(SPEC-string-return). 내부 `fn`의 `-> string`은
+  이 버퍼를 직접 받지 않는다: 부른 `export`의 버퍼에 이어 쓴다(SPEC-text-functions)
 - **배열 입력** `export fn total(xs: [i32]) -> i32!` — 입력은 **파라미터**로만 받고(내부 `fn`의
   파라미터도 된다) **읽기 전용**이며, 원소는 **스칼라만**(`[i32]`·`[f64]`·`[bool]`). 지역·리터럴·중첩·`out`은
   거부하고, 받은 배열을 `return xs`로 그대로 돌려주는 것도 거부한다. 돌려주는 길은 아래 **배열 반환**
@@ -387,7 +424,7 @@ export fn points(prices: [i32], island: bool) -> i32! {
   없다** — 값이 호스트의 버퍼이므로 본문이 끝나는 것이 반환이고, `return <값>`은 거부된다(SPEC-array-return)
 - **문자열 연결** `a + b` — 양변이 **둘 다 `string`**일 때만이다. `"x" + n`은 **거부**된다
   (암시적 변환 금지 규칙에 예외를 만들지 않는다 — DP-K1). 결과는 **호스트 버퍼에 직접 이어 쓰이며**
-  중간 값이 없다. 그래서 쓸 수 있는 자리는 **`-> string!`의 `return` 식뿐**이다 — 지역 변수에 담거나
+  중간 값이 없다. 그래서 쓸 수 있는 자리는 **문자열을 돌려주는 함수의 `return` 식뿐**이다 — 지역 변수에 담거나
   인자로 넘길 수 없다(모듈에 할당자가 없다). 절단은 여전히 실패이고 버퍼는 무기록(SPEC-string-concat)
 - **`i32 as string`** — 십진 표기를 만든다. `i32::MIN`까지 정확하다(실측). **`f64 as string`·
   `bool as string`은 없다** — 소수는 아래 `fixed`가 만든다(DP-M1)
@@ -430,7 +467,7 @@ export fn points(prices: [i32], island: bool) -> i32! {
   `byte_slice(...) == "…"`, 전부 **바이트**다.
   배열의 `len(xs)`는 **원소 개수**이고 Q12의 `ml_needed`는 **NUL 포함**이라 서로 다른 수다 —
   `slices/SPEC-string-length.md` §2.1)
-  (구현된 것: 입력 파라미터 · `==`/`!=` · `-> string!` 반환 · **연결** · **`i32 as string`** ·
+  (구현된 것: 입력 파라미터 · `==`/`!=` · `-> string!` 반환 · 내부 `fn`의 `-> string` · **연결** · **`i32 as string`** ·
   **`byte_slice`**. 연결과 부분문자열은 `return` 자리에만 놓을 수 있고 이름을 붙일 수 없다 —
   모듈에 할당자가 없다)
 - **비ASCII 리터럴을 비교하는 것** — `c == "승인"`은 거부된다. **반환은 된다**

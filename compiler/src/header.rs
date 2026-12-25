@@ -437,12 +437,13 @@ pub fn emit_c_header(module: &IrModule, dll_name: &str) -> String {
 }
 
 /// For every function, the error NAMES it can fail with — its own `fail`s plus everything
-/// reachable through `try` (DP-F10).
+/// reachable through `try` (DP-F10) and through the text functions it calls.
 ///
-/// Only `try` edges carry errors: a plain call cannot target a fallible callee, so an
-/// infallible helper can never contribute a code. `reject_recursion` has already proved the
-/// call graph acyclic, so the walk terminates without a visited-set for cycles — but one is
-/// kept anyway, because this function must not hang if it is ever reached with hand-built IR.
+/// Only those edges carry errors: a plain call cannot target a fallible callee, so an
+/// infallible helper can never contribute a code. A text function without a `!` holds no `fail`
+/// and no `try`, so following it adds nothing. `reject_recursion` has already proved the call
+/// graph acyclic, so the walk terminates without a visited-set for cycles — but one is kept
+/// anyway, because this function must not hang if it is ever reached with hand-built IR.
 ///
 /// Names, not numbers: the header prints `ML_<MODULE>_ERR_<NAME>`, which is what a host reads.
 fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
@@ -470,7 +471,7 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
                 // after `result`, and the index bound is checked by generated code rather than
                 // by a Mathless call. So they contribute no error code and no callee -- but
                 // they are listed rather than wildcarded, so a future form that CAN fail has
-                // to come back here and say so.
+                // to come back here and say so. (`Return` holds text calls: `text_callees`.)
                 IrStmt::ResultLen(_)
                 | IrStmt::ResultSet { .. }
                 | IrStmt::Return(_)
@@ -486,6 +487,7 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
     for f in &module.functions {
         let (mut codes, mut callees) = (Vec::new(), Vec::new());
         scan(&f.body, &mut codes, &mut callees);
+        callees.extend(crate::ir::text_callees(&f.body));
         direct.insert(f.name.as_str(), (codes, callees));
     }
 

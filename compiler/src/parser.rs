@@ -22,13 +22,15 @@
 //! block     := '{' stmt* '}'
 //! stmt      := 'if' expr block | 'while' expr block
 //!            | 'for' ident 'in' expr '..' expr block    … `for` and `in` are contextual
-//!            | 'return' expr | 'return' try_call
+//!            | 'return' expr
 //!            | 'return' '(' expr (',' expr)+ ')'       … the comma is what tells it from an expr
 //!            | 'fail' ident
-//!            | 'let' 'mut'? ident '=' (expr | try_call)
+//!            | 'let' 'mut'? ident '=' expr
 //!            | 'let' '(' ident (',' ident)+ ')' '=' (call | try_call)    … '_' is an ident
-//!            | ident '=' (expr | try_call)
-//! try_call  := 'try' ident '(' args? ')'
+//!            | ident '=' expr
+//! try_call  := 'try' ident '(' args? ')'               … `typeck` allows it as the whole
+//!                                                      … `expr` of a statement above, and as a
+//!                                                      … piece of a returned text
 //! expr      := or
 //! or        := and ('||' and)*
 //! and       := compare ('&&' compare)*
@@ -38,7 +40,7 @@
 //! cast      := unary ('as' type)*
 //! unary     := ('-'|'!') unary | primary
 //! primary   := number | int_literal | string_literal | 'true' | 'false'
-//!            | ident | ident '(' args? ')' | '(' expr ')'
+//!            | ident | ident '(' args? ')' | try_call | '(' expr ')'
 //! args      := expr (',' expr)*
 //! ```
 //!
@@ -136,7 +138,9 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                     work.push((Node::E(lhs), d + 1));
                     work.push((Node::E(rhs), d + 1));
                 }
-                Expr::Call { args, .. } => work.extend(args.iter().map(|a| (Node::E(a), d + 1))),
+                Expr::Call { args, .. } | Expr::TryCall { args, .. } => {
+                    work.extend(args.iter().map(|a| (Node::E(a), d + 1)))
+                }
                 // The base is a name, so only the index is a subtree.
                 Expr::Index { index, .. } => work.push((Node::E(index), d + 1)),
                 Expr::Number(_) | Expr::Str(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Var(_) => {}
@@ -886,14 +890,6 @@ impl Parser {
             }
             Token::Return => {
                 self.pos += 1;
-                if self.peek() == &Token::Try {
-                    let (callee, args) = self.parse_try_call()?;
-                    return Ok(Stmt::TryCall {
-                        dest: TryDest::Return,
-                        callee,
-                        args,
-                    });
-                }
                 if self.peek() == &Token::LParen && self.list_at(self.pos).0 {
                     let open = self.pos;
                     self.pos += 1;
@@ -924,7 +920,7 @@ impl Parser {
                     return self
                         .err("several results are returned in parentheses: `return (a, b)`");
                 }
-                Ok(Stmt::Return(e))
+                Ok(Self::one_value(TryDest::Return, e))
             }
             Token::Fail => {
                 self.pos += 1;
@@ -954,36 +950,16 @@ impl Parser {
                     ));
                 }
                 self.eat(&Token::Assign, "'='")?;
-                if self.peek() == &Token::Try {
-                    let (callee, args) = self.parse_try_call()?;
-                    return Ok(Stmt::TryCall {
-                        dest: TryDest::Let { name, mutable },
-                        callee,
-                        args,
-                    });
-                }
                 let value = self.parse_expr()?;
-                Ok(Stmt::Let {
-                    name,
-                    value,
-                    mutable,
-                })
+                Ok(Self::one_value(TryDest::Let { name, mutable }, value))
             }
             // Assignment is the only statement that starts with an identifier, so one token
             // of lookahead (`ident` then `=`) is enough to tell it from a stray expression.
             Token::Ident(_) if self.peek_at(1) == &Token::Assign => {
                 let name = self.ident("variable name")?;
                 self.pos += 1; // '='
-                if self.peek() == &Token::Try {
-                    let (callee, args) = self.parse_try_call()?;
-                    return Ok(Stmt::TryCall {
-                        dest: TryDest::Assign(name),
-                        callee,
-                        args,
-                    });
-                }
                 let value = self.parse_expr()?;
-                Ok(Stmt::Assign { name, value })
+                Ok(Self::one_value(TryDest::Assign(name), value))
             }
             // `for` is not a keyword: no other statement starts with it, so nothing else has to
             // give the name up.
@@ -1153,12 +1129,29 @@ impl Parser {
         })
     }
 
-    /// `try IDENT ( args )` — the ONLY shape `try` accepts (DP-F2/DP-F3).
+    /// `return <e>`, `let x = <e>` or `x = <e>`. A `try` call that is the whole expression makes
+    /// the statement form of DP-F2; inside a larger one it stays [`Expr::TryCall`].
+    fn one_value(dest: TryDest, value: Expr) -> Stmt {
+        match (value, dest) {
+            (Expr::TryCall { name, args }, dest) => Stmt::TryCall {
+                dest,
+                callee: name,
+                args,
+            },
+            (value, TryDest::Return) => Stmt::Return(value),
+            (value, TryDest::Let { name, mutable }) => Stmt::Let {
+                name,
+                value,
+                mutable,
+            },
+            (value, TryDest::Assign(name)) => Stmt::Assign { name, value },
+        }
+    }
+
+    /// `try IDENT ( args )` — the ONLY shape `try` accepts (DP-F3).
     ///
-    /// The grammar, not the typechecker, is what forbids `try` inside an expression: no AST
-    /// node exists for a try-call, so `1 + try f(x)`, `f(try g(x))` and `if try f(x)` cannot be
-    /// built. That is deliberate — it makes the `i32` division guard's right-operand-first
-    /// evaluation and the `&&` short-circuit hazard unreachable rather than merely tested.
+    /// WHERE it may stand is the typechecker's to say, because the answer depends on what the
+    /// callee returns: text is a piece of a returned text, anything else is received first.
     ///
     /// Only a CALL may follow. `try x` or `try (a + b)` is refused here with a message that
     /// says what `try` is for, rather than failing later as a type error about something else.
@@ -1376,6 +1369,10 @@ impl Parser {
                     });
                 }
                 Ok(Expr::Var(s))
+            }
+            Token::Try => {
+                let (name, args) = self.parse_try_call()?;
+                Ok(Expr::TryCall { name, args })
             }
             Token::LParen => {
                 let open = self.pos;

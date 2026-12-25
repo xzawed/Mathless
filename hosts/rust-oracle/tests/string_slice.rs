@@ -202,6 +202,88 @@ fn an_out_of_range_span_writes_nothing() {
     drop(m);
 }
 
+/// **The leftmost failing piece decides the status** — `LANGUAGE.md` evaluates operands left to
+/// right, and `+` on strings is no exception.
+///
+/// The pieces used to be bound by KIND (digits and borrowed strings, then spans, then
+/// `fixed`/`grouped`), which nothing could observe while every failing piece failed with `-2`.
+/// Checked arithmetic gave i32 operations `-3`, and from then on `byte_slice(s, 0, 9) +
+/// (n * 1000) as string` answered `-3` when both failed (§9-90.7).
+///
+/// Every piece that can overflow is paired with every piece that can be out of range, in both
+/// orders, so an order that is right for one pair of kinds only does not pass.
+#[test]
+fn the_leftmost_failing_piece_decides_the_status() {
+    type PairFn =
+        extern "C" fn(*const c_char, *const i32, i32, i32, i32, *mut u8, i32, *mut i32) -> i32;
+    // `n` overflows when multiplied by 1000; `m` is past the end of `s`, of `xs`, and of the
+    // place counts. Both are parameters because a literal out of range is refused statically.
+    let overflowing = [
+        "(n * 1000) as string",
+        "byte_slice(s, 0, n * 1000)",
+        "fixed(1.0, n * 1000)",
+        "grouped(1.0, n * 1000)",
+    ];
+    let out_of_range = [
+        "xs[m] as string",
+        "byte_slice(s, 0, m)",
+        "fixed(1.0, m)",
+        "grouped(1.0, m)",
+    ];
+    let mut src = String::new();
+    let mut cases = Vec::new();
+    for over in overflowing {
+        for range in out_of_range {
+            for (left, right, want) in [
+                (over, range, mlc::abi::ML_ST_OVERFLOW),
+                (range, over, mlc::abi::ML_ST_INDEX_OUT_OF_RANGE),
+            ] {
+                let name = format!("p{}", cases.len());
+                // A literal and a borrowed string stand between and around them: neither can
+                // fail, and neither may move the two that can.
+                let text = format!("\"a\" + {left} + s + {right}");
+                src += &format!(
+                    "export fn {name}(s: string, xs: [i32], n: i32, m: i32) -> string! \
+                     {{ return {text} }}\n"
+                );
+                cases.push((name, text, want));
+            }
+        }
+    }
+    let (_out, m) = build("order", "pairs", &src);
+    let xs = [1i32, 2];
+    let mut wrong = Vec::new();
+    for (name, text, want) in &cases {
+        let sym = format!("mlx_{name}\0");
+        let f: PairFn = unsafe { std::mem::transmute(m.symbol(sym.as_bytes()).unwrap()) };
+        let mut buf = Canary::new();
+        let mut needed = -7i32;
+        let status = f(
+            c"ab".as_ptr(),
+            xs.as_ptr(),
+            2,
+            2_147_484,
+            12,
+            buf.ptr(),
+            64,
+            &mut needed,
+        );
+        if status != *want {
+            wrong.push(format!("{text}: want {want}, got {status}"));
+        }
+        assert!(buf.is_pristine(), "{text}: a failed call wrote a byte");
+        assert_eq!(needed, -7, "{text}: a failed call moved `*ml_needed` (D17)");
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} pairs report the wrong piece:\n{}",
+        wrong.len(),
+        cases.len(),
+        wrong.join("\n")
+    );
+    drop(m);
+}
+
 /// **Acceptance G** — the Q12 probe works for a span exactly as it does for any other return.
 #[test]
 fn the_probe_protocol_works_for_a_span() {

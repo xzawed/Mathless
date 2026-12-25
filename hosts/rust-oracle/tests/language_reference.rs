@@ -164,27 +164,42 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
 
     // A receipt line with three grouped amounts reached this limit (2026-12-25).
     let joined = |piece: &str, n: usize| vec![piece; n].join(" + ");
-    let text = |e: &str| format!("export fn f(n: i32) -> string! {{ return {e} }}");
-    for (piece, most) in [("\"a\"", 63), ("n as string", 31)] {
-        assert!(
-            section().contains(&format!("{most}개까지")),
-            "LANGUAGE.md does not say {most} pieces"
-        );
-        ok(&text(&joined(piece, most)));
-        refused(&text(&joined(piece, most + 1)));
-    }
-    // Every enclosing `if` takes one level from the same budget.
-    let inside = |e: &str| {
-        format!("export fn f(n: i32) -> string! {{ if n > 0 {{ return {e} }} return \"z\" }}")
+    // The document gives one budget and three prices; read them, then check that they predict
+    // the compiler at every depth. Two earlier wordings each missed one combination.
+    let price = |before: &str| -> usize {
+        let section = section();
+        let at = section
+            .find(before)
+            .unwrap_or_else(|| panic!("LANGUAGE.md no longer says {before:?}"));
+        let digits: String = section[at + before.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().unwrap()
     };
-    assert!(
-        section().contains("한 겹 안에서는 62개"),
-        "LANGUAGE.md does not give the limit inside one `if`"
-    );
-    ok(&inside(&joined("\"a\"", 62)));
-    refused(&inside(&joined("\"a\"", 63)));
-    let half = joined("n as string", 31);
-    ok(&text(&format!("({half}) + ({half})")));
+    let budget = price("`+` 사슬 하나는 ");
+    let plain = price("이름이나 리터럴 조각이 ");
+    let cast = price("`이름 as string` 조각이 ");
+    let level = price("감싼 `if` 한 겹이 ");
+    let nested = |ifs: usize, e: &str| {
+        let open = "if n > 0 { ".repeat(ifs);
+        let close = "} ".repeat(ifs);
+        let last = if ifs > 0 { "return \"z\" " } else { "" };
+        format!("export fn f(n: i32) -> string! {{ {open}return {e} {close}{last}}}")
+    };
+    for ifs in 0..4 {
+        for (piece, each) in [("\"a\"", plain), ("n as string", cast)] {
+            let most = (budget - ifs * level) / each;
+            ok(&nested(ifs, &joined(piece, most)));
+            refused(&nested(ifs, &joined(piece, most + 1)));
+        }
+        let rest = budget - ifs * level - cast;
+        let mixed = |n: usize| format!("{} + n as string", joined("\"a\"", n));
+        ok(&nested(ifs, &mixed(rest / plain)));
+        refused(&nested(ifs, &mixed(rest / plain + 1)));
+    }
+    let half = joined("n as string", budget / cast);
+    ok(&nested(0, &format!("({half}) + ({half})")));
 }
 
 /// Three authors of large modules asked whether a helper without `!` computes exactly when a

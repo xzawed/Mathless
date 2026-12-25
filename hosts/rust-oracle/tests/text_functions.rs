@@ -496,3 +496,57 @@ fn the_parcel_example_answers() {
     assert_eq!(receipt(700, 5000), ok("5,000원 - 3,500원 = 1,500원"));
     assert_eq!(receipt(5001, 5000), ok("1,000원 부족"));
 }
+
+/// A text is measured in an i32. One byte past what that holds is `-3`, and the longest one it
+/// does hold is still told to the byte.
+///
+/// The sum used to wrap to a negative number, which is below every capacity: a probe with a NULL
+/// buffer then went on to write through it and took the host down. It needs sixty copies of a
+/// long string, or thirty functions that each say something twice.
+#[test]
+fn a_text_longer_than_an_i32_can_count_is_an_overflow() {
+    let twenty = ["s"; 20].join(" + ");
+    let sixty = format!("({twenty}) + ({twenty}) + ({twenty})");
+    let src = format!(
+        "fn told(s: string, end: string) -> string {{ return {sixty} + end }}\n\
+         export fn chain(s: string, xs: [i32], n: i32) -> string! {{\n\
+           if n == 7 {{ return {sixty} + \"1234567\" }}\n\
+           return {sixty} + \"123456\"\n\
+         }}\n\
+         export fn called(s: string, xs: [i32], n: i32) -> string! {{\n\
+           if n == 7 {{ return told(s, \"1234567\") }}\n\
+           if n == 6 {{ return told(s, \"123456\") }}\n\
+           return told(s, \"123\") + told(\"\", \"4567\")\n\
+         }}\n"
+    );
+    let (_out, m) = build("too_long", &src);
+    let s = std::ffi::CString::new(vec![b'a'; 35_791_394]).unwrap();
+    for (name, n, want) in [
+        ("chain", 6, (ML_ST_INSUFFICIENT_BUFFER, i32::MAX)),
+        ("chain", 7, (ML_ST_OVERFLOW, UNTOUCHED)),
+        ("called", 6, (ML_ST_INSUFFICIENT_BUFFER, i32::MAX)),
+        ("called", 7, (ML_ST_OVERFLOW, UNTOUCHED)),
+        ("called", 0, (ML_ST_OVERFLOW, UNTOUCHED)),
+    ] {
+        let f: TextFn =
+            unsafe { std::mem::transmute(m.symbol(format!("mlx_{name}\0").as_bytes()).unwrap()) };
+        // With room first: a wrapped count writes inside `cap` there, and answers 0.
+        let mut buf = [0xAAu8; 16];
+        let mut needed = UNTOUCHED;
+        let status = f(
+            s.as_ptr(),
+            [0].as_ptr(),
+            1,
+            n,
+            buf.as_mut_ptr(),
+            16,
+            &mut needed,
+        );
+        assert_eq!((status, needed), want, "{name}({n})");
+        assert_eq!(buf, [0xAA; 16], "{name}({n})");
+        let mut needed = UNTOUCHED;
+        let null = core::ptr::null_mut();
+        let status = f(s.as_ptr(), [0].as_ptr(), 1, n, null, 0, &mut needed);
+        assert_eq!((status, needed), want, "{name}({n}), the probe");
+    }
+}

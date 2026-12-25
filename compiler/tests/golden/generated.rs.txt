@@ -154,7 +154,7 @@ fn ml_fn_bank_code(acct: *const u8, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mu
     let __l0 = ml_sublen(__s0, __f0, __t0);
     if __l0 < 0 { return -2; }
     let mut __n: i32 = 1;
-    __n += __l0;
+    __n = match (__n).checked_add(__l0) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -177,7 +177,7 @@ fn ml_fn_account_body(acct: *const u8, ml_buf: *mut u8, ml_cap: i32, ml_needed: 
     let __l0 = ml_sublen(__s0, __f0, __t0);
     if __l0 < 0 { return -2; }
     let mut __n: i32 = 1;
-    __n += __l0;
+    __n = match (__n).checked_add(__l0) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -206,9 +206,9 @@ fn ml_fn_masked(acct: *const u8, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i
     let __l2 = ml_sublen(__s2, __f2, __t2);
     if __l2 < 0 { return -2; }
     let mut __n: i32 = 1;
-    __n += __l0;
-    __n += ml_slen(__p1);
-    __n += __l2;
+    __n = match (__n).checked_add(__l0) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(__l2) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -773,8 +773,8 @@ fn ml_fn_cart_label(each: i32, qty: i32, ml_buf: *mut u8, ml_cap: i32, ml_needed
         if !__ok0 { return -2; }
         let __p1 = b"\xEC\x9B\x90 (\xEB\xAC\xB4\xEB\xA3\x8C\xEB\xB0\xB0\xEC\x86\xA1)\0".as_ptr();
         let mut __n: i32 = 1;
-        __n += ml_grplen(__v0, __k0);
-        __n += ml_slen(__p1);
+        __n = match (__n).checked_add(ml_grplen(__v0, __k0)) { Some(__m) => __m, None => return -3 };
+        __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
         unsafe { *ml_needed = __n; }
         if ml_cap < __n { return -1; }
         let mut __o: i32 = 0;
@@ -794,10 +794,10 @@ fn ml_fn_cart_label(each: i32, qty: i32, ml_buf: *mut u8, ml_cap: i32, ml_needed
     if !__ok2 { return -2; }
     let __p3 = b"\xEC\x9B\x90\0".as_ptr();
     let mut __n: i32 = 1;
-    __n += ml_grplen(__v0, __k0);
-    __n += ml_slen(__p1);
-    __n += ml_grplen(__v2, __k2);
-    __n += ml_slen(__p3);
+    __n = match (__n).checked_add(ml_grplen(__v0, __k0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_grplen(__v2, __k2)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p3)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -996,8 +996,8 @@ fn ml_fn_account_label(acct: *const u8, ml_buf: *mut u8, ml_cap: i32, ml_needed:
     if __l0 < 0 { return -2; }
     let __p1 = b"\xEB\xB2\x88 \xEA\xB3\x84\xEC\xA2\x8C\0".as_ptr();
     let mut __n: i32 = 1;
-    __n += __l0;
-    __n += ml_slen(__p1);
+    __n = match (__n).checked_add(__l0) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -1546,7 +1546,7 @@ fn ml_fn_amount(won: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> 
     let (__v0, __ok0) = ml_fixscale(__x0, __k0);
     if !__ok0 { return -2; }
     let mut __n: i32 = 1;
-    __n += ml_fixlen(__v0, __k0);
+    __n = match (__n).checked_add(ml_fixlen(__v0, __k0)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -1566,8 +1566,8 @@ fn ml_fn_labelled(won: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -
     let (__v1, __ok1) = ml_fixscale(__x1, __k1);
     if !__ok1 { return -2; }
     let mut __n: i32 = 1;
-    __n += ml_slen(__p0);
-    __n += ml_fixlen(__v1, __k1);
+    __n = match (__n).checked_add(ml_slen(__p0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_fixlen(__v1, __k1)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -1588,8 +1588,8 @@ fn ml_fn_rate(fraction: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) 
     if !__ok0 { return -2; }
     let __p1 = b"%\0".as_ptr();
     let mut __n: i32 = 1;
-    __n += ml_fixlen(__v0, __k0);
-    __n += ml_slen(__p1);
+    __n = match (__n).checked_add(ml_fixlen(__v0, __k0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -1614,9 +1614,9 @@ fn ml_fn_total_line(items: i32, won: f64, ml_buf: *mut u8, ml_cap: i32, ml_neede
     let (__v2, __ok2) = ml_fixscale(__x2, __k2);
     if !__ok2 { return -2; }
     let mut __n: i32 = 1;
-    __n += ml_grplen(__v0, __k0);
-    __n += ml_slen(__p1);
-    __n += ml_grplen(__v2, __k2);
+    __n = match (__n).checked_add(ml_grplen(__v0, __k0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_grplen(__v2, __k2)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -2068,14 +2068,14 @@ fn ml_st_two(n: i32, __w: *mut u8, __cap: i32, __o: &mut i32) -> i32 {
     if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }
     if (n < 10i32) {
         let __p0 = b"0\0".as_ptr();
-        *__o = if __w.is_null() { *__o + ml_slen(__p0) } else { ml_wstr(__w, *__o, __p0, __cap) };
+        *__o = if __w.is_null() { match (*__o).checked_add(ml_slen(__p0)) { Some(__m) => __m, None => return -3 } } else { ml_wstr(__w, *__o, __p0, __cap) };
         if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }
         let __p1 = n;
-        *__o = if __w.is_null() { *__o + ml_ilen(__p1) } else { ml_wint(__w, *__o, __p1, __cap) };
+        *__o = if __w.is_null() { match (*__o).checked_add(ml_ilen(__p1)) { Some(__m) => __m, None => return -3 } } else { ml_wint(__w, *__o, __p1, __cap) };
         return 0;
     }
     let __p0 = n;
-    *__o = if __w.is_null() { *__o + ml_ilen(__p0) } else { ml_wint(__w, *__o, __p0, __cap) };
+    *__o = if __w.is_null() { match (*__o).checked_add(ml_ilen(__p0)) { Some(__m) => __m, None => return -3 } } else { ml_wint(__w, *__o, __p0, __cap) };
     return 0;
 }
 
@@ -2087,7 +2087,7 @@ fn ml_st_clock(minutes: i32, __w: *mut u8, __cap: i32, __o: &mut i32) -> i32 {
     { let __e = ml_st_two((match i32::try_from({ let __wl: i64 = ((minutes) as i64); let __wr: i64 = ((60i32) as i64); if __wr == 0 { 0i64 } else { match __wl.checked_div(__wr) { Some(__o) => __o, None => { return -3; } } } }) { Ok(__n) => __n, Err(_) => { return -3; } }), __w, __cap, __o); if __e != 0 { return __e; } }
     if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }
     let __p1 = b":\0".as_ptr();
-    *__o = if __w.is_null() { *__o + ml_slen(__p1) } else { ml_wstr(__w, *__o, __p1, __cap) };
+    *__o = if __w.is_null() { match (*__o).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 } } else { ml_wstr(__w, *__o, __p1, __cap) };
     if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }
     { let __e = ml_st_two((match i32::try_from({ let __wl: i64 = ((minutes) as i64); let __wr: i64 = ((60i32) as i64); if __wr == 0 { 0i64 } else { __wl.wrapping_rem(__wr) } }) { Ok(__n) => __n, Err(_) => { return -3; } }), __w, __cap, __o); if __e != 0 { return __e; } }
     return 0;
@@ -2099,10 +2099,10 @@ fn ml_st_won(n: i32, __w: *mut u8, __cap: i32, __o: &mut i32) -> i32 {
     let __k0 = 0i32;
     let (__v0, __ok0) = ml_fixscale(__x0, __k0);
     if !__ok0 { return -2; }
-    *__o = if __w.is_null() { *__o + ml_grplen(__v0, __k0) } else { ml_wgrp(__w, *__o, __v0, __k0, __cap) };
+    *__o = if __w.is_null() { match (*__o).checked_add(ml_grplen(__v0, __k0)) { Some(__m) => __m, None => return -3 } } else { ml_wgrp(__w, *__o, __v0, __k0, __cap) };
     if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }
     let __p1 = b"\xEC\x9B\x90\0".as_ptr();
-    *__o = if __w.is_null() { *__o + ml_slen(__p1) } else { ml_wstr(__w, *__o, __p1, __cap) };
+    *__o = if __w.is_null() { match (*__o).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 } } else { ml_wstr(__w, *__o, __p1, __cap) };
     return 0;
 }
 
@@ -2125,9 +2125,9 @@ fn ml_fn_parcel_window(opens: i32, closes: i32, ml_buf: *mut u8, ml_cap: i32, ml
     let mut __c2: i32 = 0;
     { let __e = ml_st_clock(__a2_0, core::ptr::null_mut(), 0, &mut __c2); if __e != 0 { return __e; } }
     let mut __n: i32 = 1;
-    __n += __c0;
-    __n += ml_slen(__p1);
-    __n += __c2;
+    __n = match (__n).checked_add(__c0) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(__c2) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -2147,7 +2147,7 @@ fn ml_st_parcel_window(opens: i32, closes: i32, __w: *mut u8, __cap: i32, __o: &
     { let __e = ml_st_clock(opens, __w, __cap, __o); if __e != 0 { return __e; } }
     if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }
     let __p1 = b"-\0".as_ptr();
-    *__o = if __w.is_null() { *__o + ml_slen(__p1) } else { ml_wstr(__w, *__o, __p1, __cap) };
+    *__o = if __w.is_null() { match (*__o).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 } } else { ml_wstr(__w, *__o, __p1, __cap) };
     if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }
     { let __e = ml_st_clock(closes, __w, __cap, __o); if __e != 0 { return __e; } }
     return 0;
@@ -2167,12 +2167,12 @@ fn ml_fn_parcel_notice(name: *const u8, grams: i32, opens: i32, closes: i32, ml_
     { let __e = ml_st_won(__a4_0, core::ptr::null_mut(), 0, &mut __c4); if __e != 0 { return __e; } }
     let __p5 = b")\0".as_ptr();
     let mut __n: i32 = 1;
-    __n += ml_slen(__p0);
-    __n += ml_slen(__p1);
-    __n += __c2;
-    __n += ml_slen(__p3);
-    __n += __c4;
-    __n += ml_slen(__p5);
+    __n = match (__n).checked_add(ml_slen(__p0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(__c2) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p3)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(__c4) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p5)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -2198,8 +2198,8 @@ fn ml_fn_parcel_receipt(grams: i32, paid: i32, ml_buf: *mut u8, ml_cap: i32, ml_
         { let __e = ml_st_won(__a0_0, core::ptr::null_mut(), 0, &mut __c0); if __e != 0 { return __e; } }
         let __p1 = b" \xEB\xB6\x80\xEC\xA1\xB1\0".as_ptr();
         let mut __n: i32 = 1;
-        __n += __c0;
-        __n += ml_slen(__p1);
+        __n = match (__n).checked_add(__c0) { Some(__m) => __m, None => return -3 };
+        __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
         unsafe { *ml_needed = __n; }
         if ml_cap < __n { return -1; }
         let mut __o: i32 = 0;
@@ -2220,11 +2220,11 @@ fn ml_fn_parcel_receipt(grams: i32, paid: i32, ml_buf: *mut u8, ml_cap: i32, ml_
     let mut __c4: i32 = 0;
     { let __e = ml_st_won(__a4_0, core::ptr::null_mut(), 0, &mut __c4); if __e != 0 { return __e; } }
     let mut __n: i32 = 1;
-    __n += __c0;
-    __n += ml_slen(__p1);
-    __n += __c2;
-    __n += ml_slen(__p3);
-    __n += __c4;
+    __n = match (__n).checked_add(__c0) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(__c2) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p3)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(__c4) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -2404,9 +2404,9 @@ fn ml_fn_full_name(first: *const u8, last: *const u8, ml_buf: *mut u8, ml_cap: i
     let __p1 = b" \0".as_ptr();
     let __p2 = first;
     let mut __n: i32 = 1;
-    __n += ml_slen(__p0);
-    __n += ml_slen(__p1);
-    __n += ml_slen(__p2);
+    __n = match (__n).checked_add(ml_slen(__p0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p2)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -2428,11 +2428,11 @@ fn ml_fn_receipt_line(item: *const u8, qty: i32, unit_price: i32, ml_buf: *mut u
     let __p3 = b" = \0".as_ptr();
     let __p4 = (match i32::try_from({ let __wl: i64 = ((qty) as i64); let __wr: i64 = ((unit_price) as i64); match __wl.checked_mul(__wr) { Some(__o) => __o, None => { return -3; } } }) { Ok(__n) => __n, Err(_) => { return -3; } });
     let mut __n: i32 = 1;
-    __n += ml_slen(__p0);
-    __n += ml_slen(__p1);
-    __n += ml_ilen(__p2);
-    __n += ml_slen(__p3);
-    __n += ml_ilen(__p4);
+    __n = match (__n).checked_add(ml_slen(__p0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_ilen(__p2)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p3)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_ilen(__p4)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -2452,7 +2452,7 @@ pub extern "C" fn mlx_receipt_line(item: *const u8, qty: i32, unit_price: i32, m
 fn ml_fn_label(n: i32, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
     let __p0 = n;
     let mut __n: i32 = 1;
-    __n += ml_ilen(__p0);
+    __n = match (__n).checked_add(ml_ilen(__p0)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;
@@ -2475,8 +2475,8 @@ fn ml_fn_summary(count: i32, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) 
     let __p0 = count;
     let __p1 = b" items\0".as_ptr();
     let mut __n: i32 = 1;
-    __n += ml_ilen(__p0);
-    __n += ml_slen(__p1);
+    __n = match (__n).checked_add(ml_ilen(__p0)) { Some(__m) => __m, None => return -3 };
+    __n = match (__n).checked_add(ml_slen(__p1)) { Some(__m) => __m, None => return -3 };
     unsafe { *ml_needed = __n; }
     if ml_cap < __n { return -1; }
     let mut __o: i32 = 0;

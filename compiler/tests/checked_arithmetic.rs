@@ -41,6 +41,14 @@ fn only_a_module_that_can_overflow_declares_the_status() {
             "fn h(a: i32) -> i32! { return a * 2 }\nexport fn f(a: i32) -> i32! { let x = try h(a)  return x }",
             true,
         ),
+        // The length of a text, joined from a piece the source does not bound. Each text
+        // function can double what it is given, so one counts whatever is in it.
+        ("export fn f(s: string) -> string! { return s + \"!\" }", true),
+        ("export fn f(s: string) -> string! { return \"!\" + byte_slice(s, 0, 1) }", true),
+        ("fn t() -> string { return \"a\" }\nexport fn f() -> string! { return t() }", true),
+        ("export fn f(s: string) -> string! { return s }", false),
+        ("export fn f(s: string) -> string! { return byte_slice(s, 0, 1) }", false),
+        ("export fn f(a: i32) -> string! { return \"#\" + a as string + grouped(a as f64, 0) }", false),
         // Not checked: infallible bodies, `%` (DP-O5), f64 arithmetic, widening casts.
         ("export fn f(a: i32, b: i32) -> i32 { return a * b }", false),
         ("export fn f(a: i32, b: i32) -> i32! { return a % b }", false),

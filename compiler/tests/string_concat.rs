@@ -207,7 +207,8 @@ fn every_concat_piece_is_evaluated_once() {
     // The shape that makes it true, so a future rewrite that reintroduces inlining is caught
     // even if it happens to keep this particular call single.
     assert!(
-        rust.contains("let __p0 = ") && rust.contains("__n += ml_slen(__p0);"),
+        rust.contains("let __p0 = ")
+            && rust.contains("__n = match (__n).checked_add(ml_slen(__p0)) "),
         "pieces must be bound before the passes and counted through the binding:\n{rust}"
     );
 }

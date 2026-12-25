@@ -441,6 +441,12 @@ int32_t mlx_cart_points(int32_t /* each */, int32_t /* qty */, int32_t* out_valu
 #ifndef ML_ST_INDEX_OUT_OF_RANGE
 #define ML_ST_INDEX_OUT_OF_RANGE (-2)
 #endif
+/* i32 arithmetic or an f64-to-i32 conversion that a fallible function executes -- in
+ * its own body or in any function it calls -- has no i32 value (overflow, or NaN).
+ * The out-parameter is NOT written (D17); calling again gives the same answer. */
+#ifndef ML_ST_OVERFLOW
+#define ML_ST_OVERFLOW (-3)
+#endif
 #define ML_CLAIM_ERR_E_UNKNOWN_STATUS 1
 
 #ifdef __cplusplus

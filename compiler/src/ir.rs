@@ -653,8 +653,9 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
 
 /// Can this body return `ML_ST_OVERFLOW` — does it hold a checked operation?
 ///
-/// `SPEC-checked-arithmetic` §2.1: i32 `+ - * /` and unary `-`, and `f64 as i32`. `%` is not
-/// here (DP-O5 — `i32::MIN % -1` is 0, which exists). The caller asks only about FALLIBLE
+/// `SPEC-checked-arithmetic` §2.1: i32 `+ - * /` and unary `-`, and `f64 as i32`; and the length
+/// of a text joined from pieces whose length the source does not bound. `%` is not here
+/// (DP-O5 — `i32::MIN % -1` is 0, which exists). The caller asks only about FALLIBLE
 /// bodies: an infallible one lowers the same operators wrapping. Exhaustive over the IR for
 /// the reason [`can_fail_out_of_range`] is — a gate that asks a narrower question lets a
 /// module return a status its bindings never name (#238).
@@ -687,15 +688,38 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
             IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
-            IrExprKind::Call { args, .. }
-            | IrExprKind::TextCall { args, .. }
-            | IrExprKind::Concat(args) => args.iter().any(in_expr),
+            // The called text plus this one's NUL.
+            IrExprKind::TextCall { .. } => true,
+            IrExprKind::Concat(args) => args.iter().any(|a| of_any_length(a) || in_expr(a)),
+            IrExprKind::Call { args, .. } => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
             | IrExprKind::ConstStr(_)
             | IrExprKind::ConstI32(_)
             | IrExprKind::ConstBool(_)
             | IrExprKind::Var(_) => false,
+        }
+    }
+    /// A piece as long as the host makes it. A chain has 63 pieces at most, so the ones the
+    /// source bounds — a literal, a number — cannot add up to 2 GB.
+    fn of_any_length(piece: &IrExpr) -> bool {
+        match &piece.kind {
+            IrExprKind::Var(_)
+            | IrExprKind::ByteSlice { .. }
+            | IrExprKind::TextCall { .. }
+            | IrExprKind::Concat(_) => true,
+            IrExprKind::ConstStr(_)
+            | IrExprKind::Cast { .. }
+            | IrExprKind::Fixed { .. }
+            | IrExprKind::Binary { .. }
+            | IrExprKind::Unary { .. }
+            | IrExprKind::ByteLen(_)
+            | IrExprKind::Index { .. }
+            | IrExprKind::Len { .. }
+            | IrExprKind::Call { .. }
+            | IrExprKind::ConstF64(_)
+            | IrExprKind::ConstI32(_)
+            | IrExprKind::ConstBool(_) => false,
         }
     }
     body.iter().any(|s| match s {

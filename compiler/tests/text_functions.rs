@@ -403,11 +403,10 @@ fn the_bindings_name_the_failures_of_a_text_function() {
     let over = with("", "(n * 1000) as string", "");
     let neither = with("", "s + n as string", "");
     assert!(names(&span, "ML_ST_INDEX_OUT_OF_RANGE"));
-    assert!(!names(&span, "ML_ST_OVERFLOW"));
     assert!(names(&over, "ML_ST_OVERFLOW"));
     assert!(!names(&over, "ML_ST_INDEX_OUT_OF_RANGE"));
-    assert!(!names(&neither, "ML_ST_OVERFLOW"));
     assert!(!names(&neither, "ML_ST_INDEX_OUT_OF_RANGE"));
+    // `-3` is in all three: the text itself can be longer than an i32 counts.
     // Text outside ASCII that only the text function writes.
     let (h, _) = both(
         "fn unit() -> string { return \"원\" }\n\

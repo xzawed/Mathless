@@ -143,12 +143,13 @@ fn each_conditional_binding_block_fires_for_exactly_the_shapes_that_need_it() {
             &[H_Q12_STR, H_INSUF],
             &[P_UNICODE, pas_insuf],
         ),
-        // A BUILT string is the same contract: concatenation does not add a status.
+        // A BUILT string is the same contract, and one status more: joined to something else, a
+        // text as long as the host makes it can pass what `ml_needed` counts.
         (
             "built string",
             "export fn f(s: string) -> string! { return s + \"!\" }",
-            &[H_Q12_STR, H_INSUF],
-            &[P_UNICODE, pas_insuf],
+            &[H_Q12_STR, H_INSUF, H_OVF],
+            &[P_UNICODE, pas_insuf, pas_ovf],
         ),
         // A span CAN be out of range, so this row is #238's rule inside the table: the same
         // return type as the two above, one more constant.

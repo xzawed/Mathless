@@ -1968,10 +1968,23 @@ fn emit_text_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut Stri
         let (len, write) = sized.expect("only a text call has no length of its own");
         let _ = writeln!(
             out,
-            "{pad}*__o = if __w.is_null() {{ *__o + {len} }} else {{ {write} }};"
+            "{pad}*__o = if __w.is_null() {{ {} }} else {{ {write} }};",
+            longer("*__o", &len)
         );
     }
     let _ = writeln!(out, "{pad}return 0;");
+}
+
+/// `count` and `len` more bytes, or `-3` when an i32 cannot count that many.
+///
+/// A wrapped count is negative, so it is below every capacity: the call went on to write, and a
+/// probe did so through NULL
+/// (`text_functions.rs::a_text_longer_than_an_i32_can_count_is_an_overflow`).
+fn longer(count: &str, len: &str) -> String {
+    format!(
+        "match ({count}).checked_add({len}) {{ Some(__m) => __m, None => return {} }}",
+        crate::abi::ML_ST_OVERFLOW
+    )
 }
 
 /// Emit `return <pieces appended into the caller's buffer>` (SPEC-string-concat §2.3).
@@ -2015,7 +2028,7 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
     let _ = writeln!(out, "{pad}let mut __n: i32 = 1;");
     for (i, p) in pieces.iter().enumerate() {
         let len = piece_len(i, p).unwrap_or_else(|| format!("__c{i}"));
-        let _ = writeln!(out, "{pad}__n += {len};");
+        let _ = writeln!(out, "{pad}__n = {};", longer("__n", &len));
     }
     let _ = writeln!(out, "{pad}unsafe {{ *ml_needed = __n; }}");
     // This line is the capacity test AND the NULL-probe contract, and the second job is the

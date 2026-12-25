@@ -173,6 +173,16 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
         ok(&text(&joined(piece, most)));
         refused(&text(&joined(piece, most + 1)));
     }
+    // Every enclosing `if` takes one level from the same budget.
+    let inside = |e: &str| {
+        format!("export fn f(n: i32) -> string! {{ if n > 0 {{ return {e} }} return \"z\" }}")
+    };
+    assert!(
+        section().contains("한 겹 안에서는 62개"),
+        "LANGUAGE.md does not give the limit inside one `if`"
+    );
+    ok(&inside(&joined("\"a\"", 62)));
+    refused(&inside(&joined("\"a\"", 63)));
     let half = joined("n as string", 31);
     ok(&text(&format!("({half}) + ({half})")));
 }

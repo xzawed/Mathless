@@ -1013,8 +1013,8 @@ fn check_function(
 
 /// Definite assignment for `out` parameters (DP-O2).
 ///
-/// Conservative and deliberately simple: an assignment inside an `if` or `while` body does
-/// NOT count once control leaves it, because neither is guaranteed to run — Mathless has no
+/// Conservative and deliberately simple: an assignment inside an `if`, `while` or `for` body
+/// does NOT count once control leaves it, because none is guaranteed to run — Mathless has no
 /// `else`, so there is no two-branch case to merge. A `return` inside such a body still sees
 /// the assignments made along its own path, which is what makes the natural shape
 /// (`if c { t = 0  return … }`) compile.

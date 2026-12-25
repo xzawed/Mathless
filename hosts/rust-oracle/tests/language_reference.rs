@@ -152,6 +152,90 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
     ok("error E = 1\nexport fn f(n: i32, out t: i32) -> i32! { if n < 0 { fail E } t = n return n }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, 3, 1) }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, -1, 1) }");
+    let check = "error E = 1\nfn check(a: i32) -> i32! { if a < 0 { fail E } return 0 }\n";
+    ok(&format!(
+        "{check}export fn f(a: i32) -> i32! {{ let ok = try check(a) return a }}"
+    ));
+    refused(&format!(
+        "{check}export fn f(a: i32) -> i32! {{ try check(a) return a }}"
+    ));
+    refused("export fn f(n: i32) -> string! { return byte_slice(n as string, 0, 1) }");
+    refused("export fn f(s: string) -> string! { return byte_slice(s + s, 0, 1) }");
+
+    // A receipt line with three grouped amounts reached this limit (2026-12-25).
+    let joined = |piece: &str, n: usize| vec![piece; n].join(" + ");
+    // The document gives one budget and three prices; read them, then check that they predict
+    // the compiler at every depth. Two earlier wordings each missed one combination.
+    let price = |before: &str| -> usize {
+        let section = section();
+        let at = section
+            .find(before)
+            .unwrap_or_else(|| panic!("LANGUAGE.md no longer says {before:?}"));
+        let digits: String = section[at + before.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().unwrap()
+    };
+    let budget = price("`+` 사슬 하나는 ");
+    let plain = price("이름이나 리터럴 조각이 ");
+    let cast = price("`이름 as string` 조각이 ");
+    let level = price("감싼 `if` 한 겹이 ");
+    let nested = |ifs: usize, e: &str| {
+        let open = "if n > 0 { ".repeat(ifs);
+        let close = "} ".repeat(ifs);
+        let last = if ifs > 0 { "return \"z\" " } else { "" };
+        format!("export fn f(n: i32) -> string! {{ {open}return {e} {close}{last}}}")
+    };
+    for ifs in 0..4 {
+        for (piece, each) in [("\"a\"", plain), ("n as string", cast)] {
+            let most = (budget - ifs * level) / each;
+            ok(&nested(ifs, &joined(piece, most)));
+            refused(&nested(ifs, &joined(piece, most + 1)));
+        }
+        let rest = budget - ifs * level - cast;
+        let mixed = |n: usize| format!("{} + n as string", joined("\"a\"", n));
+        ok(&nested(ifs, &mixed(rest / plain)));
+        refused(&nested(ifs, &mixed(rest / plain + 1)));
+    }
+    let half = joined("n as string", budget / cast);
+    ok(&nested(0, &format!("({half}) + ({half})")));
+}
+
+/// Three authors of large modules asked whether a helper without `!` computes exactly when a
+/// `!` function calls it (2026-12-25). One guessed no and reported a defect that is not there.
+#[test]
+fn a_helper_computes_the_way_its_caller_does() {
+    let share = "fn share(a: i32, b: i32) -> i32 { return a * b / 1000 }";
+    assert!(
+        section().contains(share),
+        "LANGUAGE.md no longer shows this helper: {share}"
+    );
+    let (_out, m) = load(
+        "langref_helper",
+        &format!(
+            "{share}\n\
+             export fn checked(a: i32, b: i32) -> i32! {{ return share(a, b) }}\n\
+             export fn plain(a: i32, b: i32) -> i32 {{ return share(a, b) }}\n"
+        ),
+    );
+    let checked: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_checked\0").unwrap()) };
+    let plain: extern "C" fn(i32, i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_plain\0").unwrap()) };
+    let mut out = 7;
+    assert_eq!(unsafe { checked(100_000, 100_000, &mut out) }, 0);
+    assert_eq!(out, 10_000_000);
+    let wrapped = plain(100_000, 100_000);
+    assert_eq!(wrapped, 1_410_065);
+    for said in [out, wrapped] {
+        assert!(
+            section().contains(&format!("`{said}`")),
+            "LANGUAGE.md does not give the measured {said}"
+        );
+    }
+    let mut out = 7;
+    assert_eq!(unsafe { checked(i32::MAX, i32::MAX, &mut out) }, -3);
 }
 
 /// The sentences a compile check cannot see: a line that starts with an operator belongs to the

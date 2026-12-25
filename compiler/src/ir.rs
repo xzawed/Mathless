@@ -1079,6 +1079,16 @@ mod tests {
         }
     }
 
+    fn call_many(dest: IrManyDest) -> IrStmt {
+        IrStmt::CallMany {
+            dest,
+            tried: true,
+            callee: "g".into(),
+            args: vec![],
+            outs: vec![],
+        }
+    }
+
     /// One statement of every shape, and the answer each must give. The exhaustive `match` in
     /// `is_terminator` makes the compiler demand an arm for a NEW variant; this pins what the
     /// existing arms decide, so a flipped answer is caught here rather than in a `.dll`.
@@ -1088,6 +1098,8 @@ mod tests {
             IrStmt::Return(expr()),
             IrStmt::Fail(1),
             try_call(IrTryDest::Return),
+            IrStmt::ReturnMany(vec![expr(), expr()]),
+            call_many(IrManyDest::Return),
         ];
         for s in &terminating {
             assert!(s.is_terminator(), "{s:?} ends the function");
@@ -1122,6 +1134,18 @@ mod tests {
             }),
             try_call(IrTryDest::Assign("x".into())),
             try_call(IrTryDest::AssignOut("o".into())),
+            call_many(IrManyDest::Let(vec![Some("x".into()), None])),
+            IrStmt::For {
+                var: "i".into(),
+                from: expr(),
+                to: expr(),
+                body: vec![IrStmt::Return(expr())],
+            },
+            IrStmt::ResultLen(expr()),
+            IrStmt::ResultSet {
+                index: expr(),
+                value: expr(),
+            },
         ];
         for s in &falls_through {
             assert!(

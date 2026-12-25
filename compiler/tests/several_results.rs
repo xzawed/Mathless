@@ -360,6 +360,28 @@ fn several_values_in_parentheses_are_not_a_value() {
     );
 }
 
+/// The list as other languages write it.
+#[test]
+fn a_list_without_its_parentheses_is_told_to_have_them() {
+    for stmts in [
+        "let goods, ship = split(n) return goods",
+        "let goods, ship = try priced(n) return goods",
+    ] {
+        says(
+            &refusal(&body(stmts)),
+            &["in parentheses", "`let (goods, b) = f(…)`"],
+        );
+    }
+    for ret in ["return n, n", "return n + 1, 2"] {
+        says(
+            &refusal(&format!(
+                "{CALLEES}fn f(n: i32) -> (a: i32, b: i32) {{ {ret} }}"
+            )),
+            &["in parentheses", "`return (a, b)`"],
+        );
+    }
+}
+
 #[test]
 fn a_return_must_match_the_declaration() {
     let two = |ret: &str| {

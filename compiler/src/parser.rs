@@ -920,6 +920,10 @@ impl Parser {
                     return Ok(Stmt::ReturnMany(values));
                 }
                 let e = self.parse_expr()?;
+                if self.peek() == &Token::Comma {
+                    return self
+                        .err("several results are returned in parentheses: `return (a, b)`");
+                }
                 Ok(Stmt::Return(e))
             }
             Token::Fail => {
@@ -944,6 +948,11 @@ impl Parser {
                 }
                 let name = self.ident("variable name")?;
                 self.refuse_annotation(if mutable { "let mut" } else { "let" }, &name)?;
+                if self.peek() == &Token::Comma {
+                    return self.err(format!(
+                        "several results are received in parentheses: `let ({name}, b) = f(…)`"
+                    ));
+                }
                 self.eat(&Token::Assign, "'='")?;
                 if self.peek() == &Token::Try {
                     let (callee, args) = self.parse_try_call()?;

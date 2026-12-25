@@ -151,13 +151,13 @@ fn each_conditional_binding_block_fires_for_exactly_the_shapes_that_need_it() {
             &[H_Q12_STR, H_INSUF, H_OVF],
             &[P_UNICODE, pas_insuf, pas_ovf],
         ),
-        // A span CAN be out of range, so this row is #238's rule inside the table: the same
-        // return type as the two above, one more constant.
+        // A span CAN be out of range, so this row is #238's rule inside the table. Returned
+        // alone, it is measured as a joined text is.
         (
             "span return",
             "export fn f(s: string) -> string! { return byte_slice(s, 0, 2) }",
-            &[H_Q12_STR, H_INSUF, H_OOR],
-            &[P_UNICODE, pas_insuf, pas_oor],
+            &[H_Q12_STR, H_INSUF, H_OOR, H_OVF],
+            &[P_UNICODE, pas_insuf, pas_oor, pas_ovf],
         ),
         // An array return uses the ELEMENT-counting half of Q12 and must NOT carry the string
         // half — the two protocols share `ml_cap`'s name and differ in its unit, which is the

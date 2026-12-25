@@ -730,8 +730,10 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
             in_expr(from) || in_expr(to) || can_fail_overflow(body)
         }
         IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+        // A span returned alone is written by the emitter of joined texts, NUL and all. One that
+        // is compared is not, so this is asked here and not in `in_expr`.
+        IrStmt::Return(e) => matches!(e.kind, IrExprKind::ByteSlice { .. }) || in_expr(e),
         IrStmt::ResultLen(e)
-        | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
         | IrStmt::AssignOut { value: e, .. } => in_expr(e),

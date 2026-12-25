@@ -47,7 +47,9 @@ fn only_a_module_that_can_overflow_declares_the_status() {
         ("export fn f(s: string) -> string! { return \"!\" + byte_slice(s, 0, 1) }", true),
         ("fn t() -> string { return \"a\" }\nexport fn f() -> string! { return t() }", true),
         ("export fn f(s: string) -> string! { return s }", false),
-        ("export fn f(s: string) -> string! { return byte_slice(s, 0, 1) }", false),
+        // Compared and not returned, a span adds no length to anything.
+        ("export fn f(s: string) -> bool! { return byte_slice(s, 0, 1) == \"a\" }", false),
+        ("export fn f(s: string) -> string! { return byte_slice(s, 0, 1) }", true),
         ("export fn f(a: i32) -> string! { return \"#\" + a as string + grouped(a as f64, 0) }", false),
         // Not checked: infallible bodies, `%` (DP-O5), f64 arithmetic, widening casts.
         ("export fn f(a: i32, b: i32) -> i32 { return a * b }", false),

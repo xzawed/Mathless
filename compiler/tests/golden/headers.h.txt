@@ -778,7 +778,7 @@ double mlx_line_total(double /* each */, int32_t /* qty */);
  *
  * A change to a function BODY does not change this value; a change to a name,
  * type, parameter order, out-ness or error code does. */
-#define ML_MONEY_IFACE_HASH 0x77D558D47B0A5E66ULL
+#define ML_MONEY_IFACE_HASH 0x7C964BC5B05B22F9ULL
 
 /* Q12 caller-allocates protocol: a buffer too small to hold the
  * result, NUL included. Truncation is a FAILURE, not a short
@@ -805,6 +805,8 @@ int32_t mlx_amount(double /* won */, char* ml_buf, int32_t ml_cap, int32_t* ml_n
 int32_t mlx_labelled(double /* won */, char* ml_buf, int32_t ml_cap, int32_t* ml_needed);
 /* may fail with: (no domain error) */
 int32_t mlx_rate(double /* fraction */, char* ml_buf, int32_t ml_cap, int32_t* ml_needed);
+/* may fail with: (no domain error) */
+int32_t mlx_total_line(int32_t /* items */, double /* won */, char* ml_buf, int32_t ml_cap, int32_t* ml_needed);
 
 #ifdef __cplusplus
 }

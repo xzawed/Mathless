@@ -392,7 +392,7 @@ Neither helper reaches the export table.
 | **Errors** | `-> T!`, `error NAME = N`, `fail NAME`; `try f(x)` passes a callee's failure straight up |
 | **Several results** | `out` parameters on exported functions |
 | **Constants** | `const N = 8` takes no type, the value decides it; `const` stays inside the module; `export const` is an `i32` the header names `ML_<MODULE>_CONST_<NAME>`, and the fingerprint covers it |
-| **Built-ins** | `floor`, `ceil`, `round`, `trunc` (identical to C's `<math.h>`), `len`, `byte_len`, `byte_slice`, `fixed` (decimal formatting) |
+| **Built-ins** | `floor`, `ceil`, `round`, `trunc` (identical to C's `<math.h>`), `len`, `byte_len`, `byte_slice`, `fixed` (decimal formatting), `grouped` (the same with thousands separators) |
 
 **Arithmetic rules worth knowing.** `i32` division by zero gives `0` rather than a trap. Inside a
 `-> T!` function an `i32` result that overflows fails with `ML_ST_OVERFLOW` instead of

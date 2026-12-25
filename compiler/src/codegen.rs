@@ -190,6 +190,7 @@ pub fn emit(module: &IrModule, module_name: &str) -> Result<String, CodegenError
     emit_trunc_helpers(module, &mut out);
     emit_rounding_helpers(module, &mut out);
     emit_fixed_helpers(module, &mut out);
+    emit_grouped_helpers(module, &mut out);
 
     // SPEC-helper-check-propagation: a helper a fallible body executes and that can overflow
     // gets a checked copy, and only the bodies somebody calls are emitted (DP-P8).
@@ -1576,14 +1577,24 @@ enum PieceKind<'a> {
     /// either: there is no pointer here at all, so the fallback would hand `ml_slen` an f64's
     /// bit pattern as an address. Like `Span`, it binds more than one value and is sized by
     /// its own helper (`SPEC-fixed-decimals` §2.4).
-    Decimal { x: &'a IrExpr, places: &'a IrExpr },
+    ///
+    /// `grouped` chooses the pair that measures and writes it; the scaling is the same.
+    Decimal {
+        x: &'a IrExpr,
+        places: &'a IrExpr,
+        grouped: bool,
+    },
 }
 
 fn piece_kind(p: &IrExpr) -> PieceKind<'_> {
     match &p.kind {
         IrExprKind::Cast { operand, .. } => PieceKind::Digits { operand },
         IrExprKind::ByteSlice { s, from, to } => PieceKind::Span { s, from, to },
-        IrExprKind::Fixed { x, places } => PieceKind::Decimal { x, places },
+        IrExprKind::Fixed { x, places, grouped } => PieceKind::Decimal {
+            x,
+            places,
+            grouped: *grouped,
+        },
         // Array elements are scalars, so neither of these is ever `Str` and neither can reach
         // a concatenation. Named rather than lumped in below, because "already a pointer" is
         // false for both — treating one as an address is the bug this match exists to prevent.
@@ -1674,7 +1685,7 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
     // first will stop being the leftmost one. Written down rather than restructured, because
     // the alternative is one loop that must then re-derive which kind it is looking at.
     for (i, p) in pieces.iter().enumerate() {
-        if let PieceKind::Decimal { x, places } = piece_kind(p) {
+        if let PieceKind::Decimal { x, places, .. } = piece_kind(p) {
             let _ = writeln!(out, "{pad}let __x{i} = {};", emit_expr(x, cx));
             let _ = writeln!(out, "{pad}let __k{i} = {};", emit_expr(places, cx));
             let _ = writeln!(
@@ -1706,8 +1717,9 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
             }
             // From the scaled integer bound above — never from the f64, which would need the
             // same decisions taken twice.
-            PieceKind::Decimal { .. } => {
-                let _ = writeln!(out, "{pad}__n += ml_fixlen(__v{i}, __k{i});");
+            PieceKind::Decimal { grouped, .. } => {
+                let len = if grouped { "ml_grplen" } else { "ml_fixlen" };
+                let _ = writeln!(out, "{pad}__n += {len}(__v{i}, __k{i});");
             }
         }
     }
@@ -1749,10 +1761,11 @@ fn emit_concat_return(pieces: &[IrExpr], indent: usize, cx: Cx<'_>, out: &mut St
             // between them: those two COPY from a host pointer that may alias the output
             // buffer. These bytes come from an i64 in a register, so the only address in
             // play is the destination — and `ml_cap >= __n` was checked above.
-            PieceKind::Decimal { .. } => {
+            PieceKind::Decimal { grouped, .. } => {
+                let write = if grouped { "ml_wgrp" } else { "ml_wfix" };
                 let _ = writeln!(
                     out,
-                    "{pad}__o = ml_wfix(ml_buf, __o, __v{i}, __k{i}, ml_cap);"
+                    "{pad}__o = {write}(ml_buf, __o, __v{i}, __k{i}, ml_cap);"
                 );
             }
         }
@@ -1783,7 +1796,7 @@ fn uses_byte_len(module: &IrModule) -> bool {
             // (`byte_slice(s, 2, byte_len(s))` is the idiom DP-B2 was chosen for).
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
             // Same: `fixed(x, byte_len(s))` is a legal place count, so the count is walked.
-            IrExprKind::Fixed { x, places } => in_expr(x) || in_expr(places),
+            IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
@@ -1990,7 +2003,7 @@ fn compares_strings(module: &IrModule) -> bool {
             // a comparison nested in an offset still has to be found.
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
             // Likewise: `fixed(rate(a == b), 2)` compares strings inside a formatted number.
-            IrExprKind::Fixed { x, places } => in_expr(x) || in_expr(places),
+            IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             // Reads a string without comparing it — but its operand is a subtree, so a
             // comparison nested inside still has to be found.
             IrExprKind::ByteLen(operand) => in_expr(operand),
@@ -2074,7 +2087,7 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             IrExprKind::ByteSlice { .. } => true,
             // `false` for the node, `true` for its subtrees: `fixed` needs no span helper of
             // its own, but `fixed(x, byte_len(byte_slice(s, 0, 2)))` puts one underneath.
-            IrExprKind::Fixed { x, places } => in_expr(x) || in_expr(places),
+            IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
             IrExprKind::Unary { operand, .. }
@@ -2235,7 +2248,7 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
             // This one is not hypothetical: `fixed(round(x), 0)` is the obvious way to write
             // "rounded, no decimals", and missing it here would emit a call to `ml_round`
             // with no `fn ml_round` anywhere — #158's defect, in this helper family.
-            IrExprKind::Fixed { x, places } => {
+            IrExprKind::Fixed { x, places, .. } => {
                 walk_expr(x, found);
                 walk_expr(places, found);
             }
@@ -2379,10 +2392,26 @@ fn emit_rounding_helpers(module: &IrModule, out: &mut String) {
 /// whose only `fixed` sat inside a concatenation piece would compile here and then fail
 /// inside the generated crate with `cannot find function ml_fixscale` — a valid program
 /// rejected by an error in code the user never wrote (#158).
+///
+/// `grouped(x, places)` answers `true` here as well: it is scaled and measured by the same
+/// helpers. [`uses_grouped`] asks for it alone.
 fn uses_fixed(module: &IrModule) -> bool {
-    fn in_expr(e: &IrExpr) -> bool {
+    uses_decimal(module, false)
+}
+
+/// Does this module call `grouped(x, places)`? A module that does not is generated byte for
+/// byte as it was before `grouped` existed (`SPEC-grouped-numbers` DP-G6).
+fn uses_grouped(module: &IrModule) -> bool {
+    uses_decimal(module, true)
+}
+
+fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
+    fn in_expr(e: &IrExpr, only_grouped: bool) -> bool {
+        let in_expr = |e: &IrExpr| in_expr(e, only_grouped);
         match &e.kind {
-            IrExprKind::Fixed { .. } => true,
+            IrExprKind::Fixed { x, places, grouped } => {
+                *grouped || !only_grouped || in_expr(x) || in_expr(places)
+            }
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
@@ -2398,10 +2427,11 @@ fn uses_fixed(module: &IrModule) -> bool {
             | IrExprKind::Var(_) => false,
         }
     }
-    fn in_stmts(stmts: &[IrStmt]) -> bool {
+    fn in_stmts(stmts: &[IrStmt], only_grouped: bool) -> bool {
+        let in_expr = |e: &IrExpr| in_expr(e, only_grouped);
         stmts.iter().any(|s| match s {
             IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-                in_expr(cond) || in_stmts(body)
+                in_expr(cond) || in_stmts(body, only_grouped)
             }
             IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
             IrStmt::ResultLen(e)
@@ -2413,7 +2443,64 @@ fn uses_fixed(module: &IrModule) -> bool {
             IrStmt::Fail(_) => false,
         })
     }
-    module.functions.iter().any(|f| in_stmts(&f.body))
+    module
+        .functions
+        .iter()
+        .any(|f| in_stmts(&f.body, only_grouped))
+}
+
+/// The two helpers `grouped(x, places)` adds to the three of `fixed`.
+///
+/// Neither produces a digit. `ml_grplen` adds the separators to `ml_fixlen`'s width, and
+/// `ml_wgrp` lets `ml_wfix` write the number and then spreads it to the right, so the rounding,
+/// the sign and the zero fill of the two builtins cannot come apart.
+fn emit_grouped_helpers(module: &IrModule, out: &mut String) {
+    if !uses_grouped(module) {
+        return;
+    }
+    out.push_str(
+        "fn ml_grplen(v: i64, k: i32) -> i32 {\n\
+         \x20   // One separator for every three integer digits after the first one to three.\n\
+         \x20   // `v` is already rounded, so 999.5 is counted as the 1,000 it prints as.\n\
+         \x20   let mut m: i64 = if v < 0 { -v } else { v };\n\
+         \x20   let mut i: i32 = 0;\n\
+         \x20   while i < k { m /= 10; i += 1; }\n\
+         \x20   let mut n: i32 = ml_fixlen(v, k);\n\
+         \x20   while m >= 1000 { m /= 1000; n += 1; }\n\
+         \x20   n\n\
+         }\n\n\
+         fn ml_wgrp(buf: *mut u8, off: i32, v: i64, k: i32, cap: i32) -> i32 {\n\
+         \x20   let w = ml_grplen(v, k);\n\
+         \x20   if off + w > cap - 1 { return off; }\n\
+         \x20   // Right to left, so no byte is overwritten before it has been moved: the\n\
+         \x20   // destination is never left of the source.\n\
+         \x20   let mut from = ml_wfix(buf, off, v, k, cap);\n\
+         \x20   let mut to = off + w;\n\
+         \x20   // The fraction and its point move as they are.\n\
+         \x20   let mut left: i32 = if k > 0 { k + 1 } else { 0 };\n\
+         \x20   while left > 0 {\n\
+         \x20       from -= 1;\n\
+         \x20       to -= 1;\n\
+         \x20       unsafe { *buf.add(to as usize) = *buf.add(from as usize); }\n\
+         \x20       left -= 1;\n\
+         \x20   }\n\
+         \x20   // The gap between the two is the number of separators still to place, so the\n\
+         \x20   // loop ends at the last one and the sign is never reached.\n\
+         \x20   let mut run: i32 = 0;\n\
+         \x20   while from < to {\n\
+         \x20       to -= 1;\n\
+         \x20       if run == 3 {\n\
+         \x20           unsafe { *buf.add(to as usize) = b','; }\n\
+         \x20           run = 0;\n\
+         \x20       } else {\n\
+         \x20           from -= 1;\n\
+         \x20           unsafe { *buf.add(to as usize) = *buf.add(from as usize); }\n\
+         \x20           run += 1;\n\
+         \x20       }\n\
+         \x20   }\n\
+         \x20   off + w\n\
+         }\n\n",
+    );
 }
 
 /// The three helpers `fixed(x, places)` needs, and why none of them is a reuse.

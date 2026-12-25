@@ -198,6 +198,23 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
         ok(&nested(ifs, &mixed(rest / plain)));
         refused(&nested(ifs, &mixed(rest / plain + 1)));
     }
+    // A built-in call is a plain piece, and its argument is paid for once in the whole chain.
+    // Two authors asked for this when they first used `grouped` (2026-12-25).
+    let call = price("부르는 조각도 ");
+    let name = price("한 번 더 든다: 이름이면 ");
+    let converted = price("칸, `n as f64`면 ");
+    for ifs in [0, 2] {
+        for (piece, argument) in [
+            ("grouped(1.5, 0)", name),
+            ("fixed(1.5, 1)", name),
+            ("byte_slice(\"ab\", 0, 1)", name),
+            ("grouped(n as f64, 0)", converted),
+        ] {
+            let most = (budget - ifs * level - argument) / call;
+            ok(&nested(ifs, &joined(piece, most)));
+            refused(&nested(ifs, &joined(piece, most + 1)));
+        }
+    }
     let half = joined("n as string", budget / cast);
     ok(&nested(0, &format!("({half}) + ({half})")));
 }

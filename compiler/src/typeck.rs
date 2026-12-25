@@ -136,6 +136,10 @@ pub const BYTE_SLICE_BUILTIN: &str = "byte_slice";
 /// `fixed(x, places)` — fixed-point decimal text (`SPEC-fixed-decimals`).
 pub const FIXED_BUILTIN: &str = "fixed";
 
+/// `grouped(x, places)` — what `fixed` writes, with a `,` before every third integer digit
+/// (`SPEC-grouped-numbers`). It takes an f64 only, as `fixed` does (DP-G5).
+pub const GROUPED_BUILTIN: &str = "grouped";
+
 /// The most decimal places `fixed` will produce. An f64 carries about 15–16 significant
 /// digits, so a tenth place is past what the value can justify — and this slice exists
 /// because silently producing digits nobody can trust is the defect it closes.
@@ -300,6 +304,13 @@ pub fn check(module: &ast::Module) -> Result<IrModule, TypeError> {
             return Err(TypeError::new(format!(
                 "function '{}' collides with the built-in `{FIXED_BUILTIN}` — rename it \
                  (`{FIXED_BUILTIN}(x, places)` renders an f64 as fixed-point decimal text)",
+                f.name
+            )));
+        }
+        if f.name == GROUPED_BUILTIN {
+            return Err(TypeError::new(format!(
+                "function '{}' collides with the built-in `{GROUPED_BUILTIN}` — rename it \
+                 (`{GROUPED_BUILTIN}(x, places)` renders an f64 with thousands separators)",
                 f.name
             )));
         }
@@ -1125,8 +1136,8 @@ fn unknown_function(fname: &str, callee: &str) -> TypeError {
     TypeError::new(format!(
         "function '{fname}': unknown function '{callee}' — a function is declared in the same \
          file with `fn`, and the only built-ins are `floor`, `ceil`, `round`, `trunc`, \
-         `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, `{BYTE_SLICE_BUILTIN}` and `{FIXED_BUILTIN}`. An \
-         i32 becomes text with `n as string`"
+         `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, `{BYTE_SLICE_BUILTIN}`, `{FIXED_BUILTIN}` and \
+         `{GROUPED_BUILTIN}`. An i32 becomes text with `n as string`"
     ))
 }
 
@@ -2193,26 +2204,33 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 kind: IrExprKind::ByteLen(Box::new(arg)),
             })
         }
-        Expr::Call { name, args } if name == FIXED_BUILTIN => {
+        Expr::Call { name, args } if name == FIXED_BUILTIN || name == GROUPED_BUILTIN => {
             if args.len() != 2 {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': `{FIXED_BUILTIN}` takes exactly two arguments — a \
+                    "function '{fname}': `{name}` takes exactly two arguments — a \
                      f64 and an i32 count of decimal places — found {}",
                     args.len()
                 )));
             }
             let x = check_expr(&args[0], scope, fname, sigs)?;
             if x.ty != IrType::F64 {
+                let how = match x.ty {
+                    IrType::I32 => {
+                        format!("there is no implicit conversion, write `{name}(… as f64, places)`")
+                    }
+                    IrType::F64 | IrType::Bool | IrType::Str | IrType::Array(_) => {
+                        format!("and there is no conversion from {} to f64", x.ty)
+                    }
+                };
                 return Err(TypeError::new(format!(
-                    "function '{fname}': `{FIXED_BUILTIN}` formats an f64, found {} — there is \
-                     no implicit conversion (write `{} as f64` if that is what you mean)",
-                    x.ty, x.ty
+                    "function '{fname}': `{name}` formats an f64, found {} — {how}",
+                    x.ty
                 )));
             }
             let places = check_expr(&args[1], scope, fname, sigs)?;
             if places.ty != IrType::I32 {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': the places count of `{FIXED_BUILTIN}` must be i32, \
+                    "function '{fname}': the places count of `{name}` must be i32, \
                      found {}",
                     places.ty
                 )));
@@ -2222,7 +2240,7 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             if let Some(n) = i32_literal(&places) {
                 if !(0..=FIXED_MAX_PLACES).contains(&n) {
                     return Err(TypeError::new(format!(
-                        "function '{fname}': `{FIXED_BUILTIN}` was asked for {n} decimal \
+                        "function '{fname}': `{name}` was asked for {n} decimal \
                          places, and the range is 0..={FIXED_MAX_PLACES}. An f64 carries about \
                          15 significant digits, so a tenth place would be digits the value \
                          cannot justify"
@@ -2234,6 +2252,7 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 kind: IrExprKind::Fixed {
                     x: Box::new(x),
                     places: Box::new(places),
+                    grouped: name == GROUPED_BUILTIN,
                 },
             })
         }

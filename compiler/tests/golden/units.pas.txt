@@ -592,7 +592,7 @@ interface
 
 const
   ML_MODULE = 'money.dll';
-  ML_MONEY_IFACE_HASH: UInt64 = UInt64($77D558D47B0A5E66);
+  ML_MONEY_IFACE_HASH: UInt64 = UInt64($7C964BC5B05B22F9);
   { Q12 caller-allocates protocol: the buffer was too small to hold the result,
     NUL included. Truncation is a FAILURE, not a short success - nothing is written,
     and ml_needed is the exact size to allocate, in the same unit as ml_cap. }
@@ -606,6 +606,7 @@ function ml_iface_hash_money: UInt64; cdecl; external ML_MODULE;
 function mlx_amount(won: Double; ml_buf: PByte; ml_cap: Integer; out ml_needed: Integer): Integer; cdecl; external ML_MODULE;
 function mlx_labelled(won: Double; ml_buf: PByte; ml_cap: Integer; out ml_needed: Integer): Integer; cdecl; external ML_MODULE;
 function mlx_rate(fraction: Double; ml_buf: PByte; ml_cap: Integer; out ml_needed: Integer): Integer; cdecl; external ML_MODULE;
+function mlx_total_line(items: Integer; won: Double; ml_buf: PByte; ml_cap: Integer; out ml_needed: Integer): Integer; cdecl; external ML_MODULE;
 
 implementation
 

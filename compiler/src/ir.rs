@@ -288,9 +288,14 @@ pub enum IrExprKind {
     /// It exists because the documented in-module workaround is silently wrong three ways —
     /// `"1234.5"` for 1234.05, `"0.-7"` for -0.07, and `"21474836.47"` for fifty million
     /// (§9-53). None of the primitives it was built from is wrong; the assembly is.
+    ///
+    /// `grouped(x, places)` is the same node with `grouped` set: the same text with a `,`
+    /// before every third integer digit (`SPEC-grouped-numbers`). One node, because
+    /// everything else about the two is specified to be equal.
     Fixed {
         x: Box<IrExpr>,
         places: Box<IrExpr>,
+        grouped: bool,
     },
     /// `byte_slice(s, from, to)` — the half-open span `[from, to)` of a BORROWED string.
     ///
@@ -369,7 +374,7 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
             }
             // Same shape, same reason: `fixed(xs[i] as f64, n)` hides an index in the value,
             // and `fixed(x, xs[i])` hides one in the place count.
-            IrExprKind::Fixed { x, places } => in_expr(x).or_else(|| in_expr(places)),
+            IrExprKind::Fixed { x, places, .. } => in_expr(x).or_else(|| in_expr(places)),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs).or_else(|| in_expr(rhs)),
             IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => {
                 args.iter().find_map(in_expr)
@@ -448,10 +453,12 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
             IrExprKind::ByteSlice { s, from, to } => in_expr(s, true)
                 .or_else(|| in_expr(from, false))
                 .or_else(|| in_expr(to, false)),
-            // `fixed` MAKES bytes rather than carrying any: every byte it writes is `-`, `.`
-            // or a digit (`SPEC-fixed-decimals` §2.1), so no literal can reach the output
+            // `fixed` MAKES bytes rather than carrying any: every byte it writes is `-`, `.`,
+            // a digit or, for `grouped`, a `,` (`SPEC-fixed-decimals` §2.1), so no literal can reach the output
             // through it. Both children are numeric, and both are inspected — `false`.
-            IrExprKind::Fixed { x, places } => in_expr(x, false).or_else(|| in_expr(places, false)),
+            IrExprKind::Fixed { x, places, .. } => {
+                in_expr(x, false).or_else(|| in_expr(places, false))
+            }
             // …and these do not. A comparison inspects; a call hands the bytes to code this
             // walker is not looking at.
             IrExprKind::Binary { lhs, rhs, .. } => {
@@ -594,7 +601,7 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
             IrExprKind::ByteLen(operand) => in_expr(operand),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
-            IrExprKind::Fixed { x, places } => in_expr(x) || in_expr(places),
+            IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }
             | IrExprKind::ConstF64(_)
@@ -646,7 +653,7 @@ pub fn expression_callees(body: &[IrStmt]) -> Vec<&str> {
                 in_expr(from, out);
                 in_expr(to, out);
             }
-            IrExprKind::Fixed { x, places } => {
+            IrExprKind::Fixed { x, places, .. } => {
                 in_expr(x, out);
                 in_expr(places, out);
             }
@@ -860,7 +867,7 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             IrExprKind::ByteLen(operand) => in_expr(operand, false),
             // `fixed` emits only `-`, `.` and `0`-`9` (`SPEC-fixed-decimals` §2.1), so it
             // cannot carry a literal's bytes out however its children are written.
-            IrExprKind::Fixed { x, places } => in_expr(x, false) || in_expr(places, false),
+            IrExprKind::Fixed { x, places, .. } => in_expr(x, false) || in_expr(places, false),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs, false) || in_expr(rhs, false),
             IrExprKind::Call { args, .. } => args.iter().any(|a| in_expr(a, false)),
             IrExprKind::Index { index, .. } => in_expr(index, false),
@@ -914,7 +921,7 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
             // children are walked anyway, because this walker's job is to find a comparison
             // ANYWHERE beneath, and "no span can reach here" is a fact about today's
             // signature rather than about the node.
-            IrExprKind::Fixed { x, places } => in_expr(x) || in_expr(places),
+            IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Call { args, .. } | IrExprKind::Concat(args) => args.iter().any(in_expr),
             IrExprKind::Len { .. }

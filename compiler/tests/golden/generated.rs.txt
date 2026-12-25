@@ -986,7 +986,7 @@ fn ml_panic(_: &core::panic::PanicInfo) -> ! { loop {} }
 pub extern "C" fn ml_module_abi_version() -> u32 { 1 }
 
 #[no_mangle]
-pub extern "C" fn ml_iface_hash_money() -> u64 { 0x77D558D47B0A5E66 }
+pub extern "C" fn ml_iface_hash_money() -> u64 { 0x7C964BC5B05B22F9 }
 
 fn ml_strout(src: *const u8, buf: *mut u8, cap: i32, needed: *mut i32) -> i32 {
     // Pass 1: count to the NUL, inclusive. `n` ends at >= 1 for every string.
@@ -1171,6 +1171,49 @@ fn ml_wfix(buf: *mut u8, off: i32, v: i64, k: i32, cap: i32) -> i32 {
     off + w
 }
 
+fn ml_grplen(v: i64, k: i32) -> i32 {
+    // One separator for every three integer digits after the first one to three.
+    // `v` is already rounded, so 999.5 is counted as the 1,000 it prints as.
+    let mut m: i64 = if v < 0 { -v } else { v };
+    let mut i: i32 = 0;
+    while i < k { m /= 10; i += 1; }
+    let mut n: i32 = ml_fixlen(v, k);
+    while m >= 1000 { m /= 1000; n += 1; }
+    n
+}
+
+fn ml_wgrp(buf: *mut u8, off: i32, v: i64, k: i32, cap: i32) -> i32 {
+    let w = ml_grplen(v, k);
+    if off + w > cap - 1 { return off; }
+    // Right to left, so no byte is overwritten before it has been moved: the
+    // destination is never left of the source.
+    let mut from = ml_wfix(buf, off, v, k, cap);
+    let mut to = off + w;
+    // The fraction and its point move as they are.
+    let mut left: i32 = if k > 0 { k + 1 } else { 0 };
+    while left > 0 {
+        from -= 1;
+        to -= 1;
+        unsafe { *buf.add(to as usize) = *buf.add(from as usize); }
+        left -= 1;
+    }
+    // The gap between the two is the number of separators still to place, so the
+    // loop ends at the last one and the sign is never reached.
+    let mut run: i32 = 0;
+    while from < to {
+        to -= 1;
+        if run == 3 {
+            unsafe { *buf.add(to as usize) = b','; }
+            run = 0;
+        } else {
+            from -= 1;
+            unsafe { *buf.add(to as usize) = *buf.add(from as usize); }
+            run += 1;
+        }
+    }
+    off + w
+}
+
 fn ml_fn_amount(won: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
     let __x0 = won;
     let __k0 = 2i32;
@@ -1232,6 +1275,34 @@ fn ml_fn_rate(fraction: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) 
 #[no_mangle]
 pub extern "C" fn mlx_rate(fraction: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
     ml_fn_rate(fraction, ml_buf, ml_cap, ml_needed)
+}
+
+fn ml_fn_total_line(items: i32, won: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
+    let __p1 = b" items, KRW \0".as_ptr();
+    let __x0 = (items as f64);
+    let __k0 = 0i32;
+    let (__v0, __ok0) = ml_fixscale(__x0, __k0);
+    if !__ok0 { return -2; }
+    let __x2 = won;
+    let __k2 = 2i32;
+    let (__v2, __ok2) = ml_fixscale(__x2, __k2);
+    if !__ok2 { return -2; }
+    let mut __n: i32 = 1;
+    __n += ml_grplen(__v0, __k0);
+    __n += ml_slen(__p1);
+    __n += ml_grplen(__v2, __k2);
+    unsafe { *ml_needed = __n; }
+    if ml_cap < __n { return -1; }
+    let mut __o: i32 = 0;
+    __o = ml_wgrp(ml_buf, __o, __v0, __k0, ml_cap);
+    __o = ml_wstr(ml_buf, __o, __p1, ml_cap);
+    __o = ml_wgrp(ml_buf, __o, __v2, __k2, ml_cap);
+    unsafe { *ml_buf.add(__o as usize) = 0; }
+    return 0;
+}
+#[no_mangle]
+pub extern "C" fn mlx_total_line(items: i32, won: f64, ml_buf: *mut u8, ml_cap: i32, ml_needed: *mut i32) -> i32 {
+    ml_fn_total_line(items, won, ml_buf, ml_cap, ml_needed)
 }
 
 #[panic_handler]

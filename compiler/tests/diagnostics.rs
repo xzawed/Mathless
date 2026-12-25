@@ -832,6 +832,11 @@ fn a_refusal_says_what_to_write_instead() {
             &["no conversion from bool"][..],
             "joining text and a bool",
         ),
+        (
+            "export fn f(xs: [i32]) -> string! { return \"x\" + xs }",
+            &["one element", "`…[i]`"][..],
+            "joining text and an array",
+        ),
     ] {
         let shown = compile_to_ir(src)
             .map(|_| String::from("<it compiled>"))

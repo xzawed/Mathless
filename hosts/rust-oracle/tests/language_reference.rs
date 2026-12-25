@@ -152,6 +152,65 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
     ok("error E = 1\nexport fn f(n: i32, out t: i32) -> i32! { if n < 0 { fail E } t = n return n }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, 3, 1) }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, -1, 1) }");
+    let check = "error E = 1\nfn check(a: i32) -> i32! { if a < 0 { fail E } return 0 }\n";
+    ok(&format!(
+        "{check}export fn f(a: i32) -> i32! {{ let ok = try check(a) return a }}"
+    ));
+    refused(&format!(
+        "{check}export fn f(a: i32) -> i32! {{ try check(a) return a }}"
+    ));
+    refused("export fn f(n: i32) -> string! { return byte_slice(n as string, 0, 1) }");
+    refused("export fn f(s: string) -> string! { return byte_slice(s + s, 0, 1) }");
+
+    // A receipt line with three grouped amounts reached this limit (2026-12-25).
+    let joined = |piece: &str, n: usize| vec![piece; n].join(" + ");
+    let text = |e: &str| format!("export fn f(n: i32) -> string! {{ return {e} }}");
+    for (piece, most) in [("\"a\"", 63), ("n as string", 31)] {
+        assert!(
+            section().contains(&format!("{most}개까지")),
+            "LANGUAGE.md does not say {most} pieces"
+        );
+        ok(&text(&joined(piece, most)));
+        refused(&text(&joined(piece, most + 1)));
+    }
+    let half = joined("n as string", 31);
+    ok(&text(&format!("({half}) + ({half})")));
+}
+
+/// Three authors of large modules asked whether a helper without `!` computes exactly when a
+/// `!` function calls it (2026-12-25). One guessed no and reported a defect that is not there.
+#[test]
+fn a_helper_computes_the_way_its_caller_does() {
+    let share = "fn share(a: i32, b: i32) -> i32 { return a * b / 1000 }";
+    assert!(
+        section().contains(share),
+        "LANGUAGE.md no longer shows this helper: {share}"
+    );
+    let (_out, m) = load(
+        "langref_helper",
+        &format!(
+            "{share}\n\
+             export fn checked(a: i32, b: i32) -> i32! {{ return share(a, b) }}\n\
+             export fn plain(a: i32, b: i32) -> i32 {{ return share(a, b) }}\n"
+        ),
+    );
+    let checked: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_checked\0").unwrap()) };
+    let plain: extern "C" fn(i32, i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_plain\0").unwrap()) };
+    let mut out = 7;
+    assert_eq!(unsafe { checked(100_000, 100_000, &mut out) }, 0);
+    assert_eq!(out, 10_000_000);
+    let wrapped = plain(100_000, 100_000);
+    assert_eq!(wrapped, 1_410_065);
+    for said in [out, wrapped] {
+        assert!(
+            section().contains(&format!("`{said}`")),
+            "LANGUAGE.md does not give the measured {said}"
+        );
+    }
+    let mut out = 7;
+    assert_eq!(unsafe { checked(i32::MAX, i32::MAX, &mut out) }, -3);
 }
 
 /// The sentences a compile check cannot see: a line that starts with an operator belongs to the

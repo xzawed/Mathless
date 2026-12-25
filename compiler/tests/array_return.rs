@@ -17,14 +17,24 @@ use mlc::compile_to_ir;
 
 /// The parser's fallback when it does not recognise a statement at all.
 ///
-/// **Every one of these tests passed vacuously against it on first run.** Today `result` is
-/// an unknown identifier, so the fallback quotes it — `found Ident("result")` — and a needle
-/// of `"result"` was satisfied by the compiler ECHOING THE SOURCE rather than by any rule
-/// being enforced. Eight refusals were green while nothing was implemented.
+/// **Every one of these tests passed vacuously against it on first run.** `result` was an
+/// unknown identifier, so the fallback quoted it — "found `result`" — and a needle of
+/// `"result"` was satisfied by the compiler ECHOING THE SOURCE rather than by any rule being
+/// enforced. Eight refusals were green while nothing was implemented.
 ///
 /// That is the shape #203 was about: a guard that pins a phrase instead of a fact. Naming the
 /// fallback and refusing it is what makes these tests red until each rule really exists.
-const GENERIC_FALLBACK: &str = "expected statement (if|while|return|fail|let|assignment)";
+///
+/// Only the start of it, without the list of statements: the list grew by `for`, and the whole
+/// phrase then matched nothing.
+const GENERIC_FALLBACK: &str = "expected statement (";
+
+/// The phrase above is what the parser says today, or refusing it refuses nothing.
+#[test]
+fn the_fallback_is_still_worded_this_way() {
+    let e = compile_to_ir("export fn f() -> i32 { nothing }").unwrap_err();
+    assert!(e.to_string().contains(GENERIC_FALLBACK), "{e}");
+}
 
 /// Every rejection must name the rule it is enforcing, not just fail.
 ///

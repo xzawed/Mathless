@@ -180,6 +180,12 @@ const MAX_NESTING: u32 = 64;
 /// recursive depth check would be the very thing it is guarding against.
 const MAX_TREE_DEPTH: u32 = 64;
 
+/// What both limits say about a chain, which looks flat to its author. Parentheses are the
+/// advice that always works: `let` cannot name a part of a text, which is built only where it
+/// is returned.
+const CHAIN_LEVELS: &str = "and so does every operator in a chain like `a + b + c`. Split a long \
+     chain in two with parentheses: `(…) + (…)`";
+
 struct Parser {
     toks: Vec<Spanned>,
     pos: usize,
@@ -228,9 +234,8 @@ impl Parser {
     fn enter(&mut self) -> Result<(), ParseError> {
         if self.depth >= MAX_NESTING {
             return self.err_as_written(format!(
-                "expressions and blocks may not be nested more than {MAX_NESTING} levels deep \
-                 — every pass of the compiler walks the tree recursively, so a deeper one would \
-                 exhaust the stack instead of producing a message like this one"
+                "this is nested more than {MAX_NESTING} levels deep. Blocks, parentheses, calls and \
+                 conversions each add a level, {CHAIN_LEVELS}"
             ));
         }
         self.depth += 1;
@@ -280,12 +285,11 @@ impl Parser {
             Ok(())
         } else {
             // A declaration form the language does not have yet reads as an ordinary
-            // identifier here, so the default message is `expected 'fn', found
-            // Ident("struct")` — a Debug dump that names the token and not the gap. Measured
+            // identifier here, so the default message names the token and not the gap. Measured
             // on `struct P { x: i32 }`; the same applies to `const`, `import` and friends.
             //
             // Scoped to the `fn` expectation, which is the top-level item position. `eat` is
-            // shared, so without this an `Ident("struct")` where a `)` was expected would be
+            // shared, so without this a `struct` where a `)` was expected would be
             // told "the top level takes `export fn`…" — a confident wrong answer, and this
             // change exists to stop giving those (Grok verify).
             if want == &Token::Fn {
@@ -299,7 +303,7 @@ impl Parser {
                     }
                 }
             }
-            self.err(format!("expected {what}, found {:?}", self.peek()))
+            self.err(format!("expected {what}, found {}", self.peek().shown()))
         }
     }
 
@@ -316,7 +320,7 @@ impl Parser {
                 Some(kw) => self.err(format!(
                     "expected {what}, found keyword `{kw}` — keywords cannot be used as names"
                 )),
-                None => self.err(format!("expected {what}, found {other:?}")),
+                None => self.err(format!("expected {what}, found {}", other.shown())),
             },
         }
     }
@@ -338,12 +342,9 @@ impl Parser {
                 // brace, which is the honest answer to "which function".
                 let depth = tree_depth(&f.body);
                 if depth > MAX_TREE_DEPTH {
-                    return self.err(format!(
-                        "function '{}' builds an expression tree {depth} levels deep; the limit \
-                         is {MAX_TREE_DEPTH}. Every pass after this one walks that tree \
-                         recursively, so a deeper one exhausts the stack instead of producing a \
-                         message like this. A long chain like `a + b + c + …` nests once per \
-                         term — split it with `let`",
+                    return self.err_as_written(format!(
+                        "function '{}' is {depth} levels deep; the limit is {MAX_TREE_DEPTH}. \
+                         Blocks, calls and conversions each add a level, {CHAIN_LEVELS}",
                         f.name
                     ));
                 }
@@ -431,7 +432,7 @@ impl Parser {
     }
 
     /// `let x: i32 = 1`. Types are written on parameters and returns only, so the `:` is
-    /// answered here rather than as "expected '=', found Colon".
+    /// answered here rather than as "expected '='".
     fn refuse_annotation(&self, keyword: &str, name: &str) -> Result<(), ParseError> {
         if self.peek() != &Token::Colon {
             return Ok(());
@@ -520,8 +521,9 @@ impl Parser {
                 })
             }
             other => self.err(format!(
-                "error code must be a positive integer (1..={}), found {other:?}",
-                i32::MAX
+                "error code must be a positive integer (1..={}), found {}",
+                i32::MAX,
+                other.shown()
             )),
         }
     }
@@ -650,7 +652,8 @@ impl Parser {
                     Token::Ident(s) => return self.unknown_type(&s),
                     other => {
                         return self.err(format!(
-                            "expected an array element type (f64|bool|i32), found {other:?}"
+                            "expected an array element type (f64|bool|i32), found {}",
+                            other.shown()
                         ));
                     }
                 };
@@ -662,8 +665,9 @@ impl Parser {
             // `f64[]` is the other spelling a user reaches for, and it is not this language's.
             // Naming the feature AND the spelling turns a puzzle into a one-line fix.
             other => self.err(format!(
-                "expected type (f64|bool|i32|string|[f64]|[bool]|[i32]), found {other:?} — an \
-                 array type is written `[i32]`, not `i32[]`"
+                "expected type (f64|bool|i32|string|[f64]|[bool]|[i32]), found {} — an \
+                 array type is written `[i32]`, not `i32[]`",
+                other.shown()
             )),
         }
     }
@@ -848,7 +852,8 @@ impl Parser {
                 ))
             }
             other => self.err(format!(
-                "expected statement (if|while|for|return|fail|let|assignment), found {other:?}"
+                "expected statement (if|while|for|return|fail|let|assignment), found {}",
+                other.shown()
             )),
         }
     }
@@ -908,8 +913,8 @@ impl Parser {
         let Token::Ident(_) = self.peek() else {
             return self.err(format!(
                 "`try` must be followed by a call to a fallible function, as in \
-                 `let x = try f(a)` — found {:?}",
-                self.peek()
+                 `let x = try f(a)` — found {}",
+                self.peek().shown()
             ));
         };
         let callee = self.ident("function name")?;
@@ -1146,7 +1151,7 @@ impl Parser {
             Token::LBracket => self.err(format!(
                 "array literals are not in Mathless yet, and {NO_ARRAY_LOCALS}"
             )),
-            other => self.err(format!("expected expression, found {other:?}")),
+            other => self.err(format!("expected expression, found {}", other.shown())),
         }
     }
 }

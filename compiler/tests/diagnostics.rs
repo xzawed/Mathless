@@ -881,3 +881,120 @@ fn what_the_refusals_recommend_compiles() {
         compile_to_ir(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
     }
 }
+
+/// **"found …" quotes the author's own text**, wherever the parser stops and whatever it stops
+/// on. `found RBrace` is the name of a variant in this compiler (history 9-84.6).
+///
+/// Programs that reach every place a token is expected are broken at each token in turn: the
+/// token is replaced by every spelling the lexer knows, and the program is cut off there. What
+/// the message says it found has to be what stands at the position the message gives.
+#[test]
+fn what_the_parser_found_is_quoted_from_the_source() {
+    let programs = [
+        "error BAD = 3 const N = - 4 export const R = 0.5",
+        "export fn f ( a : f64 , xs : [ i32 ] , out t : i32 ) -> i32 ! { \
+         let mut i = 0 while i < len ( xs ) { i = i + xs [ i ] * 2 } \
+         for k in 0 .. i { t = k as i32 } let y = try g ( a , - 1 ) try h ( ) \
+         if ! ( a > 1.5 ) && true { fail BAD } return y }",
+        "export fn r ( n : i32 ) -> [ i32 ] ! { result n result [ 0 ] = 7 }",
+        "fn s ( ) -> string ! { return \"a\" + 5 as string }",
+    ];
+    let spellings = [
+        "export", "fn", "if", "return", "true", "false", "error", "fail", "try", "let", "mut",
+        "out", "while", "as", "name", "0.25", "2.0", "12", "\"text\"", "->", "(", ")", "{", "}",
+        ",", ":", "[", "]", "=", "!", "+", "-", "*", "/", "%", "..", "<", ">", "<=", ">=", "==",
+        "!=", "&&", "||",
+    ];
+    let mut quoted = std::collections::BTreeSet::new();
+    for program in programs {
+        let tokens: Vec<&str> = program.split_whitespace().collect();
+        for at in 0..tokens.len() {
+            let mut broken = vec![tokens[..at].join(" ")];
+            for with in spellings {
+                let mut changed = tokens.clone();
+                changed[at] = with;
+                broken.push(changed.join(" "));
+            }
+            for src in broken {
+                let Err(e) = mlc::parse(&src) else { continue };
+                let Some((_, found)) = e.message.split_once("found ") else {
+                    continue;
+                };
+                let rest = src.get(e.col - 1..).unwrap_or("").trim_start();
+                let shown = found
+                    .strip_prefix("keyword ")
+                    .unwrap_or(found)
+                    .strip_prefix('`')
+                    .and_then(|f| f.split_once('`'));
+                let honest = match shown {
+                    Some((text, _)) => {
+                        quoted.insert(text.to_string());
+                        rest.split_whitespace().next() == Some(text)
+                    }
+                    None if found.starts_with("a string literal") => rest.starts_with('"'),
+                    None => found.starts_with("the end of the file") && rest.is_empty(),
+                };
+                assert!(honest, "{}:{} {}\n{src}", e.line, e.col, e.message);
+            }
+        }
+    }
+    // Everything but the string literal, or a spelling was never the token that was found. `..`
+    // has a message of its own wherever it stands.
+    for s in spellings {
+        assert!(
+            quoted.contains(s) || s == ".." || s.starts_with('"'),
+            "no message ever quoted {s}: {quoted:?}"
+        );
+    }
+}
+
+/// **A long chain is refused as a long chain.** Two limits refuse one, at different lengths and
+/// from different places, and one of them called a flat `a + b + c` nested (history 9-85.4).
+/// Both have to say that an operator adds a level, and what they recommend has to work: naming a
+/// part with `let`, which one of them used to say, is refused for text.
+#[test]
+fn a_long_chain_is_told_that_its_operators_count() {
+    let number = |e: &str| format!("export fn f(x: i32) -> i32 {{ return {e} }}");
+    let text = |e: &str| format!("export fn f(x: i32) -> string! {{ return {e} }}");
+    let logic = |e: &str| format!("export fn f(x: bool) -> bool {{ return {e} }}");
+    type Wrap<'a> = &'a dyn Fn(&str) -> String;
+    let cases: [(&str, &str, Wrap); 5] = [
+        ("x", " + ", &number),
+        // The argument is what reaches the second limit: it is gone from the parser's own count
+        // by the time the chain is, and still in the tree.
+        ("grouped(1.5, 0)", " + ", &text),
+        ("\"a\"", " + ", &text),
+        ("x as string", " + ", &text),
+        ("x", " && ", &logic),
+    ];
+    let mut messages = std::collections::BTreeSet::new();
+    for (piece, op, program) in cases {
+        let chain = |n: usize| vec![piece; n].join(op);
+        let longest = (1..200)
+            .take_while(|n| compile_to_ir(&program(&chain(*n))).is_ok())
+            .last()
+            .expect("one piece compiles");
+        for n in [longest + 1, longest + 2, longest + 40] {
+            let shown = compile_to_ir(&program(&chain(n)))
+                .expect_err(piece)
+                .to_string();
+            for want in [
+                "64",
+                "levels deep",
+                "every operator in a chain",
+                "`(…) + (…)`",
+            ] {
+                assert!(
+                    shown.contains(want),
+                    "{n} × {piece}: no {want:?} in {shown}"
+                );
+            }
+            assert!(!shown.contains("`let`"), "{n} × {piece}: {shown}");
+            messages.insert(shown.contains("function 'f'"));
+        }
+        let half = chain(longest / 2 + 1);
+        compile_to_ir(&program(&format!("({half}){op}({half})")))
+            .unwrap_or_else(|e| panic!("the advice does not work for {piece}: {e}"));
+    }
+    assert_eq!(messages.len(), 2, "only one of the two limits was reached");
+}

@@ -38,3 +38,11 @@ export fn labelled(won: f64) -> string! {
 export fn rate(fraction: f64) -> string! {
   return fixed(fraction * 100.0, 1) + "%"
 }
+
+// Thousands separators. The obvious version by hand, `(n / 1000) as string + "," +
+// (n % 1000) as string`, answers "1,5" for 1005 with status 0, which is why this is a builtin
+// too. `grouped` is `fixed` with separators, so a whole number is written `n as f64` with zero
+// places.
+export fn total_line(items: i32, won: f64) -> string! {
+  return grouped(items as f64, 0) + " items, KRW " + grouped(won, 2)
+}

@@ -148,6 +148,8 @@ typedef int32_t (*label_fn)(const char *, char *, int32_t, int32_t *);
    copying them out of memory the host owns. The C ABI does not learn that, and this typedef
    is where "does not learn" is checked at compile time. */
 typedef int32_t (*fixed_fn)(double, char *, int32_t, int32_t *);
+/* i32 and f64 in -> string! (SPEC-grouped-numbers). */
+typedef int32_t (*grouped_fn)(int32_t, double, char *, int32_t, int32_t *);
 typedef int32_t (*unit_price_fn)(double, int32_t, double *);
 typedef int32_t (*line_check_fn)(int32_t, int32_t *, int32_t *);
 /* The concat slice does not change the C ABI: a built string is declared exactly like a
@@ -968,6 +970,23 @@ int main(int argc, char **argv) {
         st = amount(50000000.0, NULL, 0, &needed);
         check(st == ML_ST_INSUFFICIENT_BUFFER, "probe (NULL, 0) does not crash");
         check(needed == 12, "and reports the exact size");
+    }
+    grouped_fn total_line = (grouped_fn)sym(mny, "mlx_total_line");
+    if (total_line) {
+        /* Thousands separators (SPEC-grouped-numbers acceptance I). Written by hand the way a
+           reader would first try it, 1005 comes out as "1,5" with status 0. */
+        char buf[64];
+        int32_t needed = -7;
+        memset(buf, 0, sizeof buf);
+        int32_t st = total_line(1005, -999999.995, buf, (int32_t)sizeof buf, &needed);
+        check(st == 0 && strcmp(buf, "1,005 items, KRW -1,000,000.00") == 0,
+              "grouped after rounding, with the inner zeros and one sign");
+        check(needed == 31, "the size counts the separators that rounding created");
+
+        memset(buf, 0xAA, sizeof buf);
+        st = total_line(1005, -999999.995, buf, 30, &needed);
+        check(st == ML_ST_INSUFFICIENT_BUFFER, "one byte short is refused");
+        check((unsigned char)buf[0] == 0xAA, "and writes no bytes");
     }
 
     /* --- quote.dll: a status propagated out of a reused internal helper

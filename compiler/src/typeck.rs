@@ -1820,15 +1820,26 @@ fn reject_backwards_range(from: &IrExpr, to: &IrExpr, fname: &str) -> Result<(),
     let Some(end) = i32_literal(to) else {
         return Ok(());
     };
-    let start = match i32_literal(from) {
+    let what = match i32_literal(from) {
         Some(start) if start <= end => return Ok(()),
-        Some(start) => start.to_string(),
+        Some(start) => {
+            format!("the range `{start}..{end}` runs backwards, so the loop would run zero times")
+        }
         None if end > 0 => return Ok(()),
-        None => "…".to_string(),
+        None => {
+            let range = if let IrExprKind::Var(name) = &from.kind {
+                format!("the range `{name}..{end}`")
+            } else {
+                "the range".to_string()
+            };
+            format!(
+                "{range} ends at {end}, so from any start above that it runs backwards and the \
+                 loop does nothing"
+            )
+        }
     };
     Err(TypeError::new(format!(
-        "function '{fname}': the range `{start}..{end}` runs backwards, so the loop would run \
-         zero times — `for` only counts up. To count down, use `while`"
+        "function '{fname}': {what} — `for` only counts up. To count down, use `while`"
     )))
 }
 

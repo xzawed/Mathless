@@ -443,3 +443,19 @@ fn an_expression_brings_the_same_support_code_wherever_a_loop_holds_it() {
         assert_eq!(inside, outside, "{text}");
     }
 }
+
+/// With an unknown start the range MAY be fine (`-3..0`), so the message says what the compiler
+/// knows — the end — and names the range as the author wrote it when the start is a name.
+#[test]
+fn a_range_down_to_a_constant_is_described_by_its_end() {
+    let named = refusal("export fn f(n: i32) -> i32 { for i in n..0 { } return n }");
+    assert!(named.contains("`n..0` ends at 0"), "{named}");
+    let computed = refusal("export fn f(n: i32) -> i32 { for i in n - 1..-1 { } return n }");
+    assert!(computed.contains("the range ends at -1"), "{computed}");
+    for msg in [named, computed] {
+        assert!(
+            msg.contains("backwards") && msg.contains("`while`"),
+            "{msg}"
+        );
+    }
+}

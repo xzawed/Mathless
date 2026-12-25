@@ -66,6 +66,12 @@ use crate::error::ParseError;
 use crate::lexer::{Spanned, Token};
 use crate::typeck::RESULT;
 
+/// Said wherever an author tries to build a list. The second sentence is the one that was
+/// missing: without it, two authors concluded that an array cannot be returned at all.
+const NO_ARRAY_LOCALS: &str = "a module has no array locals — an array arrives as a parameter \
+     (SPEC-array-input 2.1). A function that returns one (`-> [i32]!`) declares the length with \
+     `result n` and then writes `result[i] = …`";
+
 pub fn parse(tokens: Vec<Spanned>) -> Result<Module, ParseError> {
     Parser::new(tokens).parse_module()
 }
@@ -355,6 +361,7 @@ impl Parser {
         };
         self.pos += 1; // `const`, checked by `at_const_decl`
         let name = self.ident("constant name")?;
+        self.refuse_annotation("const", &name)?;
         self.eat(&Token::Assign, "'='")?;
         let negated = if *self.peek() == Token::Minus {
             self.pos += 1;
@@ -400,6 +407,36 @@ impl Parser {
             value,
             exported,
         })
+    }
+
+    /// `let x: i32 = 1`. Types are written on parameters and returns only, so the `:` is
+    /// answered here rather than as "expected '=', found Colon".
+    fn refuse_annotation(&self, keyword: &str, name: &str) -> Result<(), ParseError> {
+        if self.peek() != &Token::Colon {
+            return Ok(());
+        }
+        // `let mut out: [i32] = []`: dropping the type would not help, there is no list to hold.
+        if self.peek_at(1) == &Token::LBracket {
+            return self.err(format!("'{name}' would be an array, and {NO_ARRAY_LOCALS}"));
+        }
+        self.err(format!(
+            "'{name}' takes no type here — write `{keyword} {name} = …` and the value decides: \
+             `1` is an i32, `1.0` an f64"
+        ))
+    }
+
+    /// A name in type position that is not a type. The list is short enough to print whole.
+    fn unknown_type<T>(&self, name: &str) -> Result<T, ParseError> {
+        let wide = match name {
+            "i64" | "u64" | "long" => {
+                ". There is no 64-bit integer: an f64 holds every whole number up to 2^53 exactly"
+            }
+            _ => "",
+        };
+        self.err(format!(
+            "`{name}` is not a type in Mathless — the types are f64, bool, i32, string and the \
+             arrays [f64], [bool], [i32]{wide}"
+        ))
     }
 
     fn single_literal_err<T>(&self, name: &str) -> Result<T, ParseError> {
@@ -590,6 +627,7 @@ impl Parser {
                                 .to_string(),
                         );
                     }
+                    Token::Ident(s) => return self.unknown_type(&s),
                     other => {
                         return self.err(format!(
                             "expected an array element type (f64|bool|i32), found {other:?}"
@@ -600,6 +638,7 @@ impl Parser {
                 self.eat(&Token::RBracket, "']'")?;
                 Ok(Type::Array(elem))
             }
+            Token::Ident(s) => self.unknown_type(&s),
             // `f64[]` is the other spelling a user reaches for, and it is not this language's.
             // Naming the feature AND the spelling turns a puzzle into a one-line fix.
             other => self.err(format!(
@@ -673,6 +712,7 @@ impl Parser {
                     false
                 };
                 let name = self.ident("variable name")?;
+                self.refuse_annotation(if mutable { "let mut" } else { "let" }, &name)?;
                 self.eat(&Token::Assign, "'='")?;
                 if self.peek() == &Token::Try {
                     let (callee, args) = self.parse_try_call()?;
@@ -1036,10 +1076,9 @@ impl Parser {
                 "`if` is a statement, not an expression — declare `let mut x = …` and assign \
                  it inside the `if`",
             ),
-            Token::LBracket => self.err(
-                "array literals are not in Mathless yet — an array arrives as a parameter \
-                 (SPEC-array-input 2.1), and a module has no array locals",
-            ),
+            Token::LBracket => self.err(format!(
+                "array literals are not in Mathless yet, and {NO_ARRAY_LOCALS}"
+            )),
             other => self.err(format!("expected expression, found {other:?}")),
         }
     }

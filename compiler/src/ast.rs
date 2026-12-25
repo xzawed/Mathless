@@ -237,3 +237,25 @@ pub enum BinOp {
     /// `||` — short-circuiting disjunction.
     Or,
 }
+
+impl BinOp {
+    /// How the author wrote it. A diagnostic that prints the variant says `Ge` to someone who
+    /// typed `>=`.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Lt => "<",
+            BinOp::Gt => ">",
+            BinOp::Le => "<=",
+            BinOp::Ge => ">=",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+        }
+    }
+}

@@ -240,11 +240,16 @@ pub fn check(module: &ast::Module) -> Result<IrModule, TypeError> {
             //
             // A fallible internal function that returns a STRING is still rejected: the Q12
             // buffer belongs to the host and only an export has one (DP-F7).
-            if f.fallible && f.ret == Type::Str {
+            //
+            // With or without the `!`: asking for the `!` first cost the author a round and
+            // then refused the function anyway (measured 2026-12-25).
+            if f.ret == Type::Str {
                 return Err(TypeError::new(format!(
-                    "internal function '{}' returns `string!` — a returned string is written \
-                     into the host's buffer, and only an `export` has one. Make it `export`, \
-                     or return a scalar",
+                    "internal function '{}' returns a string, and only an `export fn` can — the \
+                     text is written into the host's buffer (Q12). Build it in the export's own \
+                     `return` instead: `+` joins any number of pieces, as in \
+                     `return s + \"-\" + n as string`, and an `if` with its own `return` covers \
+                     each different shape",
                     f.name
                 )));
             }
@@ -1114,6 +1119,17 @@ fn check_block(
     Ok(out)
 }
 
+/// A call to something this file does not declare. The whole set of built-ins is short enough to
+/// print, which answers `min`, `sqrt` and `to_text` alike without guessing what was meant.
+fn unknown_function(fname: &str, callee: &str) -> TypeError {
+    TypeError::new(format!(
+        "function '{fname}': unknown function '{callee}' — a function is declared in the same \
+         file with `fn`, and the only built-ins are `floor`, `ceil`, `round`, `trunc`, \
+         `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, `{BYTE_SLICE_BUILTIN}` and `{FIXED_BUILTIN}`. An \
+         i32 becomes text with `n as string`"
+    ))
+}
+
 /// `try f(args)` in one of the three statement positions (SPEC-fallible-calls).
 ///
 /// Every rejection here names the fix, because the message this replaces was a dead end:
@@ -1130,9 +1146,7 @@ fn check_try_call(
     sigs: &Sigs,
 ) -> Result<IrStmt, TypeError> {
     let Some(sig) = sigs.get(callee) else {
-        return Err(TypeError::new(format!(
-            "function '{fname}': unknown function '{callee}'"
-        )));
+        return Err(unknown_function(fname, callee));
     };
     // The marker is checked in BOTH directions, so it can never lie: a fallible callee
     // without `try` is rejected at the call site, and `try` on an infallible one here.
@@ -1663,7 +1677,8 @@ fn check_stmt(
                     "function '{fname}': local '{name}' would be a `string`, which is not \
                      supported — a string can be a parameter or a `-> string!` return, but \
                      there is nowhere for a local to live (the module has no allocator). \
-                     Compare it in place, or return it directly, instead of binding it"
+                     Compare it in place, or write the whole text in the `return`, where `+` \
+                     joins any number of pieces"
                 )));
             }
             // An array is a parameter only (SPEC-array-input §2.1): it arrives as a pointer plus
@@ -2064,6 +2079,14 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                     "function '{fname}': unknown name '{name}'"
                 )));
             };
+            if *ty == IrType::Str {
+                return Err(TypeError::new(format!(
+                    "function '{fname}': '{name}' is a string, and `[ ]` reads array elements — \
+                     take bytes out of a string with `{BYTE_SLICE_BUILTIN}({name}, from, to)`, \
+                     as in `{BYTE_SLICE_BUILTIN}({name}, i, i + 1) == \"0\"`. The bytes can be \
+                     compared or returned, not kept in a local"
+                )));
+            }
             let IrType::Array(elem) = *ty else {
                 return Err(TypeError::new(format!(
                     "function '{fname}': '{name}' is {ty}, not an array — only an array \
@@ -2296,9 +2319,7 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         }
         Expr::Call { name, args } => {
             let Some(sig) = sigs.get(name) else {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': unknown function '{name}'"
-                )));
+                return Err(unknown_function(fname, name));
             };
             // A fallible callee lowers to `int32 status` + an out-param, so it is not a value
             // and cannot sit in an expression (DP-C1).
@@ -2500,13 +2521,27 @@ fn check_binop(
     rt: IrType,
     fname: &str,
 ) -> Result<(IrBinOp, IrType), TypeError> {
+    let sym = op.symbol();
+    // Only for the pair that has a conversion: `bool as i32` does not exist.
+    let convert = match (lt, rt) {
+        (IrType::F64, IrType::I32) | (IrType::I32, IrType::F64) => {
+            " — write the conversion, `… as f64` or `… as i32`"
+        }
+        _ => "",
+    };
+    let needs_two_numbers = || {
+        TypeError::new(format!(
+            "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} and \
+             {rt}{convert}"
+        ))
+    };
     match op {
         // Both sides bool, result bool. Numbers are not truthy — the same stance the `if`
         // and `while` conditions already take.
         BinOp::And | BinOp::Or => match (lt, rt) {
             (IrType::Bool, IrType::Bool) => Ok((map_op(op), IrType::Bool)),
             _ => Err(TypeError::new(format!(
-                "function '{fname}': operator {op:?} expects two bool operands, found {lt} and {rt}"
+                "function '{fname}': `{sym}` expects two bool operands, found {lt} and {rt}"
             ))),
         },
         // Same numeric type on both sides; no implicit i32/f64 mixing (DP-I2).
@@ -2517,19 +2552,34 @@ fn check_binop(
         // message says so rather than only refusing — the fix is one token away.
         BinOp::Add if lt == IrType::Str || rt == IrType::Str => match (lt, rt) {
             (IrType::Str, IrType::Str) => Ok((map_op(op), IrType::Str)),
-            (IrType::Str, other) | (other, IrType::Str) => Err(TypeError::new(format!(
-                "function '{fname}': cannot concatenate string and {other} — this language \
-                 never converts implicitly, so write `<{other} expression> as string` \
-                 (only `i32 as string` exists today)"
-            ))),
+            (IrType::Str, other) | (other, IrType::Str) => {
+                // Each type gets the way that exists for it. One sentence for all of them told
+                // the author of `"x" + 1.5` to write an `f64 as string` that is refused too.
+                let how = match other {
+                    IrType::I32 => "write `… as string`".to_string(),
+                    IrType::F64 => format!("write `{FIXED_BUILTIN}(x, places)`"),
+                    IrType::Array(IrArrayElem::I32) => {
+                        "join one element at a time, `…[i] as string`".to_string()
+                    }
+                    IrType::Array(IrArrayElem::F64) => {
+                        format!("join one element at a time, `{FIXED_BUILTIN}(…[i], places)`")
+                    }
+                    IrType::Bool | IrType::Str | IrType::Array(IrArrayElem::Bool) => format!(
+                        "and there is no conversion from {other} to text; choose between \
+                         literals with `if` on a bool"
+                    ),
+                };
+                Err(TypeError::new(format!(
+                    "function '{fname}': cannot concatenate string and {other} — nothing is \
+                     converted implicitly, {how}"
+                )))
+            }
             _ => unreachable!("guarded on one side being Str"),
         },
         BinOp::Add | BinOp::Sub | BinOp::Mul => match (lt, rt) {
             (IrType::F64, IrType::F64) => Ok((map_op(op), IrType::F64)),
             (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::I32)),
-            _ => Err(TypeError::new(format!(
-                "function '{fname}': operator {op:?} expects two f64 or two i32 operands, found {lt} and {rt}"
-            ))),
+            _ => Err(needs_two_numbers()),
         },
         // `/` takes both numeric types. The two are lowered differently, though: `f64 /` is a
         // plain operator because `f64 /0` is `inf`, while `i32 /` is guarded in codegen — the
@@ -2538,9 +2588,7 @@ fn check_binop(
         BinOp::Div => match (lt, rt) {
             (IrType::F64, IrType::F64) => Ok((map_op(op), IrType::F64)),
             (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::I32)),
-            _ => Err(TypeError::new(format!(
-                "function '{fname}': operator / expects two f64 or two i32 operands, found {lt} and {rt}"
-            ))),
+            _ => Err(needs_two_numbers()),
         },
         // DP-D4: `%` is i32-only. Floating-point remainder is a separate semantic argument
         // (C's `fmod` truncates toward zero, IEEE `remainder` rounds to nearest-even), and
@@ -2553,23 +2601,28 @@ fn check_binop(
             ))),
         },
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => match (lt, rt) {
-            (IrType::F64, IrType::F64) | (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::Bool)),
-            _ => Err(TypeError::new(format!(
-                "function '{fname}': comparison {op:?} expects two f64 or two i32 operands, found {lt} and {rt}"
+            (IrType::F64, IrType::F64) | (IrType::I32, IrType::I32) => {
+                Ok((map_op(op), IrType::Bool))
+            }
+            (IrType::Str, IrType::Str) => Err(TypeError::new(format!(
+                "function '{fname}': `{sym}` cannot order strings — only `==` and `!=` compare \
+                 them. To ask whether a byte is one of several, compare it with each"
             ))),
+            _ => Err(needs_two_numbers()),
         },
         BinOp::Eq | BinOp::Ne => {
             // An array value is a borrowed pointer, so the emitted `==` compared two
             // addresses: equal contents in two buffers were unequal.
             if matches!(lt, IrType::Array(_)) || matches!(rt, IrType::Array(_)) {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': {op:?} cannot compare arrays — compare them element by \
+                    "function '{fname}': `{sym}` cannot compare arrays — compare them element by \
                      element, with `len` and an index"
                 )));
             }
             if lt != rt {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': {op:?} requires equal operand types, found {lt} and {rt}"
+                    "function '{fname}': `{sym}` requires equal operand types, found {lt} and \
+                     {rt}{convert}"
                 )));
             }
             Ok((map_op(op), IrType::Bool))

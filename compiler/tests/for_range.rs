@@ -372,3 +372,64 @@ fn every_other_walk_looks_into_a_loop_and_its_bounds() {
         assert!(msg.contains("levels deep"), "{msg}");
     }
 }
+
+/// The support code a module carries is found by walking its statements, one walk per helper.
+/// So the same expression must bring in the same code wherever it stands: outside a loop, in
+/// the body, or in either bound — where a call lets any type in through its argument.
+#[test]
+fn an_expression_brings_the_same_support_code_wherever_a_loop_holds_it() {
+    let emitted = |stmts: &str| {
+        let src = format!(
+            "fn flag(b: bool) -> i32 {{ if b {{ return 1 }} return 0 }}\n\
+             fn whole(x: f64) -> i32 {{ return x as i32 }}\n\
+             fn big(a: i32) -> i32 {{ return a * a }}\n\
+             export fn f(s: string, r: string, n: i32, x: f64) -> string! {{ {stmts} return \"\" }}"
+        );
+        let rust = compile_to_rust(&src).unwrap_or_else(|e| panic!("{stmts}: {e}"));
+        let mut items: Vec<String> = rust
+            .lines()
+            .filter(|l| l.contains("fn ") && !l.contains("ml_fn_f(") && !l.contains("mlx_f("))
+            .map(str::to_owned)
+            .collect();
+        items.sort();
+        items
+    };
+    let nothing = emitted("");
+    for e in [
+        "flag(s == \"a\")",
+        "flag(s != r)",
+        "flag(byte_slice(s, 0, 1) == \"a\")",
+        "flag(byte_slice(s, 0, 1) == r)",
+        "byte_len(s)",
+        "whole(floor(x))",
+        "whole(ceil(x))",
+        "whole(round(x))",
+        "whole(trunc(x))",
+        "big(n)",
+    ] {
+        let outside = emitted(&format!("let v = {e}"));
+        assert_ne!(
+            outside, nothing,
+            "{e} brings nothing, so its row measures nothing"
+        );
+        for held in [
+            format!("for i in 0..n {{ let v = {e} }}"),
+            format!("for i in {e}..n {{ }}"),
+            format!("for i in 0..{e} {{ }}"),
+        ] {
+            assert_eq!(emitted(&held), outside, "{held}");
+        }
+    }
+    for text in [
+        "fixed(x, 2)",
+        "grouped(x, 2)",
+        "n as string",
+        "s + r",
+        "byte_slice(s, 0, 1)",
+    ] {
+        let outside = emitted(&format!("if n > 0 {{ return {text} }}"));
+        assert_ne!(outside, nothing, "{text}");
+        let inside = emitted(&format!("for i in 0..n {{ return {text} }}"));
+        assert_eq!(inside, outside, "{text}");
+    }
+}

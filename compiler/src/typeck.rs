@@ -2521,13 +2521,14 @@ fn check_binop(
     rt: IrType,
     fname: &str,
 ) -> Result<(IrBinOp, IrType), TypeError> {
+    let sym = op.symbol();
     match op {
         // Both sides bool, result bool. Numbers are not truthy — the same stance the `if`
         // and `while` conditions already take.
         BinOp::And | BinOp::Or => match (lt, rt) {
             (IrType::Bool, IrType::Bool) => Ok((map_op(op), IrType::Bool)),
             _ => Err(TypeError::new(format!(
-                "function '{fname}': operator {op:?} expects two bool operands, found {lt} and {rt}"
+                "function '{fname}': `{sym}` expects two bool operands, found {lt} and {rt}"
             ))),
         },
         // Same numeric type on both sides; no implicit i32/f64 mixing (DP-I2).
@@ -2548,8 +2549,15 @@ fn check_binop(
         BinOp::Add | BinOp::Sub | BinOp::Mul => match (lt, rt) {
             (IrType::F64, IrType::F64) => Ok((map_op(op), IrType::F64)),
             (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::I32)),
+            (IrType::F64, IrType::I32) | (IrType::I32, IrType::F64) => {
+                Err(TypeError::new(format!(
+                    "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} \
+                     and {rt} — write the conversion, `… as f64` or `… as i32`"
+                )))
+            }
             _ => Err(TypeError::new(format!(
-                "function '{fname}': operator {op:?} expects two f64 or two i32 operands, found {lt} and {rt}"
+                "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} and \
+                 {rt}"
             ))),
         },
         // `/` takes both numeric types. The two are lowered differently, though: `f64 /` is a
@@ -2575,8 +2583,13 @@ fn check_binop(
         },
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => match (lt, rt) {
             (IrType::F64, IrType::F64) | (IrType::I32, IrType::I32) => Ok((map_op(op), IrType::Bool)),
+            (IrType::Str, IrType::Str) => Err(TypeError::new(format!(
+                "function '{fname}': `{sym}` cannot order strings — only `==` and `!=` compare \
+                 them. To ask whether a byte is one of several, compare it with each"
+            ))),
             _ => Err(TypeError::new(format!(
-                "function '{fname}': comparison {op:?} expects two f64 or two i32 operands, found {lt} and {rt}"
+                "function '{fname}': `{sym}` expects two f64 or two i32 operands, found {lt} and \
+                 {rt}"
             ))),
         },
         BinOp::Eq | BinOp::Ne => {
@@ -2584,13 +2597,13 @@ fn check_binop(
             // addresses: equal contents in two buffers were unequal.
             if matches!(lt, IrType::Array(_)) || matches!(rt, IrType::Array(_)) {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': {op:?} cannot compare arrays — compare them element by \
+                    "function '{fname}': `{sym}` cannot compare arrays — compare them element by \
                      element, with `len` and an index"
                 )));
             }
             if lt != rt {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': {op:?} requires equal operand types, found {lt} and {rt}"
+                    "function '{fname}': `{sym}` requires equal operand types, found {lt} and {rt}"
                 )));
             }
             Ok((map_op(op), IrType::Bool))

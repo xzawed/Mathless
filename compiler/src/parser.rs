@@ -66,6 +66,12 @@ use crate::error::ParseError;
 use crate::lexer::{Spanned, Token};
 use crate::typeck::RESULT;
 
+/// Said wherever an author tries to build a list. The second sentence is the one that was
+/// missing: without it, two authors concluded that an array cannot be returned at all.
+const NO_ARRAY_LOCALS: &str = "a module has no array locals — an array arrives as a parameter \
+     (SPEC-array-input 2.1). A function that returns one (`-> [i32]!`) declares the length with \
+     `result n` and then writes `result[i] = …`";
+
 pub fn parse(tokens: Vec<Spanned>) -> Result<Module, ParseError> {
     Parser::new(tokens).parse_module()
 }
@@ -408,6 +414,10 @@ impl Parser {
     fn refuse_annotation(&self, keyword: &str, name: &str) -> Result<(), ParseError> {
         if self.peek() != &Token::Colon {
             return Ok(());
+        }
+        // `let mut out: [i32] = []`: dropping the type would not help, there is no list to hold.
+        if self.peek_at(1) == &Token::LBracket {
+            return self.err(format!("'{name}' would be an array, and {NO_ARRAY_LOCALS}"));
         }
         self.err(format!(
             "'{name}' takes no type here — write `{keyword} {name} = …` and the value decides: \
@@ -1066,12 +1076,9 @@ impl Parser {
                 "`if` is a statement, not an expression — declare `let mut x = …` and assign \
                  it inside the `if`",
             ),
-            Token::LBracket => self.err(
-                "array literals are not in Mathless yet — an array arrives as a parameter \
-                 (SPEC-array-input 2.1), and a module has no array locals. A function that \
-                 returns one (`-> [i32]!`) declares the length with `result n` and then writes \
-                 `result[i] = …`",
-            ),
+            Token::LBracket => self.err(format!(
+                "array literals are not in Mathless yet, and {NO_ARRAY_LOCALS}"
+            )),
             other => self.err(format!("expected expression, found {other:?}")),
         }
     }

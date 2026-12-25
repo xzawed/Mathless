@@ -785,6 +785,22 @@ fn a_refusal_says_what_to_write_instead() {
             &["let mut x = b", "if c { x = a }"][..],
             "a conditional expression",
         ),
+        (
+            // Dropping the annotation is the wrong advice here: there is no list to hold.
+            "export fn f(n: i32) -> [i32]! { let mut result: [i32] = [] return result }",
+            &["no array locals", "`result n`", "`result[i] = "][..],
+            "a typed list local",
+        ),
+        (
+            "export fn f(s: string) -> bool! { return byte_slice(s, 0, 1) >= \"0\" }",
+            &["`>=`", "`==`", "`!=`"][..],
+            "ordering two strings",
+        ),
+        (
+            "export fn f(a: f64, b: i32) -> f64 { return a * b }",
+            &["`*`", "`… as f64`", "`… as i32`"][..],
+            "mixing two numeric types",
+        ),
     ] {
         let shown = compile_to_ir(src)
             .map(|_| String::from("<it compiled>"))
@@ -796,11 +812,13 @@ fn a_refusal_says_what_to_write_instead() {
                 "{met}: the message never says {want:?}\n  source:  {src}\n  message: {shown}"
             );
         }
-        // `Ident("text")` is this compiler's name for the token, not the user's.
-        assert!(
-            !shown.contains("Ident("),
-            "{met}: the message leaks a token variant: {shown}"
-        );
+        // `Ident("text")` and `Ge` are this compiler's names, not the user's.
+        for leak in ["Ident(", "Colon", " Ge ", " Mul "] {
+            assert!(
+                !shown.contains(leak),
+                "{met}: the message leaks a variant name: {shown}"
+            );
+        }
     }
 }
 

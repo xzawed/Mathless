@@ -382,7 +382,7 @@ export 표에 나타나지 않습니다.
 | **배열** | 읽기 전용으로 빌린 파라미터, `len(xs)`, 경계 검사하는 `xs[i]` — 그래서 인덱싱하는 함수는 `-> T!`여야 합니다. 반환은 먼저 `result n`으로 길이를 정한 뒤 `result[i] = e`로 쓰며, 그 함수에는 `return`이 없습니다. |
 | **에러** | `-> T!`, `error NAME = N`, `fail NAME`. `try f(x)`는 피호출자의 실패를 그대로 올려 보냅니다 |
 | **여러 결과** | export 함수의 `out` 파라미터 |
-| **상수** | `const`는 모듈 안에만 있고, `export const`는 헤더가 `ML_<MODULE>_CONST_<NAME>`으로 부르는 `i32`이며 지문에 듭니다 |
+| **상수** | `const N = 8`처럼 타입 없이 쓰고 값이 타입을 정합니다. `const`는 모듈 안에만 있고, `export const`는 헤더가 `ML_<MODULE>_CONST_<NAME>`으로 부르는 `i32`이며 지문에 듭니다 |
 | **내장 함수** | `floor`, `ceil`, `round`, `trunc`(C `<math.h>`와 동일), `len`, `byte_len`, `byte_slice`, `fixed`(소수 서식) |
 
 **알아 둘 산술 규칙.** `i32`를 0으로 나누면 트랩이 아니라 `0`입니다. `-> T!` 함수 안에서 넘치는

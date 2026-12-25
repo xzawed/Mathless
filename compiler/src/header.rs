@@ -27,6 +27,7 @@ fn c_type(t: IrType) -> &'static str {
         IrType::Array(IrArrayElem::F64) => "const double*",
         IrType::Array(IrArrayElem::Bool) => "const bool*",
         IrType::Array(IrArrayElem::I32) => "const int32_t*",
+        IrType::Several => unreachable!("an export has one result -- typeck refuses the rest"),
     }
 }
 
@@ -45,6 +46,7 @@ fn delphi_type(t: IrType) -> &'static str {
         IrType::Array(IrArrayElem::F64) => "PDouble",
         IrType::Array(IrArrayElem::Bool) => "PBoolean",
         IrType::Array(IrArrayElem::I32) => "PInteger",
+        IrType::Several => unreachable!("an export has one result -- typeck refuses the rest"),
     }
 }
 
@@ -456,6 +458,11 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
             match s {
                 IrStmt::Fail(c) => codes.push(*c),
                 IrStmt::TryCall { callee, .. } => callees.push(callee.as_str()),
+                IrStmt::CallMany { tried, callee, .. } => {
+                    if *tried {
+                        callees.push(callee.as_str());
+                    }
+                }
                 IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
                     scan(body, codes, callees)
                 }
@@ -467,6 +474,7 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
                 IrStmt::ResultLen(_)
                 | IrStmt::ResultSet { .. }
                 | IrStmt::Return(_)
+                | IrStmt::ReturnMany(_)
                 | IrStmt::Let { .. }
                 | IrStmt::Assign { .. }
                 | IrStmt::AssignOut { .. } => {}

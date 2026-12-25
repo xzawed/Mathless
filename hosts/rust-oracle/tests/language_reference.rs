@@ -38,17 +38,21 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
+/// The two complete modules the section shows: an array return, and several results.
+fn examples() -> [String; 2] {
+    let section = section();
+    let blocks: Vec<String> = section
+        .split("```mls\n")
+        .skip(1)
+        .map(|b| b.split("```").next().expect("a closing fence").to_string())
+        .collect();
+    blocks.try_into().expect("two ```mls blocks")
+}
+
 /// The document's one complete array-returning function answers what its own rules say.
 #[test]
 fn the_documented_array_example_compiles_and_answers() {
-    let section = section();
-    let blocks: Vec<&str> = section
-        .split("```mls\n")
-        .skip(1)
-        .map(|b| b.split("```").next().expect("a closing fence"))
-        .collect();
-    assert_eq!(blocks.len(), 1, "one ```mls block is expected here");
-    let (_out, m) = load("langref_example", blocks[0]);
+    let (_out, m) = load("langref_example", &examples()[0]);
 
     type WindowSums = unsafe extern "C" fn(*const i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
     let f: WindowSums = unsafe { std::mem::transmute(m.symbol(b"mlx_window_sums\0").unwrap()) };
@@ -60,6 +64,61 @@ fn the_documented_array_example_compiles_and_answers() {
     assert_eq!(buf, [3, 5, 7, -1]);
     let st = unsafe { f(xs.as_ptr(), 4, 5, buf.as_mut_ptr(), 4, &mut needed) };
     assert_eq!(st, 1, "a window longer than the list is the declared error");
+}
+
+/// The module with several results, and what the bullets under it say.
+#[test]
+fn the_documented_several_results_compile_and_answer() {
+    let example = &examples()[1];
+    let (_out, m) = load("langref_several", example);
+    let call = |name: &str, prices: &[i32], island: bool| {
+        let f: unsafe extern "C" fn(*const i32, i32, bool, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(format!("mlx_{name}\0").as_bytes()).unwrap()) };
+        let mut v = -7;
+        let status = unsafe { f(prices.as_ptr(), prices.len() as i32, island, &mut v) };
+        (status, v)
+    };
+    assert_eq!(call("total", &[1000, 200], true), (0, 4200));
+    assert_eq!(call("shipping", &[1000, 200], true), (0, 3000));
+    assert_eq!(call("points", &[1000, 200], true), (0, 12));
+    assert_eq!(call("total", &[], true), (1, -7));
+    // `shipping` does not use the goods, and their overflow is its failure all the same.
+    assert_eq!(call("shipping", &[i32::MAX, 1], true), (-3, -7));
+
+    let with = |body: &str| {
+        mlc::compile_to_ir(&format!(
+            "{example}\nexport fn f(prices: [i32], island: bool) -> i32! {{ {body} }}"
+        ))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    let priced = "try priced(prices, island)";
+    for allowed in [
+        format!("let (goods, ship) = {priced} let mut x = goods x = x + ship return x"),
+        // Names that are no result's are not checked, exchanged or not.
+        format!("let (fee, won) = {priced} return won"),
+        "let (_, ship) = try order_parts(prices, island) return ship".to_string(),
+    ] {
+        with(&allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        format!("let (ship, goods) = {priced} return ship"),
+        format!("let (goods) = {priced} return goods"),
+        format!("let (goods, ship) = {priced} goods = 1 return goods"),
+        format!("let (mut goods, ship) = {priced} return goods"),
+        format!("let mut a = 0 let mut b = 0 (a, b) = {priced} return a"),
+        format!("let both = {priced} return 0"),
+        "return total(priced(prices, island), island)".to_string(),
+    ] {
+        assert!(
+            with(&refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
+    let exchanged = "\nfn g() -> (goods: i32, ship: i32) \
+                     { let goods = 1 let ship = 2 return (ship, goods) }";
+    assert!(mlc::compile_to_ir(&format!("{example}{exchanged}")).is_err());
+    assert!(mlc::compile_to_ir("export fn g() -> (a: i32, b: i32) { return (1, 2) }").is_err());
 }
 
 /// Every row of the value table: the expression, built as a function body and called.

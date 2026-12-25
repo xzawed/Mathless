@@ -140,18 +140,18 @@ fn an_exported_function_may_also_be_called() {
 }
 
 #[test]
-fn a_callee_with_an_out_parameter_is_rejected() {
-    // An `out` is a pointer, and a call expression has no syntax for taking an address.
-    // `Sig` did not model out-ness, so this type-checked against a signature that does not
-    // exist and then failed inside the generated crate, with no source position. Today the
-    // missing-name error masked it; fixing that one exposed this one.
+fn a_callee_with_an_out_parameter_is_not_a_value() {
+    // An `out` is a pointer, and a call expression has no syntax for taking an address. This
+    // once type-checked against a signature that does not exist and then failed inside the
+    // generated crate, with no source position. Such a function is called by receiving every
+    // result (SPEC-several-results DP-Z5), and the message has to say so.
     let err = compile_to_ir(
         "export fn c(a: f64, out tier: i32) -> f64 { tier = 1 return a }\n\
          export fn f(a: f64) -> f64 { return c(a, 7) }",
     )
     .unwrap_err()
     .to_string();
-    assert!(err.contains("its parameter 'tier' is an `out`"), "{err}");
+    assert!(err.contains("`let (value, tier) = c(…)`"), "{err}");
 }
 
 #[test]

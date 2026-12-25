@@ -64,6 +64,7 @@ fn compile_error_display_reports_codegen_errors() {
             name: "f".into(),
             params: vec![],
             ret: IrType::F64,
+            results: vec![],
             fallible: false,
             exported: true,
             body: vec![], // falls off the end

@@ -219,6 +219,7 @@ pub fn check(module: &ast::Module) -> Result<IrModule, TypeError> {
                 f.name
             )));
         }
+        check_results_declaration(f)?;
         // (SPEC-export-wrappers DP-W4.) Two checks used to live here, and both have lost their reason.
         //
         // An internal function's name used to be emitted RAW into the generated Rust, so it
@@ -276,8 +277,8 @@ pub fn check(module: &ast::Module) -> Result<IrModule, TypeError> {
                 params: vec![IrType::F64],
                 ret: IrType::F64,
                 fallible: false,
-                // A builtin is emitted as `ml_<name>` and takes no out-param.
-                out_param: None,
+                results: Vec::new(),
+                outs: Vec::new(),
             },
         );
     }
@@ -340,15 +341,7 @@ pub fn check(module: &ast::Module) -> Result<IrModule, TypeError> {
                     .join(", ")
             )));
         }
-        sigs.insert(
-            f.name.clone(),
-            Sig {
-                params: f.params.iter().map(|p| ir_type(p.ty)).collect(),
-                ret: ir_type(f.ret),
-                fallible: f.fallible,
-                out_param: f.params.iter().find(|p| p.out).map(|p| p.name.clone()),
-            },
-        );
+        sigs.insert(f.name.clone(), signature(f));
     }
     // Before checking bodies: the call graph must be acyclic (DP-C2).
     reject_recursion(module)?;
@@ -517,6 +510,19 @@ fn fold_block(
                     fold_expr(a, literal);
                 }
             }
+            Stmt::LetMany { names, args, .. } => {
+                for name in names.iter().flatten() {
+                    hides(name)?;
+                }
+                for a in args {
+                    fold_expr(a, literal);
+                }
+            }
+            Stmt::ReturnMany(values) => {
+                for v in values {
+                    fold_expr(v, literal);
+                }
+            }
         }
     }
     Ok(())
@@ -552,18 +558,168 @@ type Scope2 = HashMap<String, i32>;
 /// A callable function's shape, gathered in a first pass so declaration order does not
 /// matter (DP-C4).
 struct Sig {
+    /// What a call writes between its parentheses — an `out` parameter is not among them.
     params: Vec<IrType>,
     ret: IrType,
     fallible: bool,
-    /// The name of the callee's first `out` parameter, if it has one. A call expression has no
-    /// syntax for passing a pointer, and `Sig.params` does not model one, so such a callee has
-    /// to be rejected rather than silently type-checked against the wrong arity. The NAME is
-    /// kept, not just a flag, so the diagnostic can point at the parameter the author has to
-    /// deal with instead of making them find it.
-    out_param: Option<String>,
+    /// What `let (…) = f(…)` receives, in order (SPEC-several-results §2.2). Empty when the
+    /// function has one result; otherwise two or more, and only the return value of an export
+    /// with `out` parameters has no name.
+    results: Vec<(Option<String>, IrType)>,
+    /// The `out` parameters: position in the declaration, and type.
+    outs: Vec<(usize, IrType)>,
 }
 
 type Sigs = HashMap<String, Sig>;
+
+fn signature(f: &ast::Function) -> Sig {
+    let outs = || f.params.iter().enumerate().filter(|(_, p)| p.out);
+    let results = match f.ret {
+        Type::Several => f
+            .results
+            .iter()
+            .map(|r| (Some(r.name.clone()), ir_type(r.ty)))
+            .collect(),
+        // Returned through the host's buffer, so there is nothing to receive in the module.
+        Type::Str | Type::Array(_) => Vec::new(),
+        Type::F64 | Type::Bool | Type::I32 if outs().next().is_none() => Vec::new(),
+        Type::F64 | Type::Bool | Type::I32 => std::iter::once((None, ir_type(f.ret)))
+            .chain(outs().map(|(_, p)| (Some(p.name.clone()), ir_type(p.ty))))
+            .collect(),
+    };
+    Sig {
+        params: f
+            .params
+            .iter()
+            .filter(|p| !p.out)
+            .map(|p| ir_type(p.ty))
+            .collect(),
+        ret: ir_type(f.ret),
+        fallible: f.fallible,
+        results,
+        outs: outs().map(|(i, p)| (i, ir_type(p.ty))).collect(),
+    }
+}
+
+/// The return type of `fname` as its author wrote it, without the `!`.
+fn spelled(fname: &str, sigs: &Sigs) -> String {
+    let sig = &sigs[fname];
+    if sig.ret != IrType::Several {
+        return sig.ret.to_string();
+    }
+    let each: Vec<String> = sig
+        .results
+        .iter()
+        .map(|(name, ty)| format!("{}: {ty}", name.as_deref().unwrap_or("_")))
+        .collect();
+    format!("({})", each.join(", "))
+}
+
+/// `(goods, ship)`, for a message.
+fn result_names(sig: &Sig) -> String {
+    let each: Vec<&str> = sig
+        .results
+        .iter()
+        .map(|(name, _)| name.as_deref().unwrap_or("the return value"))
+        .collect();
+    format!("({})", each.join(", "))
+}
+
+/// `let (goods, ship) = try priced(…)` — the form that receives `callee`'s results, with names
+/// that can be used where the message is read: a declared name that is taken here, or that no
+/// local may have, gets a number.
+fn receiving_form(callee: &str, scope: &Scope, fname: &str, sigs: &Sigs) -> String {
+    let (sig, own) = (&sigs[callee], &sigs[fname]);
+    let usable = |n: &str| check_local_name(n, scope, own.ret, fname, own.fallible).is_ok();
+    let mut taken: Vec<String> = sig.results.iter().filter_map(|(n, _)| n.clone()).collect();
+    let mut names = Vec::with_capacity(sig.results.len());
+    for (declared, _) in &sig.results {
+        if let Some(name) = declared.as_deref().filter(|n| usable(n)) {
+            names.push(name.to_string());
+            continue;
+        }
+        let base = declared.as_deref().unwrap_or("value");
+        let mut n = 1;
+        let name = loop {
+            // A prefix the compiler owns stays refused whatever number follows it.
+            let stem = if n < 10 { base } else { "value" };
+            let candidate = if n == 1 {
+                stem.to_string()
+            } else {
+                format!("{stem}{n}")
+            };
+            if usable(&candidate) && !taken.contains(&candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        taken.push(name.clone());
+        names.push(name);
+    }
+    let marker = if sig.fallible { "try " } else { "" };
+    format!("let ({}) = {marker}{callee}(…)", names.join(", "))
+}
+
+/// A call to a function with several results, where one value belongs.
+fn not_one_value(callee: &str, scope: &Scope, fname: &str, sigs: &Sigs) -> TypeError {
+    let sig = &sigs[callee];
+    TypeError::new(format!(
+        "function '{fname}': '{callee}' has {} results {}, so a call to it is not a value. \
+         Receive them in a `let` of their own, with `_` for one you do not use: `{}`",
+        sig.results.len(),
+        result_names(sig),
+        receiving_form(callee, scope, fname, sigs)
+    ))
+}
+
+/// What `-> (…)` may say (SPEC-several-results §2.1). The parser has already asked for two or
+/// more, each with a name.
+fn check_results_declaration(f: &ast::Function) -> Result<(), TypeError> {
+    if f.exported && f.ret == Type::Several {
+        let outs: Vec<String> = f.results[1..]
+            .iter()
+            .map(|r| format!("out {}: {}", r.name, ir_type(r.ty)))
+            .collect();
+        return Err(TypeError::new(format!(
+            "function '{}' is an `export fn`, and a host receives several values through `out` \
+             parameters, not as several results: `export fn {}(…, {}) -> {}{}`",
+            f.name,
+            f.name,
+            outs.join(", "),
+            ir_type(f.results[0].ty),
+            if f.fallible { "!" } else { "" }
+        )));
+    }
+    for (i, r) in f.results.iter().enumerate() {
+        if r.name == "_" {
+            return Err(TypeError::new(format!(
+                "function '{}': a result needs a name that says what it is, and `_` does not. \
+                 `_` belongs where a result is received and not used",
+                f.name
+            )));
+        }
+        if f.results[..i].iter().any(|earlier| earlier.name == r.name) {
+            return Err(TypeError::new(format!(
+                "function '{}': '{}' names two of its results — a name used twice says nothing \
+                 about which is which",
+                f.name, r.name
+            )));
+        }
+        let what = match r.ty {
+            Type::F64 | Type::Bool | Type::I32 => continue,
+            Type::Str => "a string",
+            Type::Array(_) => "an array",
+            Type::Several => "a list of results",
+        };
+        return Err(TypeError::new(format!(
+            "function '{}': result '{}' is {what}, and only an `export fn` can return one — it \
+             is written into the host's buffer (Q12), and an internal function has none. The \
+             results of a function are i32, f64 or bool",
+            f.name, r.name
+        )));
+    }
+    Ok(())
+}
 
 /// Every function name called anywhere in `body`, in encounter order.
 fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
@@ -609,10 +765,15 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
             // A try-call is a call-graph EDGE. If it were not walked here, a cycle through
             // `try` would slip past `reject_recursion` and overflow the host's stack — which
             // kills the process, not just the call.
-            Stmt::TryCall { callee, args, .. } => {
+            Stmt::TryCall { callee, args, .. } | Stmt::LetMany { callee, args, .. } => {
                 out.push(callee.clone());
                 for a in args {
                     expr(a, out);
+                }
+            }
+            Stmt::ReturnMany(values) => {
+                for v in values {
+                    expr(v, out);
                 }
             }
             Stmt::Fail(_) => {}
@@ -685,8 +846,9 @@ fn reject_recursion(module: &ast::Module) -> Result<(), TypeError> {
     Ok(())
 }
 
-fn ir_type(t: Type) -> IrType {
+pub(crate) fn ir_type(t: Type) -> IrType {
     match t {
+        Type::Several => IrType::Several,
         Type::Str => IrType::Str,
         Type::F64 => IrType::F64,
         Type::Bool => IrType::Bool,
@@ -773,9 +935,8 @@ fn check_function(
                 f.name, p.name
             )));
         }
-        // DP-O5: an `out` parameter is export-only. A call expression has no syntax for
-        // passing a pointer, so an internal `fn` with one could never be called with it —
-        // the same reason `-> T!` is export-only. Lifting this later is additive.
+        // DP-O5: an `out` parameter is export-only. It is a place the HOST supplies; an
+        // internal function gives several values back as results (SPEC-several-results).
         if p.out && p.ty == Type::Str {
             return Err(TypeError::new(format!(
                 "function '{}': parameter '{}' is `out string`, which is not supported — use \
@@ -788,8 +949,8 @@ fn check_function(
         if p.out && !f.exported {
             return Err(TypeError::new(format!(
                 "function '{}': parameter '{}' is `out`, which is only allowed on an `export fn` \
-                 — a call expression cannot pass a pointer, so an internal function could never \
-                 receive one",
+                 — it is a place the host supplies. An internal function gives several values \
+                 back as results: `-> (name: i32, name: i32)`",
                 f.name, p.name
             )));
         }
@@ -968,7 +1129,8 @@ fn check_function(
                 "function '{}' indexes '{array}', so it can fail — declare it `-> {}!`. An \
                  index outside 0..len is reported as a reserved negative status, and D17 only \
                  gives a function a status when its signature says `!`",
-                f.name, ret
+                f.name,
+                spelled(&f.name, sigs)
             )));
         }
         // The same question about a span, asked the same way and for the same reason
@@ -981,7 +1143,8 @@ fn check_function(
                 "function '{}' compares a `{BYTE_SLICE_BUILTIN}`, so it can fail — declare it \
                  `-> {}!`. A span outside the string is reported as a reserved negative \
                  status, and D17 only gives a function a status when its signature says `!`",
-                f.name, ret
+                f.name,
+                spelled(&f.name, sigs)
             )));
         }
     }
@@ -1005,6 +1168,7 @@ fn check_function(
         name: f.name.clone(),
         params,
         ret,
+        results: f.results.iter().map(|r| ir_type(r.ty)).collect(),
         fallible: f.fallible,
         exported: f.exported,
         body,
@@ -1037,7 +1201,13 @@ fn check_outs_assigned<'a>(
             // walk simply continues past them. They are named rather than wildcarded so that
             // a future statement which CAN complete a return path has to answer here.
             IrStmt::ResultLen(_) | IrStmt::ResultSet { .. } => {}
-            IrStmt::Return(_) => {
+            // The last two are only in functions with several results, and those have no `out`.
+            IrStmt::Return(_)
+            | IrStmt::ReturnMany(_)
+            | IrStmt::CallMany {
+                dest: IrManyDest::Return,
+                ..
+            } => {
                 if let Some(missing) = outs.iter().find(|o| !assigned.contains(o)) {
                     return Err(TypeError::new(format!(
                         "function '{fname}': `out` parameter '{missing}' is not assigned on \
@@ -1089,7 +1259,13 @@ fn check_outs_assigned<'a>(
                 // Binding or assigning a local writes no out parameter and does not return.
                 IrTryDest::Let { .. } | IrTryDest::Assign(_) => {}
             },
-            IrStmt::Fail(_) | IrStmt::Let { .. } | IrStmt::Assign { .. } => {}
+            IrStmt::Fail(_)
+            | IrStmt::Let { .. }
+            | IrStmt::Assign { .. }
+            | IrStmt::CallMany {
+                dest: IrManyDest::Let(_),
+                ..
+            } => {}
         }
     }
     Ok(())
@@ -1138,7 +1314,7 @@ fn check_block(
         #[allow(clippy::wildcard_enum_match_arm)]
         let kw = match &out[i] {
             IrStmt::Fail(_) => "fail",
-            IrStmt::TryCall { .. } => "return try",
+            IrStmt::TryCall { .. } | IrStmt::CallMany { tried: true, .. } => "return try",
             _ => "return",
         };
         return Err(TypeError::new(format!(
@@ -1178,87 +1354,23 @@ fn check_try_call(
     let Some(sig) = sigs.get(callee) else {
         return Err(unknown_function(fname, callee));
     };
-    // The marker is checked in BOTH directions, so it can never lie: a fallible callee
-    // without `try` is rejected at the call site, and `try` on an infallible one here.
-    if !sig.fallible {
-        return Err(TypeError::new(format!(
-            "function '{fname}': '{callee}' is not fallible, so `try` does not apply — it \
-             cannot fail, and there is no status to propagate. Drop the `try`"
-        )));
+    if !sig.results.is_empty() {
+        return match dest {
+            ast::TryDest::Return => check_call_many(None, true, callee, args, scope, fname, sigs),
+            ast::TryDest::Let { .. } | ast::TryDest::Assign(_) => {
+                Err(not_one_value(callee, scope, fname, sigs))
+            }
+        };
     }
-    // DP-F4: a non-fallible caller has no status channel to leave through. Inferring `!` from
-    // the body would change the exported ABI with no change to the source, which D17 already
-    // rejected (DP-E1); defaulting is the silent-wrong-answer shape this repo keeps meeting.
-    if !fallible {
-        return Err(TypeError::new(format!(
-            "function '{fname}': `try` needs a status to propagate into, but '{fname}' is not \
-             fallible — declare it `-> {ret}!` so the failure can leave, or handle the case \
-             without calling '{callee}'"
-        )));
-    }
-    // (DP-F5 lifted by SPEC-export-wrappers.) An exported callee used to be rejected here
-    // because its body was emitted against the C ABI while a `try` callee must return
-    // `Result<T, i32>`. The wrapper refactor gave every function ONE body in the Rust-native
-    // shape and moved the C ABI into a thin adapter, so there is nothing left to reject:
-    // `export` now means only "also visible outside" (DP-C3), in the emission too.
-    if let Some(out_name) = &sig.out_param {
-        return Err(TypeError::new(format!(
-            "function '{fname}': '{callee}' cannot be called because its parameter \
-             '{out_name}' is an `out` — that is a pointer the host supplies, and a call \
-             expression has no way to pass one"
-        )));
-    }
-    // DP-F7: the returned string is written into the host's buffer, which a callee does not
-    // have, and a string local has nowhere to live.
-    if sig.ret == IrType::Str {
-        return Err(TypeError::new(format!(
-            "function '{fname}': '{callee}' returns `string!`, which cannot be `try`-called \
-             yet — the bytes go into the host's buffer, so there is nowhere for the result to \
-             land inside a module function"
-        )));
-    }
-    // The same for an ARRAY return: its elements go into the host's buffer too (Q12), and a
-    // module function has no array local for them. Accepted until 2026-09-26, it failed in
-    // the generated crate with E0061 instead.
-    if matches!(sig.ret, IrType::Array(_)) {
-        return Err(TypeError::new(format!(
-            "function '{fname}': '{callee}' returns an array (`-> [T]!`), which cannot be \
-             `try`-called — its elements go into the host's buffer, and a module function has \
-             no array local for the result to land in"
-        )));
-    }
-    if args.len() != sig.params.len() {
-        return Err(TypeError::new(format!(
-            "function '{fname}': '{callee}' expects {} argument(s), found {}",
-            sig.params.len(),
-            args.len()
-        )));
-    }
+    refuse_misused_try(callee, fname, sigs)?;
+    refuse_buffer_return(callee, fname, sigs)?;
+    let checked = check_args(args, callee, scope, fname, sigs)?;
     let ty = sig.ret;
-    let want: Vec<IrType> = sig.params.clone();
-    let mut checked = Vec::with_capacity(args.len());
-    for (i, (arg, w)) in args.iter().zip(want.iter()).enumerate() {
-        let arg = check_expr(arg, scope, fname, sigs)?;
-        if arg.ty != *w {
-            return Err(TypeError::new(format!(
-                "function '{fname}': '{callee}' argument {} expects {w}, found {}",
-                i + 1,
-                arg.ty
-            )));
-        }
-        // The same guard an ordinary call applies to its arguments. A BUILT string (`a + b`,
-        // `n as string`) is bytes written straight into the host's buffer, so it has nowhere
-        // to live as an argument — and `try` was the one call form that never asked.
-        reject_built_string(&arg, fname, &format!("as argument {} to '{callee}'", i + 1))?;
-        checked.push(arg);
-    }
 
     let ir_dest = match dest {
         ast::TryDest::Return => {
             if ty != ret {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': return type mismatch: expected {ret}, found {ty}"
-                )));
+                return Err(returns_another_type(fname, ty, sigs));
             }
             IrTryDest::Return
         }
@@ -1325,6 +1437,337 @@ fn check_try_call(
     })
 }
 
+/// `return` of one value whose type is not what the function declares.
+fn returns_another_type(fname: &str, found: IrType, sigs: &Sigs) -> TypeError {
+    let own = &sigs[fname];
+    if own.ret == IrType::Several {
+        let names: Vec<&str> = own
+            .results
+            .iter()
+            .map(|(name, _)| name.as_deref().unwrap_or("_"))
+            .collect();
+        return TypeError::new(format!(
+            "function '{fname}' has {} results, and this returns one {found} — write every \
+             result: `return ({})`",
+            names.len(),
+            names.join(", ")
+        ));
+    }
+    TypeError::new(format!(
+        "function '{fname}': return type mismatch: expected {}, found {found}",
+        own.ret
+    ))
+}
+
+/// The two rules about writing `try`.
+fn refuse_misused_try(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), TypeError> {
+    // The marker is checked in BOTH directions, so it can never lie: a fallible callee
+    // without `try` is rejected at the call site, and `try` on an infallible one here.
+    if !sigs[callee].fallible {
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{callee}' is not fallible, so `try` does not apply — it \
+             cannot fail, and there is no status to propagate. Drop the `try`"
+        )));
+    }
+    // DP-F4: a non-fallible caller has no status channel to leave through. Inferring `!` from
+    // the body would change the exported ABI with no change to the source, which D17 already
+    // rejected (DP-E1); defaulting is the silent-wrong-answer shape this repo keeps meeting.
+    if !sigs[fname].fallible {
+        return Err(TypeError::new(format!(
+            "function '{fname}': `try` needs a status to propagate into, but '{fname}' is not \
+             fallible — declare it `-> {}!` so the failure can leave, or handle the case \
+             without calling '{callee}'",
+            spelled(fname, sigs)
+        )));
+    }
+    Ok(())
+}
+
+/// A function that returns text or an array has no result a module function could receive,
+/// whether or not it also has `out` parameters.
+///
+/// (DP-F5 lifted by SPEC-export-wrappers.) An exported callee as such is fine: every function
+/// has ONE body in the Rust-native shape and `export` means only "also visible outside" (DP-C3).
+fn refuse_buffer_return(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), TypeError> {
+    let sig = &sigs[callee];
+    // DP-F7: the returned string is written into the host's buffer, which a callee does not
+    // have, and a string local has nowhere to live.
+    if sig.ret == IrType::Str {
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{callee}' returns `string!`, which cannot be `try`-called \
+             yet — the bytes go into the host's buffer, so there is nowhere for the result to \
+             land inside a module function"
+        )));
+    }
+    // The same for an ARRAY return: its elements go into the host's buffer too (Q12), and a
+    // module function has no array local for them. Accepted until 2026-09-26, it failed in
+    // the generated crate with E0061 instead.
+    if matches!(sig.ret, IrType::Array(_)) {
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{callee}' returns an array (`-> [T]!`), which cannot be \
+             `try`-called — its elements go into the host's buffer, and a module function has \
+             no array local for the result to land in"
+        )));
+    }
+    Ok(())
+}
+
+/// The arguments of a call, whichever form it stands in.
+fn check_args(
+    args: &[Expr],
+    callee: &str,
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<Vec<IrExpr>, TypeError> {
+    let sig = &sigs[callee];
+    if args.len() != sig.params.len() {
+        // A host passes a place for each `out`; inside the module they come back as results.
+        let outs = if sig.outs.is_empty() {
+            ""
+        } else {
+            ". An `out` parameter is not an argument here — it is received, with the return value"
+        };
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{callee}' expects {} argument(s), found {}{outs}",
+            sig.params.len(),
+            args.len()
+        )));
+    }
+    let mut checked = Vec::with_capacity(args.len());
+    for (i, (arg, want)) in args.iter().zip(sig.params.iter()).enumerate() {
+        let arg = check_expr(arg, scope, fname, sigs)?;
+        if arg.ty != *want {
+            return Err(TypeError::new(format!(
+                "function '{fname}': '{callee}' argument {} expects {want}, found {}",
+                i + 1,
+                arg.ty
+            )));
+        }
+        // A borrowed string may be passed on; a built one may not (DP-K3): `a + b` and
+        // `n as string` are bytes written straight into the host's buffer, and the callee would
+        // receive a pointer to bytes that were never written anywhere.
+        reject_built_string(&arg, fname, &format!("as argument {} to '{callee}'", i + 1))?;
+        checked.push(arg);
+    }
+    Ok(checked)
+}
+
+/// `let (…) = [try] f(…)` when `names` is given, `return [try] f(…)` when it is not
+/// (SPEC-several-results §2.2, §2.3).
+fn check_call_many(
+    names: Option<&[Option<String>]>,
+    tried: bool,
+    callee: &str,
+    args: &[Expr],
+    scope: &mut Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<IrStmt, TypeError> {
+    let own = &sigs[fname];
+    let received = |names: &[Option<String>]| -> String {
+        let each: Vec<&str> = names.iter().map(|n| n.as_deref().unwrap_or("_")).collect();
+        format!("let ({})", each.join(", "))
+    };
+    let one_name = || -> &str {
+        let given = names.and_then(|names| names.iter().flatten().next());
+        given.map_or("a", String::as_str)
+    };
+    let Some(sig) = sigs.get(callee) else {
+        return Err(match callee {
+            BYTE_SLICE_BUILTIN | FIXED_BUILTIN | GROUPED_BUILTIN => TypeError::new(format!(
+                "function '{fname}': `{callee}` has one result, a string, and there is nowhere \
+                 for one to live in a local — write it in the `return`"
+            )),
+            LEN_BUILTIN | BYTE_LEN_BUILTIN => TypeError::new(format!(
+                "function '{fname}': `{callee}` has one result — write `let {} = {callee}(…)`",
+                one_name()
+            )),
+            _ => unknown_function(fname, callee),
+        });
+    };
+    refuse_buffer_return(callee, fname, sigs)?;
+    let marker = if sig.fallible { "try " } else { "" };
+    if sig.results.is_empty() {
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{callee}' has one result — write \
+             `let {} = {marker}{callee}(…)`",
+            one_name()
+        )));
+    }
+    if names.is_none() && own.ret != IrType::Several {
+        return Err(not_one_value(callee, scope, fname, sigs));
+    }
+    if tried {
+        refuse_misused_try(callee, fname, sigs)?;
+    } else if sig.fallible {
+        let form = match names {
+            Some(names) => format!("{} = try {callee}(…)", received(names)),
+            None => format!("return try {callee}(…)"),
+        };
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{callee}' is fallible, so it is called with `try` and its \
+             failure propagates: `{form}`"
+        )));
+    }
+    let args = check_args(args, callee, scope, fname, sigs)?;
+
+    let count = names.map_or(own.results.len(), <[_]>::len);
+    if count != sig.results.len() {
+        let (has, listed) = (sig.results.len(), result_names(sig));
+        return Err(TypeError::new(match names {
+            Some(_) => format!(
+                "function '{fname}': '{callee}' has {has} results {listed}, and this receives \
+                 {count} — write one name for each, and `_` for one you do not use"
+            ),
+            None => format!(
+                "function '{fname}': '{callee}' has {has} results {listed}, and '{fname}' \
+                 returns {count} results {} — receive them first and return each one",
+                result_names(own)
+            ),
+        }));
+    }
+    let dest = match names {
+        Some(names) => {
+            for (i, name) in names.iter().enumerate() {
+                let Some(name) = name else { continue };
+                if let Some(j) = misplaced(name, i, sig) {
+                    return Err(TypeError::new(format!(
+                        "function '{fname}': '{name}' is result {} of '{callee}' and is \
+                         received as result {} — the results are {}. Put the name in its place, \
+                         or receive this result under another one",
+                        j + 1,
+                        i + 1,
+                        result_names(sig)
+                    )));
+                }
+            }
+            for (name, (_, ty)) in names.iter().zip(&sig.results) {
+                let Some(name) = name else { continue };
+                check_local_name(name, scope, own.ret, fname, own.fallible)?;
+                scope.insert(name.clone(), (*ty, Binding::Let));
+            }
+            IrManyDest::Let(names.to_vec())
+        }
+        None => {
+            for (i, ((theirs, ty), (ours, want))) in
+                sig.results.iter().zip(&own.results).enumerate()
+            {
+                if let Some(j) = theirs.as_deref().and_then(|name| misplaced(name, i, own)) {
+                    return Err(TypeError::new(format!(
+                        "function '{fname}': '{}' is result {} of '{callee}' {} and result {} \
+                         of '{fname}' {}, so handing the results on would change what it means. \
+                         If this order is meant, receive them under other names and return \
+                         those: `let (a, b) = …`, then `return (a, b)`",
+                        theirs.as_deref().unwrap_or("_"),
+                        i + 1,
+                        result_names(sig),
+                        j + 1,
+                        result_names(own)
+                    )));
+                }
+                if ty != want {
+                    return Err(TypeError::new(format!(
+                        "function '{fname}': result {} ('{}') is {want}, and '{callee}' gives \
+                         {ty} there — there is no implicit conversion",
+                        i + 1,
+                        ours.as_deref().unwrap_or("_")
+                    )));
+                }
+            }
+            IrManyDest::Return
+        }
+    };
+    Ok(IrStmt::CallMany {
+        dest,
+        tried,
+        callee: callee.to_string(),
+        args,
+        outs: sig.outs.clone(),
+    })
+}
+
+/// SPEC-several-results §2.3. `name` stands at position `at`: is it the name of a DIFFERENT
+/// result of `sig`? Two results of one type swap without a type error, so the name is what
+/// tells. A name that is no result's says nothing, and nothing is asked of it.
+fn misplaced(name: &str, at: usize, sig: &Sig) -> Option<usize> {
+    let declared = sig
+        .results
+        .iter()
+        .position(|(n, _)| n.as_deref() == Some(name))?;
+    (declared != at).then_some(declared)
+}
+
+/// `return (<e>, <e>, …)`.
+fn check_return_many(
+    values: &[Expr],
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<IrStmt, TypeError> {
+    let own = &sigs[fname];
+    if matches!(own.ret, IrType::Array(_)) {
+        return Err(returns_a_value_from_an_array_function(fname));
+    }
+    if own.ret == IrType::Several {
+        if values.len() != own.results.len() {
+            return Err(TypeError::new(format!(
+                "function '{fname}' has {} results {}, and this returns {}",
+                own.results.len(),
+                result_names(own),
+                values.len()
+            )));
+        }
+        for (i, value) in values.iter().enumerate() {
+            let Expr::Var(name) = value else { continue };
+            if let Some(j) = misplaced(name, i, own) {
+                return Err(TypeError::new(format!(
+                    "function '{fname}': '{name}' is result {} of '{fname}' and is returned as \
+                     result {} — the results are {}. Put it in its place, or give the value \
+                     another name first",
+                    j + 1,
+                    i + 1,
+                    result_names(own)
+                )));
+            }
+        }
+    }
+    let values = values
+        .iter()
+        .map(|v| check_expr(v, scope, fname, sigs))
+        .collect::<Result<Vec<_>, _>>()?;
+    if own.ret != IrType::Several {
+        let each: Vec<String> = values.iter().map(|v| format!("name: {}", v.ty)).collect();
+        return Err(TypeError::new(format!(
+            "function '{fname}' has one result, {}, and this returns {}. An internal function \
+             declares several as `-> ({})`; an `export fn` gives them to the host through `out` \
+             parameters",
+            own.ret,
+            values.len(),
+            each.join(", ")
+        )));
+    }
+    for (i, (value, (name, want))) in values.iter().zip(&own.results).enumerate() {
+        if value.ty != *want {
+            return Err(TypeError::new(format!(
+                "function '{fname}': result {} ('{}') is {want}, found {} — there is no \
+                 implicit conversion",
+                i + 1,
+                name.as_deref().unwrap_or("_"),
+                value.ty
+            )));
+        }
+    }
+    Ok(IrStmt::ReturnMany(values))
+}
+
+fn returns_a_value_from_an_array_function(fname: &str) -> TypeError {
+    TypeError::new(format!(
+        "function '{fname}': a function returning an array has no `return <value>` — its value \
+         is the host's buffer, which `result[i] = v` fills. Let the body end instead"
+    ))
+}
+
 /// Where `result` may appear, answered over the whole body (SPEC-array-return §2.4).
 ///
 /// **This is the rule the slice exists to protect.** `result n` is where the capacity check
@@ -1366,7 +1809,9 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
                 | ast::Stmt::Fail(_)
                 | ast::Stmt::Let { .. }
                 | ast::Stmt::Assign { .. }
-                | ast::Stmt::TryCall { .. } => continue,
+                | ast::Stmt::TryCall { .. }
+                | ast::Stmt::LetMany { .. }
+                | ast::Stmt::ReturnMany(_) => continue,
             };
             for inner in body {
                 if matches!(inner, ast::Stmt::ResultLen(_)) {
@@ -1430,7 +1875,9 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
             | ast::Stmt::Fail(_)
             | ast::Stmt::Let { .. }
             | ast::Stmt::Assign { .. }
-            | ast::Stmt::TryCall { .. } => false,
+            | ast::Stmt::TryCall { .. }
+            | ast::Stmt::LetMany { .. }
+            | ast::Stmt::ReturnMany(_) => false,
         })
     }
     if writes_before(&f.body, at) {
@@ -1446,12 +1893,14 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
     fn fails_after(body: &[ast::Stmt]) -> bool {
         body.iter().any(|s| match s {
             ast::Stmt::Fail(_) | ast::Stmt::TryCall { .. } => true,
+            ast::Stmt::LetMany { tried, .. } => *tried,
             ast::Stmt::If { body, .. }
             | ast::Stmt::While { body, .. }
             | ast::Stmt::For { body, .. } => fails_after(body),
             ast::Stmt::ResultLen(_)
             | ast::Stmt::ResultSet { .. }
             | ast::Stmt::Return(_)
+            | ast::Stmt::ReturnMany(_)
             | ast::Stmt::Let { .. }
             | ast::Stmt::Assign { .. } => false,
         })
@@ -1486,7 +1935,8 @@ fn check_stmt(
             let IrType::Array(_) = ret else {
                 return Err(TypeError::new(format!(
                     "function '{fname}': `{RESULT}` is the array this function returns, so it \
-                     only exists in a function declared `-> [T]!`. This one returns {ret}"
+                     only exists in a function declared `-> [T]!`. This one returns {}",
+                    spelled(fname, sigs)
                 )));
             };
             let n = check_expr(n, scope, fname, sigs)?;
@@ -1504,7 +1954,8 @@ fn check_stmt(
             let IrType::Array(elem) = ret else {
                 return Err(TypeError::new(format!(
                     "function '{fname}': `{RESULT}` is the array this function returns, so it \
-                     only exists in a function declared `-> [T]!`. This one returns {ret}"
+                     only exists in a function declared `-> [T]!`. This one returns {}",
+                    spelled(fname, sigs)
                 )));
             };
             let index = check_expr(index, scope, fname, sigs)?;
@@ -1586,18 +2037,16 @@ fn check_stmt(
             // arm for one, so this is the only place that can refuse it — and an array
             // parameter has exactly the type the check below would accept (§9-76).
             if matches!(ret, IrType::Array(_)) {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': a function returning an array has no `return <value>` \
-                     — its value is the host's buffer, which `result[i] = v` fills. Let the \
-                     body end instead"
-                )));
+                return Err(returns_a_value_from_an_array_function(fname));
+            }
+            if let Expr::Call { name, args } = e {
+                if sigs.get(name).is_some_and(|sig| !sig.results.is_empty()) {
+                    return check_call_many(None, false, name, args, scope, fname, sigs);
+                }
             }
             let e = check_expr(e, scope, fname, sigs)?;
             if e.ty != ret {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': return type mismatch: expected {ret}, found {}",
-                    e.ty
-                )));
+                return Err(returns_another_type(fname, e.ty, sigs));
             }
             // A returned string is either BORROWED (a literal, or a `string` parameter) or
             // BUILT here and now, straight into the caller's buffer.
@@ -1644,7 +2093,8 @@ fn check_stmt(
         Stmt::Fail(name) => {
             if !fallible {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': `fail` is only allowed in a fallible function — declare it `-> {ret}!`"
+                    "function '{fname}': `fail` is only allowed in a fallible function — declare it `-> {}!`",
+                    spelled(fname, sigs)
                 )));
             }
             match errors.get(name) {
@@ -1702,6 +2152,13 @@ fn check_stmt(
         Stmt::TryCall { dest, callee, args } => {
             check_try_call(dest, callee, args, scope, ret, fname, fallible, sigs)
         }
+        Stmt::LetMany {
+            names,
+            tried,
+            callee,
+            args,
+        } => check_call_many(Some(names), *tried, callee, args, scope, fname, sigs),
+        Stmt::ReturnMany(values) => check_return_many(values, scope, fname, sigs),
         Stmt::Let {
             name,
             value,
@@ -2148,6 +2605,10 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 "function '{fname}': `{RESULT}` is write-only -- it is the host's buffer, and \
                  the module never reads it back. Keep the value in a local if you need it"
             ))),
+            None if name == "_" => Err(TypeError::new(format!(
+                "function '{fname}': `_` cannot be read — it says that a result is not used. \
+                 Give the result a name where it is received"
+            ))),
             None => Err(TypeError::new(format!(
                 "function '{fname}': unknown variable '{name}'"
             ))),
@@ -2304,7 +2765,12 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                     IrType::I32 => {
                         format!("there is no implicit conversion, write `{name}(… as f64, places)`")
                     }
-                    IrType::F64 | IrType::Bool | IrType::Str | IrType::Array(_) => {
+                    // `Several` is no expression's type; `check_expr` has refused such a call.
+                    IrType::F64
+                    | IrType::Bool
+                    | IrType::Str
+                    | IrType::Array(_)
+                    | IrType::Several => {
                         format!("and there is no conversion from {} to f64", x.ty)
                     }
                 };
@@ -2426,6 +2892,9 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             let Some(sig) = sigs.get(name) else {
                 return Err(unknown_function(fname, name));
             };
+            if !sig.results.is_empty() {
+                return Err(not_one_value(name, scope, fname, sigs));
+            }
             // A fallible callee lowers to `int32 status` + an out-param, so it is not a value
             // and cannot sit in an expression (DP-C1).
             if sig.fallible {
@@ -2435,46 +2904,11 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                      statement form and cannot appear inside a larger expression"
                 )));
             }
-            // An `out` parameter is a POINTER in the generated code, and a call expression has
-            // no syntax for taking an address. `Sig.params` does not model the pointer either,
-            // so without this check `c(a, 7)` type-checks against a signature that does not
-            // exist and fails later inside the generated crate — a diagnostic with no source
-            // position, at the wrong layer.
-            if let Some(out_name) = &sig.out_param {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': '{name}' cannot be called because its parameter \
-                     '{out_name}' is an `out` — that is a pointer the host supplies, and a call \
-                     expression has no way to pass one. Split the computation into a plain \
-                     function that both can call, or inline it"
-                )));
-            }
-            if args.len() != sig.params.len() {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': '{name}' expects {} argument(s), found {}",
-                    sig.params.len(),
-                    args.len()
-                )));
-            }
-            let mut checked = Vec::with_capacity(args.len());
-            for (i, (arg, want)) in args.iter().zip(sig.params.iter()).enumerate() {
-                let arg = check_expr(arg, scope, fname, sigs)?;
-                if arg.ty != *want {
-                    return Err(TypeError::new(format!(
-                        "function '{fname}': '{name}' argument {} expects {want}, found {}",
-                        i + 1,
-                        arg.ty
-                    )));
-                }
-                // A borrowed string may be passed on; a built one may not (DP-K3). The callee
-                // would receive a pointer to bytes that were never written anywhere.
-                reject_built_string(&arg, fname, &format!("as argument {} to '{name}'", i + 1))?;
-                checked.push(arg);
-            }
             Ok(IrExpr {
                 ty: sig.ret,
                 kind: IrExprKind::Call {
                     name: name.clone(),
-                    args: checked,
+                    args: check_args(args, name, scope, fname, sigs)?,
                 },
             })
         }
@@ -2669,7 +3103,10 @@ fn check_binop(
                     IrType::Array(IrArrayElem::F64) => {
                         format!("join one element at a time, `{FIXED_BUILTIN}(…[i], places)`")
                     }
-                    IrType::Bool | IrType::Str | IrType::Array(IrArrayElem::Bool) => format!(
+                    IrType::Bool
+                    | IrType::Str
+                    | IrType::Array(IrArrayElem::Bool)
+                    | IrType::Several => format!(
                         "and there is no conversion from {other} to text; choose between \
                          literals with `if` on a bool"
                     ),

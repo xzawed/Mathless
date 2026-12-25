@@ -114,6 +114,52 @@ export fn window_sums(xs: [i32], width: i32) -> [i32]! {
 }
 ```
 
+**내부 함수는 결과를 여럿 돌려줄 수 있다**(SPEC-several-results). 여러 `export`가 같은 계산을 쓰면 한 번만 적는다:
+
+```mls
+error EMPTY_ORDER = 1
+
+fn priced(prices: [i32], island: bool) -> (goods: i32, ship: i32)! {
+  if len(prices) == 0 { fail EMPTY_ORDER }
+  let mut goods = 0
+  for i in 0..len(prices) { goods = goods + prices[i] }
+  if island { return (goods, 3000) }
+  return (goods, 0)
+}
+
+export fn total(prices: [i32], island: bool) -> i32! {
+  let (goods, ship) = try priced(prices, island)
+  return goods + ship
+}
+
+export fn shipping(prices: [i32], island: bool) -> i32! {
+  let (_, ship) = try priced(prices, island)
+  return ship
+}
+
+export fn order_parts(prices: [i32], island: bool, out ship: i32) -> i32! {
+  let (goods, fee) = try priced(prices, island)
+  ship = fee
+  return goods
+}
+
+export fn points(prices: [i32], island: bool) -> i32! {
+  let (goods, _) = try order_parts(prices, island)
+  return goods / 100
+}
+```
+
+- 결과는 둘 이상이고 타입은 `i32` · `f64` · `bool`이다. 이름은 모두 적어야 하고 변수를 만들지 않는다. `export fn`은 이렇게 쓰지 못한다 —
+  호스트에게는 `out`으로 준다.
+- `let (…)`에는 결과의 수만큼 적고, 쓰지 않는 자리에는 `_`를 적는다. 받은 이름은 바꿀 수 없다. 바꾸려면 `let mut x = goods`로 새로 만든다.
+  `let (mut a, b)`와 `(a, b) = …`는 없다.
+- 부르는 자리는 `let (…) = [try] f(…)`와, 결과의 수와 타입이 같은 함수의 `return [try] f(…)`뿐이다. 식이나 인자에는 쓸 수 없다.
+- **`out`이 있는 `export`도 같은 문법으로 부른다**: 첫 자리가 반환값, 그 뒤가 적힌 순서의 `out`이고, 인자에는 `out`을 적지 않는다.
+- **다른 자리의 결과 이름을 적으면 거부된다.** `let (ship, goods) = try priced(…)`와 `return (ship, goods)`가 그렇다. 어느 결과의 이름도 아닌
+  이름은 검사하지 않으므로 `let (fee, won) = …`가 뒤바뀐 것은 컴파일러가 모른다. 결과의 이름을 그대로 쓰면 그 실수를 잡아 준다.
+- **결과 하나가 넘치면 전체가 `-3`이다** — `!` 함수에서 부르면 `_`로 버린 결과가 넘쳐도 그렇다. 합계 둘을 한 함수로 합치면, 하나만 쓰던 `export`도
+  다른 하나의 넘침으로 실패한다.
+
 | 식 | 타입 | 값 | 무엇을 보여 주나 |
 |---|---|---|---|
 | `-7 / 2` | `i32` | `-3` | 정수 `/`는 0 쪽으로 자른다 |
@@ -140,7 +186,8 @@ export fn window_sums(xs: [i32], width: i32) -> [i32]! {
 - `export fn NAME(params) -> T { … }` — 자유 함수, 모듈 export
 - **`out` 파라미터** `export fn f(a: f64, out t: i32) -> f64` — 값을 여러 개 돌려주는 수단.
   C로는 `int32_t* t`, Delphi로는 `out t: Integer`. **쓰기 전용**이고 **정상 반환 경로마다 대입이
-  강제**된다(`return`이 없는 배열 반환 함수는 본문 끝이 그 경로다). `export fn`에만 붙는다(SPEC-out-params)
+  강제**된다(`return`이 없는 배열 반환 함수는 본문 끝이 그 경로다). `export fn`에만 붙는다(SPEC-out-params) —
+  내부 함수는 `-> (a: i32, b: i32)`로 돌려준다
 - **`fn NAME(params) -> T { … }`** — `export` 없는 **내부 함수**. 호출식 `NAME(args)`로 부른다.
   export되지 않으므로 export 심볼 집합이 늘지 않는다(실측). **재귀는 금지**(직접·상호) — 스택
   오버플로가 호스트 프로세스를 죽이기 때문이며, `while`의 비종료와 달리 정적으로 판정 가능하다
@@ -149,7 +196,8 @@ export fn window_sums(xs: [i32], width: i32) -> [i32]! {
   **호출자도 `-> T!`여야 한다**(status 채널이 필요하다). `try`는 **문장 형태**이므로 식 안에
   들어갈 수 없다(`1 + try f(x)`·`f(try g(x))`·`if try f(x)`는 파서가 거부). v1의 피호출자는
   **내부 `fn`과 `export fn` 둘 다**이고(#101이 모든 함수를 `ml_fn_<이름>` 본문 + 얇은 어댑터로
-  쪼갠 뒤부터), `out` 파라미터가 있거나 `-> string!`·`-> [T]!`인 함수는 아직 부를 수 없다(결과가 호스트 버퍼로 가는데 모듈 안에 받을 자리가 없다).
+  쪼갠 뒤부터), `-> string!`·`-> [T]!`인 함수는 아직 부를 수 없다(결과가 호스트 버퍼로 가는데 모듈 안에 받을 자리가 없다).
+  결과가 여럿이거나 `out`이 있는 함수는 `let (…) = try f(a)`로 받는다
   > *(2026-09-22 정정: 이 줄이 피호출자를 **내부 함수로만** 한정하고 있었다 — 같은 항목 열 줄
   > 아래가 export도 `try`로 부를 수 있다(#101)고 적는데도.)*
   **C ABI는 바뀌지 않는다** — 생성 헤더는 평범한 D17 실패 가능 export 그대로다(SPEC-fallible-calls)

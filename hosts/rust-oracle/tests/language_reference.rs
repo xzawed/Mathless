@@ -1,0 +1,172 @@
+//! `docs/LANGUAGE.md`'s notation section, compiled and called (E2).
+//!
+//! **Why this file exists.** Two authors who had never seen the language wrote 24 business
+//! rules from `LANGUAGE.md` alone (2026-12-25). One of them copied the document's
+//! `result <n>` literally, angle brackets included, and the module did not parse. Both listed
+//! rules the document never stated: which way `/` rounds, whether `as` binds tighter than `+`,
+//! whether `byte_slice`'s third argument is included. The section that states them is only
+//! worth having while it is true, so this test reads the code block and the value table out of
+//! the document and runs them, instead of holding a second copy.
+#![cfg(windows)]
+
+use ml_oracle::Module;
+use mlc::emit::emit_artifacts;
+
+mod common;
+
+const HEADING: &str = "### 표기와 기본 규칙";
+
+/// The notation section: from its heading to the next one.
+fn section() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/LANGUAGE.md");
+    let doc = std::fs::read_to_string(path)
+        .expect("docs/LANGUAGE.md")
+        .replace("\r\n", "\n");
+    assert_eq!(
+        doc.matches(HEADING).count(),
+        1,
+        "'{HEADING}' must appear exactly once in LANGUAGE.md"
+    );
+    let rest = &doc[doc.find(HEADING).expect("counted above") + HEADING.len()..];
+    rest[..rest.find("\n### ").expect("a heading after the section")].to_string()
+}
+
+fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
+    let out = common::TempOut::new(tag);
+    let arts = emit_artifacts(src, "langref", &out).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let m = Module::load(arts.dll.to_str().unwrap()).unwrap_or_else(|e| panic!("load: {e}"));
+    (out, m)
+}
+
+/// The document's one complete array-returning function answers what its own rules say.
+#[test]
+fn the_documented_array_example_compiles_and_answers() {
+    let section = section();
+    let blocks: Vec<&str> = section
+        .split("```mls\n")
+        .skip(1)
+        .map(|b| b.split("```").next().expect("a closing fence"))
+        .collect();
+    assert_eq!(blocks.len(), 1, "one ```mls block is expected here");
+    let (_out, m) = load("langref_example", blocks[0]);
+
+    type WindowSums = unsafe extern "C" fn(*const i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
+    let f: WindowSums = unsafe { std::mem::transmute(m.symbol(b"mlx_window_sums\0").unwrap()) };
+    let xs = [1, 2, 3, 4];
+    let mut buf = [-1; 4];
+    let mut needed = -1;
+    let st = unsafe { f(xs.as_ptr(), 4, 2, buf.as_mut_ptr(), 4, &mut needed) };
+    assert_eq!((st, needed), (0, 3));
+    assert_eq!(buf, [3, 5, 7, -1]);
+    let st = unsafe { f(xs.as_ptr(), 4, 5, buf.as_mut_ptr(), 4, &mut needed) };
+    assert_eq!(st, 1, "a window longer than the list is the declared error");
+}
+
+/// Every row of the value table: the expression, built as a function body and called.
+#[test]
+fn every_row_of_the_value_table_is_what_a_host_gets() {
+    let section = section();
+    let rows: Vec<Vec<String>> = section
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| {
+            l.trim_matches('|')
+                .split(" | ")
+                .map(|c| {
+                    let c = c.trim();
+                    c.strip_prefix('`')
+                        .and_then(|c| c.strip_suffix('`'))
+                        .unwrap_or(c)
+                        .to_string()
+                })
+                .collect()
+        })
+        .collect();
+    assert!(rows.len() >= 8, "the value table is gone: {rows:?}");
+
+    let src: String = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| format!("export fn r{i}() -> {}! {{ return {} }}\n", r[1], r[0]))
+        .collect();
+    let (_out, m) = load("langref_table", &src);
+
+    for (i, r) in rows.iter().enumerate() {
+        let sym = m.symbol(format!("mlx_r{i}\0").as_bytes()).unwrap();
+        let got = match r[1].as_str() {
+            "i32" => {
+                let f: unsafe extern "C" fn(*mut i32) -> i32 = unsafe { std::mem::transmute(sym) };
+                let mut v = 0;
+                assert_eq!(unsafe { f(&mut v) }, 0, "{}", r[0]);
+                v.to_string()
+            }
+            "string" => {
+                let f: unsafe extern "C" fn(*mut u8, i32, *mut i32) -> i32 =
+                    unsafe { std::mem::transmute(sym) };
+                let mut buf = [0xAAu8; 64];
+                let mut needed = 0;
+                assert_eq!(
+                    unsafe { f(buf.as_mut_ptr(), 64, &mut needed) },
+                    0,
+                    "{}",
+                    r[0]
+                );
+                let end = buf.iter().position(|&b| b == 0).expect("NUL");
+                String::from_utf8(buf[..end].to_vec()).expect("ASCII")
+            }
+            other => panic!("the table has a type this test does not call: {other}"),
+        };
+        assert_eq!(got, r[2], "LANGUAGE.md says `{}` is `{}`", r[0], r[2]);
+    }
+}
+
+/// The spellings the section says are, and are not, the language.
+#[test]
+fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
+    let ok = |src: &str| {
+        mlc::compile_to_ir(src).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{src}"))
+    };
+    let refused = |src: &str| {
+        assert!(
+            mlc::compile_to_ir(src).is_err(),
+            "LANGUAGE.md says this is refused, and it compiles:\n{src}"
+        )
+    };
+
+    ok("export fn f(n: i32) -> i32 { let a = n let b = a return a + b }");
+    refused("export fn f(n: i32) -> i32 { let a = n; return a }");
+    ok("// a comment\nexport fn f(n: i32) -> i32 { return n // another\n}");
+    refused("/* a comment */ export fn f(n: i32) -> i32 { return n }");
+    ok("export fn f(n: i32) -> i32 { if n > 0 { return 1 } return 0 }");
+    refused("export fn f(n: i32) -> i32 { if (n > 0) return 1 return 0 }");
+    refused("export fn f(n: i32) -> i32 { let x: i32 = 1 return x }");
+    refused("const N: i32 = 8\nexport fn f(n: i32) -> i32 { return N }");
+    ok("export fn f(x: f64) -> f64 { return x * 2.0 }");
+    refused("export fn f(x: f64) -> f64 { return x * 2 }");
+    refused("export fn f(n: i32) -> string! { return n / 10 as string }");
+    refused("export fn f(n: i32) -> i32 { let a = 1 if n > 0 { let a = 2 return a } return a }");
+    ok(
+        "export fn f(n: i32) -> i32! { if n > 0 { return g(n) } fail E }\n\
+        fn g(n: i32) -> i32 { return n }\nerror E = 1",
+    );
+    ok("error E = 1\nexport fn f(n: i32, out t: i32) -> i32! { if n < 0 { fail E } t = n return n }");
+}
+
+/// A line that starts with an operator belongs to the line above it, and a negative length is
+/// an empty result: the two sentences a compile check cannot see.
+#[test]
+fn a_leading_operator_joins_and_a_negative_length_is_empty() {
+    let (_out, m) = load(
+        "langref_values",
+        "export fn joined(n: i32) -> i32 {\n  let a = n\n  -1\n  return a\n}\n\
+         export fn sized(n: i32) -> [i32]! { result n }\n",
+    );
+    let joined: extern "C" fn(i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_joined\0").unwrap()) };
+    assert_eq!(joined(3), 2);
+    let sized: unsafe extern "C" fn(i32, *mut i32, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_sized\0").unwrap()) };
+    let (mut buf, mut needed) = ([7; 2], -1);
+    let st = unsafe { sized(-1, buf.as_mut_ptr(), 2, &mut needed) };
+    assert_eq!((st, needed, buf), (0, 0, [7; 2]));
+}

@@ -119,6 +119,16 @@ pub enum IrStmt {
         cond: IrExpr,
         body: Vec<IrStmt>,
     },
+    /// `for <var> in <from>..<to> { <body> }` (SPEC-for-range §2). Both bounds are i32 and are
+    /// evaluated once, `from` first, before the first pass; `to` is not visited; `var` is a new
+    /// immutable i32 of the body. A backend owes one thing beyond that: **the step cannot
+    /// overflow**, so counting to `i32::MAX` ends, and reports nothing. Not a terminator.
+    For {
+        var: String,
+        from: IrExpr,
+        to: IrExpr,
+        body: Vec<IrStmt>,
+    },
     Return(IrExpr),
     /// `result <len>` — declare the length of an array return (SPEC-array-return §2.4).
     ///
@@ -193,6 +203,7 @@ impl IrStmt {
             // neither ends a block however its body ends (SPEC-while DP-W2).
             IrStmt::If { .. }
             | IrStmt::While { .. }
+            | IrStmt::For { .. }
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. } => false,
@@ -391,6 +402,9 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
             in_expr(cond).or_else(|| first_index(body))
         }
+        IrStmt::For { from, to, body, .. } => in_expr(from)
+            .or_else(|| in_expr(to))
+            .or_else(|| first_index(body)),
         // The INDEX is searched first and on purpose: `result[xs[i]] = v` indexes an input
         // array inside the subscript, and that is the one this scan is looking for.
         IrStmt::ResultSet { index, value } => in_expr(index).or_else(|| in_expr(value)),
@@ -486,6 +500,9 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
         IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
             in_expr(cond, false).or_else(|| non_ascii_literal_outside_output(body))
         }
+        IrStmt::For { from, to, body, .. } => in_expr(from, false)
+            .or_else(|| in_expr(to, false))
+            .or_else(|| non_ascii_literal_outside_output(body)),
         // The one output position. Everything else either inspects the bytes or hands them
         // somewhere this walker cannot follow.
         IrStmt::Return(e) => in_expr(e, true),
@@ -551,6 +568,9 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
             in_expr(cond) || can_fail_out_of_range(body)
         }
+        IrStmt::For { from, to, body, .. } => {
+            in_expr(from) || in_expr(to) || can_fail_out_of_range(body)
+        }
         // The write itself is bounds-checked against the DECLARED length, so it can bail even
         // when neither subexpression can. This is the case `SPEC-array-return` named as THE
         // example, and the binding gate missed it for as long as the gate asked about indexing
@@ -615,6 +635,9 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
         IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
             in_expr(cond) || can_fail_overflow(body)
         }
+        IrStmt::For { from, to, body, .. } => {
+            in_expr(from) || in_expr(to) || can_fail_overflow(body)
+        }
         IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
@@ -670,6 +693,11 @@ pub fn expression_callees(body: &[IrStmt]) -> Vec<&str> {
             match s {
                 IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                     in_expr(cond, out);
+                    in_stmts(body, out);
+                }
+                IrStmt::For { from, to, body, .. } => {
+                    in_expr(from, out);
+                    in_expr(to, out);
                     in_stmts(body, out);
                 }
                 IrStmt::ResultSet { index, value } => {
@@ -768,9 +796,10 @@ pub fn module_can_fail_overflow(module: &IrModule) -> bool {
     })
 }
 
-/// The infallible functions that always return: no `while` in their body, and none in any
+/// The infallible functions with no loop: no `while` and no `for` in their body, and none in any
 /// module function they call (`SPEC-wide-intermediates` §2.1, DP-W2). Recursion is rejected, so
-/// such a call terminates; a name that is not a module function is a built-in rounder, which
+/// such a call terminates — a `for` ends too, but after up to 2^32 passes, so it is counted with
+/// `while` (SPEC-for-range §2.2); a name that is not a module function is a built-in rounder, which
 /// terminates too.
 ///
 /// A call to one of these — with no string argument — may be a leaf of a pure arithmetic tree:
@@ -781,7 +810,7 @@ pub fn module_can_fail_overflow(module: &IrModule) -> bool {
 pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
     fn has_while(body: &[IrStmt]) -> bool {
         body.iter().any(|s| match s {
-            IrStmt::While { .. } => true,
+            IrStmt::While { .. } | IrStmt::For { .. } => true,
             IrStmt::If { body, .. } => has_while(body),
             IrStmt::ResultSet { .. }
             | IrStmt::ResultLen(_)
@@ -883,6 +912,9 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
                 in_expr(cond, false) || in_stmts(body)
             }
+            IrStmt::For { from, to, body, .. } => {
+                in_expr(from, false) || in_expr(to, false) || in_stmts(body)
+            }
             // The one statement whose expression reaches a host. An internal function's
             // `return` counts too: a caller can propagate it out with `try`.
             IrStmt::Return(e) => in_expr(e, true),
@@ -936,6 +968,7 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
         IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
             in_expr(cond) || compares_a_span(body)
         }
+        IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || compares_a_span(body),
         IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)

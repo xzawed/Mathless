@@ -64,6 +64,9 @@ pub enum Token {
     Slash,
     /// `%` — remainder (SPEC-i32-division). i32 only; sits with `*` and `/`.
     Percent,
+    /// `..` — between the bounds of a `for`, and nowhere else (SPEC-for-range). The parser
+    /// refuses it everywhere else, because only the parser knows where it is.
+    DotDot,
     Lt,
     Gt,
     Le,
@@ -347,6 +350,23 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
             continue;
         }
 
+        if c == '.' && chars.get(i + 1) == Some(&'.') {
+            if chars.get(i + 2) == Some(&'.') {
+                return stop(
+                    out,
+                    ParseError::new("a range is written with two dots: `a..b`", line, col),
+                );
+            }
+            out.push(Spanned {
+                tok: Token::DotDot,
+                line,
+                col,
+            });
+            i += 2;
+            col += 2;
+            continue;
+        }
+
         // number: digits with an optional single fractional part. A decimal point makes it a
         // float (`f64`); without one it is an integer literal (`i32`, carried as `i64` here).
         if c.is_ascii_digit() {
@@ -357,7 +377,8 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
                 col += 1;
             }
             let mut has_dot = false;
-            if i < chars.len() && chars[i] == '.' {
+            // The dot of `0.5` or `1.`, not the first dot of the range `0..n`.
+            if i < chars.len() && chars[i] == '.' && chars.get(i + 1) != Some(&'.') {
                 has_dot = true;
                 s.push('.');
                 i += 1;
@@ -479,22 +500,9 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
         let msg = match c {
             '&' => "`&` is not an operator in Mathless — did you mean `&&`?".to_string(),
             '|' => "`|` is not an operator in Mathless — did you mean `||`?".to_string(),
-            // A `.` inside a number is consumed by the literal path above, so one arriving
-            // here is a field access (`c.tier`) or a stray dot — EXCEPT after a range, where
-            // the number path has already eaten the first dot of `0..3` as part of `0.` and
-            // left the second one here. Without this arm `for i in 0..3` was reported as
-            // "field access", which is a confident wrong answer; the whole point of this
-            // change is not to give those.
-            // Either side, because the two spellings arrive differently: in `0..3` the number
-            // path already ate `0.` and leaves a dot whose PREVIOUS char is a dot, while in
-            // `a..b` this is the first dot and its NEXT one is the giveaway (Grok verify).
-            '.' if (i > 0 && chars[i - 1] == '.')
-                || chars.get(i + 1).is_some_and(|n| *n == '.') =>
-            {
-                "ranges are not in Mathless yet — cut a string with `byte_slice(s, from, to)`, \
-                 and count with `while`"
-                    .to_string()
-            }
+            // A `.` inside a number and the `..` of a range are consumed above, so one arriving
+            // here is a field access (`c.tier`) or a stray dot.
+            //
             // A dot followed by a digit is someone writing `.5`, not reaching for a field.
             // Reporting it as field access asserted the opposite of the input — the `.` here
             // IS meant to be part of a number literal, which is what the other arm's message

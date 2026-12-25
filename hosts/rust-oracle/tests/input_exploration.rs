@@ -2,7 +2,7 @@
 //! (SPEC-input-exploration §2.1–2.4, §2.6; SPEC-generated-outputs §2).
 //!
 //! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
-//! writes 400 functions per seed — `let`, assignment, `if`, bounded `while`, `return`, `fail`,
+//! writes 400 functions per seed — `let`, assignment, `if`, bounded `while`, `for`, `return`, `fail`,
 //! i32 arithmetic, `len`, `xs[i]`, conditions, `out` parameters, `result n`, `result[i] = e` —
 //! builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
@@ -107,6 +107,8 @@ enum Stmt {
     /// `let mut c = 0`, then `while c < limit && extra { body; c = c + 1 }`. The body never
     /// assigns `c`, so every generated loop ends.
     While(usize, Num, Option<Cond>, Vec<Stmt>),
+    /// `for v in from..to { body }`.
+    For(usize, Num, Num, Vec<Stmt>),
     Return(Num),
     Fail(i32),
     /// Assign the `out` parameter with this number, `0..OUTS`.
@@ -197,7 +199,12 @@ fn generate(rng: &mut Rng) -> Function {
             g.counters.push(counter);
             g.readable.push(counter);
             let fill = Stmt::Put(Num::Var(counter), g.expr(2));
-            body.push(Stmt::While(counter, limit, None, vec![fill]));
+            if known(&limit).is_none_or(|end| end >= 0) && g.chance(2) {
+                body.push(Stmt::For(counter, Num::Lit(0), limit, vec![fill]));
+                g.leave(counter);
+            } else {
+                body.push(Stmt::While(counter, limit, None, vec![fill]));
+            }
         }
         g.assign_missing_outs(&mut body);
     } else {
@@ -209,6 +216,15 @@ fn generate(rng: &mut Rng) -> Function {
         outs,
         body,
         vars: g.vars,
+    }
+}
+
+/// The value of a literal, which is all the compiler knows about a bound without running it.
+fn known(e: &Num) -> Option<i32> {
+    match e {
+        Num::Lit(k) => Some(*k),
+        Num::Neg(x) => known(x).map(i32::wrapping_neg),
+        _ => None,
     }
 }
 
@@ -294,6 +310,9 @@ impl Gen<'_> {
                 } else {
                     Num::Lit(self.rng.below(6) as i32)
                 };
+                if self.chance(2) {
+                    return self.range(limit, depth);
+                }
                 let extra = if self.chance(3) {
                     Some(self.cond(1))
                 } else {
@@ -317,6 +336,43 @@ impl Gen<'_> {
                 Stmt::Let(var, mutable, init)
             }
         }
+    }
+
+    /// A `for`. Its bounds may be anything, but it must not run for long: a limit that is not
+    /// a small one comes with a start close below it, so the edge of i32 is reached and the
+    /// call still ends. A range the compiler can see runs backwards is refused (DP-J5), so
+    /// neither end is written when both are known.
+    fn range(&mut self, limit: Num, depth: u32) -> Stmt {
+        let (from, to) = match self.rng.below(6) {
+            0 => {
+                let near = self.rng.below(6) as i32;
+                (Num::Lit(i32::MAX - near), Num::Lit(i32::MAX))
+            }
+            1 => {
+                let near = Num::Lit(1 + self.rng.below(6) as i32);
+                let end = Num::Var(A);
+                (Num::Bin('-', Box::new(end.clone()), Box::new(near)), end)
+            }
+            2 => {
+                let end = Num::Var(B);
+                let past = Num::Bin('+', Box::new(end.clone()), Box::new(Num::Lit(1)));
+                (end, past)
+            }
+            3 => (Num::Lit(-(self.rng.below(4) as i32)), limit),
+            _ => (Num::Lit(0), limit),
+        };
+        let counter = self.new_var();
+        self.readable.push(counter);
+        self.counters.push(counter);
+        let body = self.block(depth - 1);
+        self.leave(counter);
+        Stmt::For(counter, from, to, body)
+    }
+
+    /// The variable of a `for` ends with it. A `while` counter is an ordinary local.
+    fn leave(&mut self, counter: usize) {
+        self.counters.retain(|v| *v != counter);
+        self.readable.retain(|v| *v != counter);
     }
 
     /// A whole expression. Only a fallible body may index (D17).
@@ -405,7 +461,7 @@ fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
         body.iter()
             .map(|s| match s {
                 Stmt::SetOut(..) => 1,
-                Stmt::If(_, body) | Stmt::While(.., body) => count(body),
+                Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => count(body),
                 _ => 0,
             })
             .sum()
@@ -417,7 +473,7 @@ fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
                 *nth = nth.wrapping_sub(1);
                 keep
             }
-            Stmt::If(_, body) | Stmt::While(.., body) => {
+            Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => {
                 remove(body, nth);
                 true
             }
@@ -434,7 +490,7 @@ fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
 }
 
 /// The rule (SPEC-out-params DP-O2): every path that returns has assigned every `out`, and
-/// what an `if` or a `while` assigned does not count after it. The end of an array-returning
+/// what an `if`, a `while` or a `for` assigned does not count after it. The end of an array-returning
 /// body is a return.
 fn assigns_every_out(f: &Function) -> bool {
     fn walk(body: &[Stmt], assigned: &mut [bool; OUTS]) -> bool {
@@ -444,7 +500,9 @@ fn assigns_every_out(f: &Function) -> bool {
                 true
             }
             Stmt::Return(_) => assigned.iter().all(|a| *a),
-            Stmt::If(_, body) | Stmt::While(.., body) => walk(body, &mut assigned.clone()),
+            Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => {
+                walk(body, &mut assigned.clone())
+            }
             _ => true,
         })
     }
@@ -534,6 +592,12 @@ impl Writer<'_> {
                     let _ = writeln!(out, " {{");
                     self.block(body, indent + 1, out);
                     let _ = writeln!(out, "{pad}  {c} = {c} + 1\n{pad}}}");
+                }
+                Stmt::For(v, from, to, body) => {
+                    let (from, to) = (self.num(from, 0), self.num(to, 0));
+                    let _ = writeln!(out, "{pad}for {} in {from}..{to} {{", self.names[*v]);
+                    self.block(body, indent + 1, out);
+                    let _ = writeln!(out, "{pad}}}");
                 }
                 Stmt::Return(e) => {
                     let _ = writeln!(out, "{pad}return {}", self.num(e, 0));
@@ -778,6 +842,20 @@ impl Eval<'_> {
                 Stmt::If(c, body) if self.cond(c)? => self.block(body)?,
                 Stmt::If(..) => None,
                 Stmt::While(v, limit, extra, body) => self.repeat(*v, limit, extra, body)?,
+                Stmt::For(v, from, to, body) => {
+                    // Both ends once, in order, before the first pass; the step is not
+                    // arithmetic the source wrote, so it cannot fail.
+                    let (from, to) = (self.narrow(from)?, self.narrow(to)?);
+                    let mut done = None;
+                    for i in from..to {
+                        self.vars[*v] = i128::from(i);
+                        done = self.block(body)?;
+                        if done.is_some() {
+                            break;
+                        }
+                    }
+                    done
+                }
                 Stmt::Return(e) => Some(self.narrow(e)?),
                 Stmt::Fail(code) => return Err(*code),
                 Stmt::SetOut(k, e) => {

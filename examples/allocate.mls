@@ -11,13 +11,11 @@
 export fn allocate(stock: [i32], want: i32) -> [i32]! {
     result len(stock)
     let mut left = want
-    let mut i = 0
-    while i < len(stock) {
+    for i in 0..len(stock) {
         let mut take = stock[i]
         if take > left { take = left }
         result[i] = take
         left = left - take
-        i = i + 1
     }
 }
 
@@ -26,9 +24,7 @@ export fn allocate(stock: [i32], want: i32) -> [i32]! {
 // booleans reads a stride that does not exist. Measured in the Delphi gate, not asserted.
 export fn in_stock(stock: [i32]) -> [bool]! {
     result len(stock)
-    let mut i = 0
-    while i < len(stock) {
+    for i in 0..len(stock) {
         result[i] = stock[i] > 0
-        i = i + 1
     }
 }

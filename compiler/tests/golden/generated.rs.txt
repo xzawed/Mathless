@@ -287,8 +287,7 @@ fn ml_fn_allocate(stock: *const i32, stock_len: i32, want: i32, ml_buf: *mut i32
         __z += 1;
     }
     let mut left = want;
-    let mut i = 0i32;
-    while (i < stock_len) {
+    for i in (0i32)..(stock_len) {
         let mut take = { let __i = i; if __i < 0 || __i >= stock_len { return -2; } unsafe { *stock.add(__i as usize) } };
         if (take > left) {
             take = left;
@@ -299,7 +298,6 @@ fn ml_fn_allocate(stock: *const i32, stock_len: i32, want: i32, ml_buf: *mut i32
             unsafe { *ml_buf.add(__i as usize) = take; }
         }
         left = (match i32::try_from({ let __wl: i64 = ((left) as i64); let __wr: i64 = ((take) as i64); match __wl.checked_sub(__wr) { Some(__o) => __o, None => { return -3; } } }) { Ok(__n) => __n, Err(_) => { return -3; } });
-        i = (match i32::try_from({ let __wl: i64 = ((i) as i64); let __wr: i64 = ((1i32) as i64); match __wl.checked_add(__wr) { Some(__o) => __o, None => { return -3; } } }) { Ok(__n) => __n, Err(_) => { return -3; } });
     }
     0
 }
@@ -318,14 +316,12 @@ fn ml_fn_in_stock(stock: *const i32, stock_len: i32, ml_buf: *mut bool, ml_cap: 
         unsafe { *ml_buf.add(__z as usize) = false; }
         __z += 1;
     }
-    let mut i = 0i32;
-    while (i < stock_len) {
+    for i in (0i32)..(stock_len) {
         {
             let __i = i;
             if __i < 0 || __i >= __n { return -2; }
             unsafe { *ml_buf.add(__i as usize) = ({ let __i = i; if __i < 0 || __i >= stock_len { return -2; } unsafe { *stock.add(__i as usize) } } > 0i32); }
         }
-        i = (match i32::try_from({ let __wl: i64 = ((i) as i64); let __wr: i64 = ((1i32) as i64); match __wl.checked_add(__wr) { Some(__o) => __o, None => { return -3; } } }) { Ok(__n) => __n, Err(_) => { return -3; } });
     }
     0
 }

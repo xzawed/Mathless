@@ -159,6 +159,12 @@ fn the_language_reference_does_not_deny_what_it_documents() {
             "v1의 피호출자는 내부 fn만",
             "try on exports",
         ),
+        // An author read the denial and wrote no helper that returns a list (§9-94).
+        (
+            "return try largest_first(values)",
+            "-> [T]!인 함수는 아직 부를 수 없다",
+            "calling a function that returns an array",
+        ),
         (
             "return \"승인\"",
             "문자열 리터럴 \"KR\" — ASCII만",

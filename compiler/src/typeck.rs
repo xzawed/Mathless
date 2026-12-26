@@ -1271,7 +1271,10 @@ fn check_outs_assigned<'a>(
                         after = Some(inner);
                     }
                 }
-                *assigned = after.unwrap_or_default();
+                // When every branch leaves, nothing after this `if` is ever asked.
+                if let Some(after) = after {
+                    *assigned = after;
+                }
             }
             // A loop body may not run, so its assignments do not survive it. Returns inside
             // it are still checked, against the path that reaches them.

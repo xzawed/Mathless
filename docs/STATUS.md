@@ -18,7 +18,7 @@
 - **저장소는 공개다 (2026-08-30).** `https://github.com/xzawed/Mathless` — 익명 접근 `HTTP 200`,
   API `"visibility": "public"`. 공개 전 보안·개인정보 감사를 실측으로 마쳤다(§5c). **이제 커밋 메시지와
   PR 본문은 쓰는 즉시 공개된다.**
-- **테스트:** `MATHLESS_GATE_D=require MATHLESS_GATE_FPC=require MATHLESS_GATE_FPC_HOST=require cargo test --workspace --locked` — **0 fail / 0 ignored**,
+- **테스트:** `MATHLESS_GATE_D=require MATHLESS_GATE_FPC=require MATHLESS_GATE_FPC_HOST=require cargo test --workspace --locked` — **0 fail**(`ignored`로 찍히는 것은 부모 시험이 자식 프로세스로 부르는 시험뿐이다),
   `clippy -D warnings`·`fmt`도 종료 코드 0.
   > **개수·줄 수·체크 수는 여기 적지 않는다** — 원천은 실행 결과다(전역 규칙의 SSOT). 여기 적어 둔
   > 값은 슬라이스마다 낡았다. 날짜 붙은 값은 §9-N 기록에 두고, 오늘 값은 아래 명령을 **파이프 없이**
@@ -229,17 +229,16 @@
 
 > ## ▶ 여기서 시작한다
 >
-> ### 2026-12-26 기준 (11) — **모듈 안의 중간 목록과 `else`를 쟀다 (§9-93)**
+> ### 2026-12-26 기준 (12) — **목록 슬라이스가 끝났다: 새 작성자 다섯이 모두 `settle`을 목록으로 썼다 (§9-94)**
 >
-> 목록이 없으면 쓸 수 없는 연산이 있고, 지역 변수 200개로 억지로 쓴 두 벌은 201번째 사람에서 호스트를 멈추거나 조용히 틀린다. `else`는 702줄에서 다섯 자리였다. 언어는 바뀌지 않았다.
+> 다섯 벌 모두 11개 연산을 다 썼고 `settle`은 2,000명에서도 맞는다. 남은 큰 비용은 64비트 정수가 없는 자리 하나인데, 이 과제 밖의 모듈에서는 나오지 않았다.
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로(순서는 측정에서 나온 권고이고, SPEC은 사용자 확인이 먼저다):
 >
-> 1. **`slices/SPEC-module-lists.md`를 그 §6대로 구현한다**(모듈 안의 목록, §9-93.7). DP-AC1~AC8은 확인받았다. LS1(넓은 곱 안의 배열 읽기) · LS2(목록 자체) · LS3(목록을 돌려주는 함수)은 끝났고 다음은 LS4(새 작성자 측정)다.
-> 2. **`else`** — 1의 뒤. `min`/`max`와 함께 놓고 무엇이 먼저인지 정한다(§9-93.6).
-> 3. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
+> 1. **`else`** — `min`/`max`와 함께 놓고 무엇이 먼저인지 정한 뒤 SPEC을 쓴다(§9-93.6 · §9-94.3).
+> 2. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
-> 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
+> 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
 >
 > ⚠ **전체 게이트가 코드와 무관하게 실패하는 환경이 있다**(6회 중 2회, §9-63.5 · 관리자 권한 Git Bash,
 > `CONTRIBUTING.md`) — 실패를 보면 먼저 원인을 읽는다.
@@ -248,8 +247,8 @@
 > **컴파일러 PR에서 `…_for_the_compiler_source_seed`가 빨개지면** 그 PR이 만든 결함이 아닐 수 있다 — `compiler/src`가 바뀌면
 > 새 입력을 본다. 보고된 소스로 `main`에서 재현해 보고, 거기서도 나면 그 결함을 먼저 고친다(DP-X5, §9-81).
 >
-> 📌 **본문은 §9-93이다**(`docs/history/9-93.md`). 그 앞의 항목(검사만 하는 함수의 구현)은
-> 바이트 그대로 옮겼다 — 지금은 `docs/history/start-block-067.md`다.
+> 📌 **본문은 §9-94다**(`docs/history/9-94.md`). 그 앞의 항목(중간 목록과 `else`의 측정)은
+> 바이트 그대로 옮겼다 — 지금은 `docs/history/start-block-068.md`다.
 >
 >
 > ### 그 앞의 항목들 — **본문은 `docs/history/start-block-NNN.md`로 옮긴다 (2026-09-23부터)**

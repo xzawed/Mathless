@@ -1,6 +1,9 @@
 # SPEC — 모듈 안의 목록
 
-> **상태: SPEC 확정, LS1 · LS2 · LS3 구현 완료 · LS4 전**(2026-12-26) — DP-AC1~AC8 사용자 확인(권고안 그대로, AC1 · AC2 · AC3 · AC4는 따로 물어 확인).
+> **기록 문서다.** 이 SPEC은 닫힌 슬라이스의 설계 기록이다 — 본문은 닫힌 날의 사실이고 다시 고치지 않는다.
+> 현재 상태는 [`docs/STATUS.md`](../STATUS.md)가 말한다.
+>
+> **상태: 구현 완료**(2026-12-26) — DP-AC1~AC8 사용자 확인(권고안 그대로, AC1 · AC2 · AC3 · AC4는 따로 물어 확인) / SPEC #400 · 구현 #401 · #402 · #403 · 결과 `HISTORY.md` §9-94.
 > **근거 수준:** E2 — 여덟 벌의 새 작성자 측정(§9-93)과, 이 SPEC을 쓰며 넓힌 시제품(§0). 시제품은 버리는 코드다.
 
 - 선행: `SPEC-array-input.md`(DP-A2 · A3), `SPEC-array-return.md`(DP-R1 · R9), `SPEC-fallible-calls.md`, `SPEC-wide-intermediates.md`(**DP-W2를 넓힌다**).

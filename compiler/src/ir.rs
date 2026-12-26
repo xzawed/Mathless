@@ -145,6 +145,8 @@ pub enum IrStmt {
         to: IrExpr,
         body: Vec<IrStmt>,
     },
+    /// In a function that returns an array this is the name of one: a list, which goes to the
+    /// caller, or a parameter, of which the caller gets a copy.
     Return(IrExpr),
     /// `result <len>` — declare the length of an array return (SPEC-array-return §2.4).
     ///
@@ -556,6 +558,18 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
                 IrListTo::Let { .. } => out.push(name.as_str()),
                 IrListTo::Assign => {}
             },
+            // A list that a function gave. Whatever else is received is no array.
+            IrStmt::TryCall { dest, ty, .. } => match dest {
+                IrTryDest::Let { name, .. } => {
+                    if matches!(ty, IrType::Array(_)) {
+                        out.push(name.as_str());
+                    }
+                }
+                IrTryDest::Assign(_)
+                | IrTryDest::AssignOut(_)
+                | IrTryDest::Return
+                | IrTryDest::Nothing => {}
+            },
             IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
                 out.extend(lists(body))
             }
@@ -565,7 +579,6 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
-            | IrStmt::TryCall { .. }
             | IrStmt::CallMany { .. }
             | IrStmt::Return(_)
             | IrStmt::ReturnMany(_)
@@ -576,10 +589,60 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
     out
 }
 
+impl IrFunction {
+    /// Of the two ways to return an array, is this the one that declares a length with
+    /// `result <n>` and writes the elements? The other ends every path with a `return`.
+    pub fn fills_result(&self) -> bool {
+        self.body.iter().any(|s| matches!(s, IrStmt::ResultLen(_)))
+    }
+}
+
+/// The functions whose array is a LIST, handed to the caller (SPEC-module-lists §2.3): every one
+/// but an export that fills the host's buffer in place and that nothing in the module calls.
+///
+/// A backend owes such a function's caller a list of its own, even when the function returns its
+/// parameter.
+pub fn list_makers(module: &IrModule) -> BTreeSet<&str> {
+    fn received<'a>(body: &'a [IrStmt], out: &mut BTreeSet<&'a str>) {
+        for s in body {
+            match s {
+                IrStmt::TryCall { callee, ty, .. } => {
+                    if matches!(ty, IrType::Array(_)) {
+                        out.insert(callee);
+                    }
+                }
+                IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
+                    received(body, out)
+                }
+                IrStmt::NewList { .. }
+                | IrStmt::SetElem { .. }
+                | IrStmt::ResultLen(_)
+                | IrStmt::ResultSet { .. }
+                | IrStmt::Let { .. }
+                | IrStmt::Assign { .. }
+                | IrStmt::AssignOut { .. }
+                | IrStmt::CallMany { .. }
+                | IrStmt::Return(_)
+                | IrStmt::ReturnMany(_)
+                | IrStmt::ReturnNothing
+                | IrStmt::Fail(_) => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for f in &module.functions {
+        received(&f.body, &mut out);
+        if matches!(f.ret, IrType::Array(_)) && !(f.exported && f.fills_result()) {
+            out.insert(&f.name);
+        }
+    }
+    out
+}
+
 /// Can this module answer `ML_ST_OUT_OF_MEMORY`? Exactly when it makes a list. Both bindings and
 /// the backend ask, so what declares the status and what can return it are one answer.
 pub fn module_can_run_out_of_memory(module: &IrModule) -> bool {
-    module.functions.iter().any(|f| !lists(&f.body).is_empty())
+    !list_makers(module).is_empty() || module.functions.iter().any(|f| !lists(&f.body).is_empty())
 }
 
 /// The first non-ASCII string literal sitting somewhere its bytes are INSPECTED rather than

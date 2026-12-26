@@ -342,15 +342,51 @@ export fn array(xs: [i32], how: i32, n: i32) -> [i32]! {
   if how == 3 { result[0] = a[n] }
 }
 
+// Lists that leave the function that made them.
+fn hands(xs: [i32], n: i32) -> [i32]! {
+  let a = [n; 50]
+  for i in 0..2 { let b = a if n < 0 { fail BAD } if n == 1 { return xs } }
+  return a
+}
+fn fills(how: i32, n: i32) -> [i32]! {
+  let a = [how; n]
+  result n
+  for i in 0..n { let b = a result[i] = b[i] }
+  if how == 5 { result[n] = 1 }
+  if how == 6 { result[0] = 2147483647 + n }
+}
+fn huge() -> [f64]! { let a = [1; 50] result 2147483647 }
+export fn gives(xs: [i32], how: i32, n: i32) -> [i32]! {
+  let mut kept = try hands(xs, n)
+  for i in 0..3 {
+    let b = try hands(kept, 1)
+    if how == 1 { return kept }
+    if how == 2 { return xs }
+    if how == 3 { return try hands(b, n) }
+    if how == 4 { return try hands(b, -1) }
+    if how >= 5 && how <= 7 { return try fills(how, n) }
+    if how == 8 { let c = try huge() }
+    if how == 9 { kept = try hands(xs, -1) }
+    if how == 10 { kept = [kept[n]; n] }
+    kept = try hands(b, n)
+  }
+  return kept
+}
+
 // One call that makes many lists. If a pass kept its memory, the last one would find none.
 export fn passes(xs: [i32], count: i32, n: i32) -> i32! {
   let mut a = [0; n]
   for i in 0..count {
     let b = [i; n]
     a = b
-    a = [i + 1; n]
+    a = try grown(b, i)
   }
   return a[n - 1]
+}
+fn grown(xs: [i32], i: i32) -> [i32]! {
+  let ys = xs
+  result len(ys)
+  result[len(ys) - 1] = i + 1
 }
 export fn takes(xs: [i32], how: i32, n: i32) -> i32! {
   let a = [1; 1000]
@@ -468,6 +504,7 @@ fn the_child_measures_the_memory() {
     let text: Text = sym(&m, "text");
     type Array = extern "C" fn(*const i32, i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
     let array: Array = sym(&m, "array");
+    let gives: Array = sym(&m, "gives");
 
     // The largest request below is 16 GB. What a test machine has must not decide the answer.
     limit_this_process(256 << 20);
@@ -565,6 +602,37 @@ fn the_child_measures_the_memory() {
                 assert_eq!((buf, needed), ([-1; 60], 50));
             }
         });
+    }
+
+    // A list that is returned: moved, copied from a parameter, handed on, or lost on the way.
+    for (how, status, len) in [
+        (0, 0, 50),
+        (1, 0, 50),
+        (2, 0, 3),
+        (3, 0, 50),
+        (4, BAD, 0),
+        (5, OUT_OF_RANGE, 0),
+        (6, OVERFLOW, 0),
+        (7, 0, 50),
+        (8, OUT_OF_MEMORY, 0),
+        (9, BAD, 0),
+        (10, OUT_OF_RANGE, 0),
+    ] {
+        for cap in [60, 0, 2] {
+            steady(&format!("gives {how}, {cap}"), &mut || {
+                let (mut buf, mut needed) = ([-1i32; 60], -777);
+                let got = gives(p, n, how, 50, buf.as_mut_ptr(), cap, &mut needed);
+                if status != 0 {
+                    assert_eq!((got, needed), (status, -777), "gives {how}");
+                    assert_eq!(buf, [-1; 60]);
+                } else if cap < len {
+                    assert_eq!((got, needed), (TOO_SMALL, len), "gives {how}");
+                    assert_eq!(buf, [-1; 60]);
+                } else {
+                    assert_eq!((got, needed), (0, len), "gives {how}");
+                }
+            });
+        }
     }
 
     // D, one call: 300 passes over lists of 8 MB are 7 GB if any of them stays, and the limit

@@ -175,7 +175,10 @@ fn a_statement_call_needs_a_function_without_a_result() {
     let msg = refusal(&body("string!", "try text(x) return s"));
     says(&msg, &["'text' returns text", "`return try text(…)`"]);
     let msg = refusal(&body("i32!", "try listed(x) return x"));
-    says(&msg, &["'listed' returns an array"]);
+    says(
+        &msg,
+        &["'listed' returns [i32]", "`let value = try listed(…)`"],
+    );
 }
 
 #[test]
@@ -283,6 +286,7 @@ fn a_return_says_what_the_declaration_says() {
         ("return try pair(x)", "-> (a: i32, b: i32)!"),
         ("return pair_sure(x)", "-> (a: i32, b: i32)!"),
         ("return (x, true)", "-> (name: i32, name: bool)!"),
+        ("return xs", "-> [i32]!"),
     ] {
         let msg = refusal(&checker(given));
         says(
@@ -294,10 +298,6 @@ fn a_return_says_what_the_declaration_says() {
             ],
         );
     }
-    // An internal function cannot return an array, so that is not offered.
-    let msg = refusal(&checker("return xs"));
-    says(&msg, &["'own' has no result", "`return` alone"]);
-    assert!(!msg.contains("[i32]"), "{msg}");
 
     for (ret, wants) in [
         ("i32!", "returns i32"),

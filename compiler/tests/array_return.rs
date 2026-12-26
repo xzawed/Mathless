@@ -125,17 +125,6 @@ fn an_array_return_without_the_bang_is_refused() {
     );
 }
 
-/// §2.3 — same reason `-> T!` and `-> string!` are export-only.
-#[test]
-fn an_internal_fn_may_not_return_an_array() {
-    refused(
-        "internal fn -> [i32]!",
-        "fn f(n: i32) -> [i32]! { result n }\n\
-         export fn g(n: i32) -> i32 { return n }",
-        "export",
-    );
-}
-
 /// §2.4 — without a declared length there is no capacity check, so there is nothing to write
 /// into safely.
 #[test]
@@ -224,9 +213,10 @@ fn failing_after_the_result_statement_is_refused() {
     );
 }
 
-/// §2.4 — the value IS the host's buffer, so there is no `return <value>` to give. Typeck did
-/// not refuse it: after `result`, returning an array parameter type-checked and the backend
-/// panicked on an `unreachable!` that assumed typeck had (§9-76, found by Grok verify).
+/// §2.4 — after `result n` the value IS the host's buffer, so there is no `return <value>` to
+/// give. Typeck did not refuse it: returning an array parameter there type-checked and the
+/// backend panicked on an `unreachable!` that assumed typeck had (§9-76, found by Grok verify).
+/// (Without a `result` it is the other way to return one: `list_returns.rs`.)
 #[test]
 fn returning_a_value_from_an_array_function_is_refused() {
     refused(
@@ -656,24 +646,5 @@ fn a_gap_in_the_conditions_is_caught_for_a_scalar_and_not_for_an_array() {
         "the array half must still compile — if this starts failing, per-index coverage has \
          become checkable and SPEC-array-return DP-R4 plus the note in section 5.2 are now \
          wrong, which is a bigger change than this test",
-    );
-}
-
-/// **An array-returning function cannot be `try`-called** — its elements go into the host's
-/// buffer, and a call from inside the module has none to give. `-> string!` is refused for
-/// the same reason (DP-F7); the array return was accepted here and failed in the generated
-/// crate with E0061 instead (the 2026-09-26 §7 sweep).
-#[test]
-fn an_array_returning_function_cannot_be_try_called() {
-    refused(
-        "try-call an array return",
-        "export fn g(n: i32) -> [i32]! {\n\
-         \x20 result n\n\
-         }\n\
-         export fn f(n: i32) -> i32! {\n\
-         \x20 let x = try g(n)\n\
-         \x20 return 1\n\
-         }",
-        "returns an array",
     );
 }

@@ -463,6 +463,11 @@ fn fold_block(
                 fold_expr(index, literal);
                 fold_expr(value, literal);
             }
+            Stmt::SetElem { name, index, value } => {
+                assigns(name)?;
+                fold_expr(index, literal);
+                fold_expr(value, literal);
+            }
             Stmt::TryCall { dest, args, .. } => {
                 match dest {
                     ast::TryDest::Let { name, .. } => hides(name)?,
@@ -517,6 +522,10 @@ fn fold_expr(e: &mut Expr, literal: &HashMap<&str, Expr>) {
             fold_expr(rhs, literal);
         }
         Expr::Index { index, .. } => fold_expr(index, literal),
+        Expr::NewList { value, length } => {
+            fold_expr(value, literal);
+            fold_expr(length, literal);
+        }
     }
 }
 
@@ -730,6 +739,10 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
             }
             // The base of an index is a name, so only the index itself can hold a call.
             Expr::Index { index, .. } => expr(index, out),
+            Expr::NewList { value, length } => {
+                expr(value, out);
+                expr(length, out);
+            }
             Expr::Number(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => {}
         }
     }
@@ -747,7 +760,7 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
             // A call can hide in any of these, and this walker is what the recursion check
             // reads. Missing one would let `result[r(i)] = 1` recurse without being seen.
             Stmt::ResultLen(e) => expr(e, out),
-            Stmt::ResultSet { index, value } => {
+            Stmt::ResultSet { index, value } | Stmt::SetElem { index, value, .. } => {
                 expr(index, out);
                 expr(value, out);
             }
@@ -1108,6 +1121,17 @@ fn check_function(
     // because this is the same shape as the out-param pass above: a walk over the finished
     // body asking one question.
     if !f.fallible {
+        // The memory a list needs may not be there, and that too is a status. Asked before the
+        // index: whoever is told of the list is told what is new in this body.
+        if let Some(list) = crate::ir::lists(&body).first() {
+            return Err(TypeError::new(format!(
+                "function '{}' makes the list '{list}', so it can fail — declare it `-> {}!`. \
+                 There may be no memory for a list, which is reported as a reserved negative \
+                 status, and D17 only gives a function a status when its signature says `!`",
+                f.name,
+                spelled(&f.name, sigs)
+            )));
+        }
         if let Some(array) = first_index(&body) {
             return Err(TypeError::new(format!(
                 "function '{}' indexes '{array}', so it can fail — declare it `-> {}!`. An \
@@ -1196,7 +1220,10 @@ fn check_outs_assigned<'a>(
             // Neither assigns a declared `out`, and neither leaves the function, so the
             // walk simply continues past them. They are named rather than wildcarded so that
             // a future statement which CAN complete a return path has to answer here.
-            IrStmt::ResultLen(_) | IrStmt::ResultSet { .. } => {}
+            IrStmt::ResultLen(_)
+            | IrStmt::ResultSet { .. }
+            | IrStmt::NewList { .. }
+            | IrStmt::SetElem { .. } => {}
             // The last three are only in internal functions, and those have no `out`.
             IrStmt::Return(_)
             | IrStmt::ReturnNothing
@@ -1671,14 +1698,13 @@ fn refuse_no_value(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), TypeErr
     if sig.ret == IrType::Str {
         return Err(text_is_a_piece(callee, fname, sigs));
     }
-    // The same for an ARRAY return: its elements go into the host's buffer too (Q12), and a
-    // module function has no array local for them. Accepted until 2026-09-26, it failed in
-    // the generated crate with E0061 instead.
+    // The same for an ARRAY return: its elements go into the host's buffer too (Q12). Accepted
+    // until 2026-09-26, it failed in the generated crate with E0061 instead.
     if matches!(sig.ret, IrType::Array(_)) {
         return Err(TypeError::new(format!(
             "function '{fname}': '{callee}' returns an array (`-> [T]!`), which cannot be \
-             `try`-called — its elements go into the host's buffer, and a module function has \
-             no array local for the result to land in"
+             `try`-called — its elements go into the host's buffer, and a call from inside the \
+             module has none to give"
         )));
     }
     Ok(())
@@ -1778,7 +1804,8 @@ fn check_text(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         | Expr::Unary { .. }
         | Expr::Cast { .. }
         | Expr::Binary { .. }
-        | Expr::Index { .. } => check_expr(e, scope, fname, sigs),
+        | Expr::Index { .. }
+        | Expr::NewList { .. } => check_expr(e, scope, fname, sigs),
     }
 }
 
@@ -2096,6 +2123,7 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
                 | ast::Stmt::For { body, .. } => body,
                 ast::Stmt::ResultLen(_)
                 | ast::Stmt::ResultSet { .. }
+                | ast::Stmt::SetElem { .. }
                 | ast::Stmt::Return(_)
                 | ast::Stmt::ReturnNothing
                 | ast::Stmt::Fail(_)
@@ -2164,6 +2192,7 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
             | ast::Stmt::While { body, .. }
             | ast::Stmt::For { body, .. } => writes_before(body, body.len()),
             ast::Stmt::ResultLen(_)
+            | ast::Stmt::SetElem { .. }
             | ast::Stmt::Return(_)
             | ast::Stmt::ReturnNothing
             | ast::Stmt::Fail(_)
@@ -2194,6 +2223,7 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
             | ast::Stmt::For { body, .. } => fails_after(body),
             ast::Stmt::ResultLen(_)
             | ast::Stmt::ResultSet { .. }
+            | ast::Stmt::SetElem { .. }
             | ast::Stmt::Return(_)
             | ast::Stmt::ReturnNothing
             | ast::Stmt::ReturnMany(_)
@@ -2250,31 +2280,22 @@ fn check_stmt(
         // `result[i] = v` — write one element.
         Stmt::ResultSet { index, value } => {
             let IrType::Array(elem) = ret else {
+                // Anywhere else `result` is an ordinary name (DP-R7), and so may be a list's.
+                if scope.contains_key(RESULT) {
+                    return check_set_elem(RESULT, index, value, scope, fname, sigs);
+                }
                 return Err(TypeError::new(format!(
                     "function '{fname}': `{RESULT}` is the array this function returns, so it \
                      only exists in a function declared `-> [T]!`. This one returns {}",
                     spelled(fname, sigs)
                 )));
             };
-            let index = check_expr(index, scope, fname, sigs)?;
-            if index.ty != IrType::I32 {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': an array index must be i32, found {} — there is no \
-                     implicit conversion (write `{} as i32` if that is what you mean)",
-                    index.ty, index.ty
-                )));
-            }
-            reject_negative_index(&index, fname)?;
-            let value = check_expr(value, scope, fname, sigs)?;
-            let want = elem.scalar();
-            if value.ty != want {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': `{RESULT}` has elements of type {want}, but this \
-                     writes {}. There is no implicit conversion",
-                    value.ty
-                )));
-            }
+            let array = format!("`{RESULT}`");
+            let (index, value) = check_element(&array, elem, index, value, scope, fname, sigs)?;
             Ok(IrStmt::ResultSet { index, value })
+        }
+        Stmt::SetElem { name, index, value } => {
+            check_set_elem(name, index, value, scope, fname, sigs)
         }
         Stmt::If { cond, body } => {
             let cond = check_expr(cond, scope, fname, sigs)?;
@@ -2356,7 +2377,8 @@ fn check_stmt(
                 | Expr::Unary { .. }
                 | Expr::Cast { .. }
                 | Expr::Binary { .. }
-                | Expr::Index { .. } => None,
+                | Expr::Index { .. }
+                | Expr::NewList { .. } => None,
             };
             let e = core::slice::from_ref(e);
             Err(returns_from_a_check(e, called, scope, fname, sigs))
@@ -2479,13 +2501,27 @@ fn check_stmt(
                     )))
                 }
             }
-            let value = check_expr(value, scope, fname, sigs)?;
-            if value.ty != ty {
+            let value = check_bound(value, scope, fname, sigs)?;
+            let found = match &value {
+                Bound::List(elem, _) => IrType::Array(*elem),
+                Bound::Value(e) => e.ty,
+            };
+            if found != ty {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': cannot assign {} to '{name}' of type {ty} — type mismatch",
-                    value.ty
+                    "function '{fname}': cannot assign {found} to '{name}' of type {ty} — type mismatch"
                 )));
             }
+            let value = match value {
+                Bound::Value(value) => value,
+                Bound::List(elem, from) => {
+                    return Ok(IrStmt::NewList {
+                        name: name.clone(),
+                        to: IrListTo::Assign,
+                        elem,
+                        from,
+                    })
+                }
+            };
             // An out-param assignment writes THROUGH a pointer, so it gets its own IR
             // statement — codegen must not be able to emit a plain `name = …` for it.
             Ok(if binding == Binding::OutParam {
@@ -2517,29 +2553,35 @@ fn check_stmt(
             mutable,
         } => {
             // Check the RHS in the CURRENT scope first, so `let x = x` is use-before-def.
-            let value = check_expr(value, scope, fname, sigs)?;
+            let value = match check_bound(value, scope, fname, sigs)? {
+                Bound::Value(value) => value,
+                Bound::List(elem, from) => {
+                    check_local_name(name, scope, ret, fname, fallible)?;
+                    let binding = if *mutable {
+                        Binding::LetMut
+                    } else {
+                        Binding::Let
+                    };
+                    scope.insert(name.clone(), (IrType::Array(elem), binding));
+                    return Ok(IrStmt::NewList {
+                        name: name.clone(),
+                        to: IrListTo::Let { mutable: *mutable },
+                        elem,
+                        from,
+                    });
+                }
+            };
             // A string may be a parameter or a `-> string!` return (SPEC-string-return), but
-            // not a local: with no allocator there is nowhere for one to live. A parameter is
-            // borrowed for the call and a return is copied straight into the host's buffer;
-            // a local is the one position with no owner, so it stays rejected.
+            // not a local. A parameter is borrowed for the call and a return is copied straight
+            // into the host's buffer; who would own a local, no slice has decided.
             if value.ty == IrType::Str {
                 return Err(TypeError::new(format!(
                     "function '{fname}': local '{name}' would be a `string`, which is not \
-                     supported — a string can be a parameter or what a function returns, but \
-                     there is nowhere for a local to live (the module has no allocator). \
+                     supported — a string can be a parameter or what a function returns, and a \
+                     list holds i32, f64 or bool. \
                      Compare it in place, or write the whole text in the `return`, where `+` \
                      joins any number of pieces — a piece needed in several places can be a \
                      function of its own, `fn … -> string`"
-                )));
-            }
-            // An array is a parameter only (SPEC-array-input §2.1): it arrives as a pointer plus
-            // a length the compiler appends, and a local would carry the pointer without the
-            // length — indexing it, `len` and passing it on all failed in the generated crate.
-            if matches!(value.ty, IrType::Array(_)) {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': local '{name}' would be an array, which is not \
-                     supported — an array is a borrowed parameter, and its length travels as a \
-                     companion only the parameter has. Use the parameter directly"
                 )));
             }
             check_local_name(name, scope, ret, fname, fallible)?;
@@ -2561,6 +2603,132 @@ fn check_stmt(
             })
         }
     }
+}
+
+/// What stands to the right of `let x =` or `x =`.
+enum Bound {
+    /// A list of its own: `[value; length]`, or the elements of the array that is named.
+    List(IrArrayElem, IrListFrom),
+    Value(IrExpr),
+}
+
+fn check_bound(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<Bound, TypeError> {
+    if let Expr::NewList { value, length } = e {
+        let value = check_expr(value, scope, fname, sigs)?;
+        let elem = match value.ty {
+            IrType::F64 => IrArrayElem::F64,
+            IrType::Bool => IrArrayElem::Bool,
+            IrType::I32 => IrArrayElem::I32,
+            IrType::Str | IrType::Array(_) | IrType::Several | IrType::Nothing => {
+                return Err(TypeError::new(format!(
+                    "function '{fname}': a list holds i32, f64 or bool, and this value is {}",
+                    value.ty
+                )));
+            }
+        };
+        let length = check_expr(length, scope, fname, sigs)?;
+        if length.ty != IrType::I32 {
+            return Err(TypeError::new(format!(
+                "function '{fname}': the length of a list must be i32, found {} — it is a count \
+                 of elements, and there is no implicit conversion",
+                length.ty
+            )));
+        }
+        return Ok(Bound::List(elem, IrListFrom::Fill { value, length }));
+    }
+    let value = check_expr(e, scope, fname, sigs)?;
+    let IrType::Array(elem) = value.ty else {
+        return Ok(Bound::Value(value));
+    };
+    let IrExprKind::Var(array) = value.kind else {
+        unreachable!("no expression but a name is an array: {:?}", value.kind);
+    };
+    Ok(Bound::List(elem, IrListFrom::Copy(array)))
+}
+
+/// `<name>[<index>] = <value>` (SPEC-module-lists §2.2).
+fn check_set_elem(
+    name: &str,
+    index: &Expr,
+    value: &Expr,
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<IrStmt, TypeError> {
+    let refuse = |why: String| Err(TypeError::new(format!("function '{fname}': {why}")));
+    let Some(&(ty, binding)) = scope.get(name) else {
+        return refuse(format!(
+            "unknown name '{name}' — an element is written into a list, which is made with \
+             `let mut {name} = [value; length]`"
+        ));
+    };
+    if ty == IrType::Str {
+        return refuse(format!(
+            "'{name}' is a string, and its bytes cannot be changed — `[ ] =` writes an element of \
+             a list"
+        ));
+    }
+    let IrType::Array(elem) = ty else {
+        return refuse(format!(
+            "'{name}' is {ty}, not a list — `[ ] =` writes an element of a list"
+        ));
+    };
+    match binding {
+        Binding::LetMut => {}
+        Binding::Let => {
+            return refuse(format!(
+                "the list '{name}' is immutable — declare it `let mut {name} = …` to write its \
+                 elements"
+            ))
+        }
+        Binding::Param => {
+            let copy = if name == "left" { "mine" } else { "left" };
+            return refuse(format!(
+                "'{name}' is an array parameter, which is READ-ONLY — it is borrowed for the call \
+                 (D16). Copy it and write into the copy: `let mut {copy} = {name}`, then \
+                 `{copy}[…] = …`"
+            ));
+        }
+        Binding::OutParam | Binding::Loop => unreachable!("neither is ever an array"),
+    }
+    let (index, value) =
+        check_element(&format!("'{name}'"), elem, index, value, scope, fname, sigs)?;
+    Ok(IrStmt::SetElem {
+        name: name.to_string(),
+        index,
+        value,
+    })
+}
+
+/// The index and the value of a write into `array`, which has elements of type `elem`.
+fn check_element(
+    array: &str,
+    elem: IrArrayElem,
+    index: &Expr,
+    value: &Expr,
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<(IrExpr, IrExpr), TypeError> {
+    let index = check_expr(index, scope, fname, sigs)?;
+    if index.ty != IrType::I32 {
+        return Err(TypeError::new(format!(
+            "function '{fname}': an array index must be i32, found {} — there is no \
+             implicit conversion (write `{} as i32` if that is what you mean)",
+            index.ty, index.ty
+        )));
+    }
+    reject_negative_index(&index, fname)?;
+    let value = check_expr(value, scope, fname, sigs)?;
+    let want = elem.scalar();
+    if value.ty != want {
+        return Err(TypeError::new(format!(
+            "function '{fname}': {array} has elements of type {want}, but this \
+             writes {}. There is no implicit conversion",
+            value.ty
+        )));
+    }
+    Ok((index, value))
 }
 
 /// Everything a new local's NAME owes, for all three forms that bind one: `let`, `let … = try`
@@ -2685,7 +2853,9 @@ fn reject_owned_local_name(
     let Some(array) = name.strip_suffix("_len") else {
         return Ok(());
     };
-    if !matches!(scope.get(array), Some((IrType::Array(_), _))) {
+    // A list's length has no such name: it belongs to the compiler's own (SPEC-module-lists,
+    // acceptance K).
+    if !matches!(scope.get(array), Some((IrType::Array(_), Binding::Param))) {
         return Ok(());
     }
     Err(TypeError::new(format!(
@@ -2748,7 +2918,7 @@ fn flatten_concat(e: IrExpr) -> IrExpr {
 ///
 /// A built string exists only while it is being written into the caller's buffer, so it may
 /// appear in exactly one place: the `return` of a `-> string!` function (DP-K3). Everywhere
-/// else it would need somewhere to live, and the module has no allocator.
+/// else it would need somewhere to live, and no text has one.
 ///
 /// **Exhaustive `match`, not a `matches!` list.** This is the worst place in the crate to
 /// answer a question by omission: a new string-producing kind that falls through reads as
@@ -2903,8 +3073,8 @@ fn is_span(e: &IrExpr) -> bool {
 fn reject_built_string(e: &IrExpr, fname: &str, position: &str) -> Result<(), TypeError> {
     if is_built_string(e) {
         return Err(TypeError::new(format!(
-            "function '{fname}': a built string cannot be used {position} — the module has no \
-             allocator, so a concatenation or `i32 as string` exists only while it is written \
+            "function '{fname}': a built string cannot be used {position} — a concatenation or \
+             `i32 as string` exists only while it is written \
              into the caller's buffer, which happens at `return`"
         )));
     }
@@ -3003,7 +3173,7 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             let IrType::Array(elem) = *ty else {
                 return Err(TypeError::new(format!(
                     "function '{fname}': '{name}' is {ty}, not an array — only an array \
-                     parameter can be indexed"
+                     can be indexed"
                 )));
             };
             let index = check_expr(index, scope, fname, sigs)?;
@@ -3023,6 +3193,12 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 },
             })
         }
+        // Everything to the right of `let xs =` or `xs =` is `check_bound`'s, so one that gets
+        // here is a part of something else.
+        Expr::NewList { .. } => Err(TypeError::new(format!(
+            "function '{fname}': a new list `[value; length]` stands alone after `let xs =` or \
+             `xs =` — give it a name first, and use the name here"
+        ))),
         Expr::Call { name, args } if name == LEN_BUILTIN => {
             // Polymorphic in the element type, so it cannot be a `Sig`; intercepted here.
             if args.len() != 1 {
@@ -3046,15 +3222,13 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             }
             if !matches!(arg.ty, IrType::Array(_)) {
                 return Err(TypeError::new(format!(
-                    "function '{fname}': `{LEN_BUILTIN}` takes an array, found {} — it reads \
-                     the length the host passed alongside the pointer",
+                    "function '{fname}': `{LEN_BUILTIN}` takes an array, found {} — it counts \
+                     the elements",
                     arg.ty
                 )));
             }
             let IrExprKind::Var(array) = arg.kind else {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': `{LEN_BUILTIN}` takes an array PARAMETER by name"
-                )));
+                unreachable!("no expression but a name is an array: {:?}", arg.kind);
             };
             Ok(IrExpr {
                 ty: IrType::I32,

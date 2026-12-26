@@ -114,6 +114,46 @@ export fn window_sums(xs: [i32], width: i32) -> [i32]! {
 }
 ```
 
+**함수 안에서 쓸 목록은 `[값; 길이]`로 만든다**(SPEC-module-lists). 모든 원소가 그 값으로 시작하고, `let mut` 목록의 원소는 `xs[i] = v`로 고친다:
+
+```mls
+error BAD_ITEM = 1
+error SOLD_OUT = 2
+
+export fn left_after(stock: [i32], items: [i32], wanted: [i32]) -> [i32]! {
+  let mut left = stock
+  for r in 0..len(items) {
+    let item = items[r]
+    if item < 0 || item >= len(left) { fail BAD_ITEM }
+    if left[item] < wanted[r] { fail SOLD_OUT }
+    left[item] = left[item] - wanted[r]
+  }
+  result len(left)
+  for i in 0..len(left) { result[i] = left[i] }
+}
+
+export fn different_items(items: [i32], kinds: i32) -> i32! {
+  let mut seen = [false; kinds]
+  let mut count = 0
+  for r in 0..len(items) {
+    let item = items[r]
+    if item < 0 || item >= kinds { fail BAD_ITEM }
+    if !seen[item] { count = count + 1 }
+    seen[item] = true
+  }
+  return count
+}
+```
+
+- 값은 `i32` · `f64` · `bool`이고 길이는 아무 `i32` 식이다. 길이가 음수면 빈 목록이다. 길이는 나중에 바뀌지 않고, 원소를 나열하는 `[1, 2, 3]`은 없다.
+- **`[값; 길이]`는 `let xs =` · `let mut xs =` · `xs =`의 오른쪽 전체에만 선다.** 인자로 넘기거나 `len`을 재려면 먼저 이름을 붙인다.
+- **배열을 `=`로 받으면 복사다**: `let mut left = stock`. 그 뒤 하나를 고쳐도 다른 하나는 그대로다. 원소 수만큼 일하므로 반복문 안에서는 조심한다.
+- 읽기 `xs[i]` · `len(xs)` · 배열 파라미터에 넘기기는 파라미터와 같다. 받은 함수는 읽기만 한다. 배열 **파라미터**의 원소는 고칠 수 없다 — 복사한 목록을 고친다.
+- `xs[i] = v`는 `i`를 계산하고, 범위를 보고, 그다음 `v`를 계산한다. 범위 밖은 `-2`다.
+- **목록을 만들거나 복사하는 함수는 `!`여야 한다.** 메모리가 없으면 `-4`(`ML_ST_OUT_OF_MEMORY`)로 끝난다. 호스트가 준 수를 길이로 쓰면 먼저 `fail`로 막는다.
+- 목록은 만든 블록이 끝날 때 사라진다. 반복문 안에서 만들면 바퀴마다 새것이다. 해제하는 문장은 없다.
+- 목록을 통째로 돌려주는 `return xs`는 아직 없다. 위 `left_after`처럼 `result n`을 적고 옮긴다.
+
 **검사만 하는 내부 함수는 결과를 적지 않는다**(SPEC-check-functions). `!`를 매개변수 바로 뒤에 붙이고, 부를 때는 `try`로 한 줄을 쓴다:
 
 ```mls
@@ -238,8 +278,8 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 ### 구현된 것
 
 - 타입: `f64`, `bool`, `i32`, `string`, 그리고 **배열** `[f64]`·`[i32]`·`[bool]`.
-  `string`은 **파라미터**와 **반환** 둘 다 되고(지역 변수는 아직 안 된다 — 모듈에
-  할당자가 없다), 배열은 **입력**(빌린 포인터)과 **반환**(`-> [T]!`, Q12) 둘 다 된다. 각각의
+  `string`은 **파라미터**와 **반환** 둘 다 되고(지역 변수는 아직 안 된다),
+  배열은 **입력**(빌린 포인터)과 **반환**(`-> [T]!`, Q12), 그리고 함수 안의 **목록**이 된다. 각각의
   계약은 아래 해당 항목에 있다.
   > *(2026-09-22 정정: 이 줄이 `string`을 **파라미터 자리에만** 쓸 수 있는 것으로 적고 배열을
   > 아예 빠뜨리고 있었다. 같은 문서 아래가 `-> string!` 반환과 `-> [T]!` 반환을 둘 다 적는다.
@@ -405,7 +445,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   C를 남긴 이유는 D19의 **C-emit 백엔드 슬롯**이며, Pascal을 뺀 이유는 Delphi가 **바인딩 대상이지
   codegen 대상이 아니기** 때문이다
 - **문자열 입력** `export fn f(code: string) -> f64` — 입력은 **파라미터**로만 받는다(내부 `fn`의
-  파라미터도 된다). **지역 변수는 거부한다** — 그 문자열이 살 곳이 없다(모듈에 할당자가 없다).
+  파라미터도 된다). **지역 변수는 거부한다** — 그 문자열이 살 곳을 아직 정하지 않았다.
   **`out`도 거부한다** — 돌려주는 길은 아래 **문자열 반환** 하나이고(호스트에게는 `-> string!`, Q12),
   한 함수가 돌려주는 문자열은 하나다. `export fn`의 `!` 없는 `-> string`은 거부한다.
   ABI는 **NUL 종료 `const char*`**(Delphi `PAnsiChar`), 호출 동안 **빌린다**(D16 (1)).
@@ -423,8 +463,8 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   한 번 물어보고 다시 부른다 — **항상 2회에 수렴한다**(SPEC-string-return). 내부 `fn`의 `-> string`은
   이 버퍼를 직접 받지 않는다: 부른 `export`의 버퍼에 이어 쓴다(SPEC-text-functions)
 - **배열 입력** `export fn total(xs: [i32]) -> i32!` — 입력은 **파라미터**로만 받고(내부 `fn`의
-  파라미터도 된다) **읽기 전용**이며, 원소는 **스칼라만**(`[i32]`·`[f64]`·`[bool]`). 지역·리터럴·중첩·`out`은
-  거부하고, 받은 배열을 `return xs`로 그대로 돌려주는 것도 거부한다. 돌려주는 길은 아래 **배열 반환**
+  파라미터도 된다) **읽기 전용**이며, 원소는 **스칼라만**(`[i32]`·`[f64]`·`[bool]`). 리터럴·중첩·`out`은
+  거부하고, 고치려면 `=`로 복사한다(위의 목록). 받은 배열을 `return xs`로 그대로 돌려주는 것도 거부한다. 돌려주는 길은 아래 **배열 반환**
   하나다(`export fn`의 `-> [T]!`).
   ABI는 **빌린 포인터 + 컴파일러가 붙이는 길이**다: 표면 파라미터 하나가 C 파라미터 **둘**이 되고
   (`const int32_t* xs, int32_t xs_len`), 길이의 단위는 **원소 개수**다(문자열의 `ml_cap`은
@@ -453,7 +493,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 - **문자열 연결** `a + b` — 양변이 **둘 다 `string`**일 때만이다. `"x" + n`은 **거부**된다
   (암시적 변환 금지 규칙에 예외를 만들지 않는다 — DP-K1). 결과는 **호스트 버퍼에 직접 이어 쓰이며**
   중간 값이 없다. 그래서 쓸 수 있는 자리는 **문자열을 돌려주는 함수의 `return` 식뿐**이다 — 지역 변수에 담거나
-  인자로 넘길 수 없다(모듈에 할당자가 없다). 절단은 여전히 실패이고 버퍼는 무기록(SPEC-string-concat).
+  인자로 넘길 수 없다. 절단은 여전히 실패이고 버퍼는 무기록(SPEC-string-concat).
   전체가 2GB를 넘으면 `-3`이다
 - **`i32 as string`** — 십진 표기를 만든다. `i32::MIN`까지 정확하다(실측). **`f64 as string`·
   `bool as string`은 없다** — 소수는 아래 `fixed`가 만든다(DP-M1)
@@ -497,8 +537,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   배열의 `len(xs)`는 **원소 개수**이고 Q12의 `ml_needed`는 **NUL 포함**이라 서로 다른 수다 —
   `slices/SPEC-string-length.md` §2.1)
   (구현된 것: 입력 파라미터 · `==`/`!=` · `-> string!` 반환 · 내부 `fn`의 `-> string` · **연결** · **`i32 as string`** ·
-  **`byte_slice`**. 연결과 부분문자열은 `return` 자리에만 놓을 수 있고 이름을 붙일 수 없다 —
-  모듈에 할당자가 없다)
+  **`byte_slice`**. 연결과 부분문자열은 `return` 자리에만 놓을 수 있고 이름을 붙일 수 없다)
 - **비ASCII 리터럴을 비교하는 것** — `c == "승인"`은 거부된다. **반환은 된다**
   (`return "승인"`, 2026-09-14). 이유는 인코딩이다: 모듈은 소스의 UTF-8 바이트를 들고 있고,
   호스트가 같은 글자를 ANSI 코드 페이지로 보내면 **바이트가 다르다** — 비교는 status 0에 `false`가
@@ -516,8 +555,8 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 - `else`, `break`/`continue`, **원소 반복 `for v in xs`** · `..=` · 걸음, 비트 연산자
 - **호스트 함수 import**(현재는 모듈 export 단방향), 재귀
 - 다른 정수 폭 **`i64`**, **수학 내장 함수**(`pow`·`exp`·`ln`·`sqrt`·`abs`), **`min`/`max`**,
-  **지역 배열·배열 리터럴**(작업 배열) — 넷 다 우회는 된다(곱셈 루프 · 두 줄 내부 `fn` · 파라미터로
-  받기). `min`/`max`와 수학 함수는 키워드가 아니라 **아직 없는 내장 시그니처**다
+  **배열 리터럴** `[1, 2, 3]` — 넷 다 우회는 된다(곱셈 루프 · 두 줄 내부 `fn` · `[값; 길이]`와
+  원소마다의 대입). **목록을 돌려주는 내부 함수와 `return xs`**(SPEC-module-lists LS3). `min`/`max`와 수학 함수는 키워드가 아니라 **아직 없는 내장 시그니처**다
 - 복합 대입(`+= -= *=`) — `=`만 구현됨
 - `f64` 나머지(`%`는 i32 전용 — SPEC-i32-division DP-D4), `bool` 변환
 

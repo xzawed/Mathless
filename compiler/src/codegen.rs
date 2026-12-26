@@ -191,6 +191,7 @@ pub fn emit(module: &IrModule, module_name: &str) -> Result<String, CodegenError
     emit_rounding_helpers(module, &mut out);
     emit_fixed_helpers(module, &mut out);
     emit_grouped_helpers(module, &mut out);
+    emit_list_runtime(module, &mut out);
 
     // SPEC-helper-check-propagation: a helper a fallible body executes and that can overflow
     // gets a checked copy, and only the bodies somebody calls are emitted (DP-P8).
@@ -309,6 +310,7 @@ fn emit_checked_copy(
         checked,
         loop_free,
         waiting: 0,
+        lists: &lists(&f.body),
     };
     for s in &f.body {
         emit_stmt(s, 1, cx, out);
@@ -376,6 +378,7 @@ fn emit_text_writer(
         checked,
         loop_free,
         waiting: 0,
+        lists: &lists(&f.body),
     };
     for s in &f.body {
         emit_stmt(s, 1, cx, out);
@@ -455,6 +458,7 @@ fn emit_function(
         checked,
         loop_free,
         waiting: 0,
+        lists: &lists(&f.body),
     };
     for s in &f.body {
         emit_stmt(s, 1, cx, out);
@@ -626,22 +630,21 @@ fn rust_params(params: &[IrParam]) -> Vec<String> {
 /// A call site's arguments, in the shape `rust_params` declares: an array argument is two
 /// Rust arguments, the pointer and its `_len` companion (SPEC-array-input DP-A2).
 ///
-/// An array can only be a parameter — there are no array locals, literals or array-valued
-/// calls — so an array argument is always a `Var` naming one, and `<name>_len` is in scope.
+/// Only a name is an array — a parameter or a list — so an array argument is always a `Var`.
 fn emit_call_args(args: &[IrExpr], cx: Cx<'_>) -> String {
     let each: Vec<String> = args.iter().map(|a| emit_call_arg(a, cx)).collect();
     each.join(", ")
 }
 
 fn emit_call_arg(a: &IrExpr, cx: Cx<'_>) -> String {
-    let value = emit_expr(a, cx);
     if !matches!(a.ty, IrType::Array(_)) {
-        return value;
+        return emit_expr(a, cx);
     }
     let IrExprKind::Var(name) = &a.kind else {
-        unreachable!("an array argument that is not a parameter: {:?}", a.kind);
+        unreachable!("an array argument that is not a name: {:?}", a.kind);
     };
-    format!("{value}, {name}_len")
+    let (elements, len) = array_parts(name, cx);
+    format!("{elements}, {len}")
 }
 
 /// `[try] <callee>(<args>)` as one Rust expression whose value is the tuple of every result
@@ -774,6 +777,71 @@ struct Cx<'a> {
     /// `__held0` … `__held<n - 1>` are in scope. An array read that fails asks them first, so a
     /// real overflow before it still answers `-3` (`SPEC-module-lists` §2.5, DP-AC4).
     waiting: usize,
+    /// `ir::lists` of the body this stands in: which of its arrays are lists. [`array_parts`]
+    /// asks.
+    lists: &'a [&'a str],
+}
+
+/// The pointer to the elements of the array `name` and its length, as this body has them: the two
+/// parameters of [`rust_params`], or the two fields of an `MlList`.
+///
+/// Fields, and not a second variable called `<name>_len`: an author may well have one, holding
+/// something else (SPEC-module-lists, acceptance K).
+fn array_parts(name: &str, cx: Cx<'_>) -> (String, String) {
+    if cx.lists.contains(&name) {
+        (format!("{name}.ptr"), format!("{name}.len"))
+    } else {
+        (name.to_string(), format!("{name}_len"))
+    }
+}
+
+/// What a module that makes lists carries (SPEC-module-lists §2.4, DP-AC1).
+///
+/// The memory comes from the heap of the process and goes back in `drop`, which Rust runs on
+/// every way out of the block: its end, a `return`, and every status this back end returns from
+/// the middle of an expression. A back end without that has to write each of them out.
+///
+/// A list of no elements takes no memory. The elements are at most 16 GB, so the multiplication
+/// can only overflow where `usize` has 32 bits; it is checked for the day there is such a target.
+const LIST_RUNTIME: &str = r#"#[link(name = "kernel32")]
+extern "system" {
+    fn GetProcessHeap() -> *mut core::ffi::c_void;
+    fn HeapAlloc(heap: *mut core::ffi::c_void, flags: u32, bytes: usize) -> *mut core::ffi::c_void;
+    fn HeapFree(heap: *mut core::ffi::c_void, flags: u32, block: *mut core::ffi::c_void) -> i32;
+}
+struct MlList<T> { ptr: *mut T, len: i32 }
+impl<T: Copy> MlList<T> {
+    fn room(len: i32) -> Result<MlList<T>, i32> {
+        if len <= 0 { return Ok(MlList { ptr: core::ptr::null_mut(), len: 0 }); }
+        let bytes = match (len as usize).checked_mul(core::mem::size_of::<T>()) { Some(b) => b, None => return Err(OUT_OF_MEMORY) };
+        let ptr = unsafe { HeapAlloc(GetProcessHeap(), 0, bytes) } as *mut T;
+        if ptr.is_null() { return Err(OUT_OF_MEMORY); }
+        Ok(MlList { ptr, len })
+    }
+    fn fill(value: T, len: i32) -> Result<MlList<T>, i32> {
+        let list = MlList::<T>::room(len)?;
+        for i in 0..list.len as usize { unsafe { *list.ptr.add(i) = value; } }
+        Ok(list)
+    }
+    fn copy(from: *const T, len: i32) -> Result<MlList<T>, i32> {
+        let list = MlList::<T>::room(len)?;
+        for i in 0..list.len as usize { unsafe { *list.ptr.add(i) = *from.add(i); } }
+        Ok(list)
+    }
+}
+impl<T> Drop for MlList<T> {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() { unsafe { HeapFree(GetProcessHeap(), 0, self.ptr as *mut core::ffi::c_void); } }
+    }
+}
+
+"#;
+
+fn emit_list_runtime(module: &IrModule, out: &mut String) {
+    if module_can_run_out_of_memory(module) {
+        let status = crate::abi::ML_ST_OUT_OF_MEMORY.to_string();
+        out.push_str(&LIST_RUNTIME.replace("OUT_OF_MEMORY", &status));
+    }
 }
 
 fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
@@ -850,6 +918,47 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             let _ = writeln!(
                 out,
                 "{pad}    unsafe {{ *ml_buf.add(__i as usize) = {}; }}",
+                emit_expr(value, cx)
+            );
+            let _ = writeln!(out, "{pad}}}");
+        }
+        // Giving a name another list drops the one it had, after the new one is made: Rust's
+        // assignment is the contract. The arguments run left to right, as `IrListFrom` says.
+        IrStmt::NewList { name, to, from, .. } => {
+            let (make, args) = match from {
+                IrListFrom::Fill { value, length } => (
+                    "fill",
+                    format!("{}, {}", emit_expr(value, cx), emit_expr(length, cx)),
+                ),
+                IrListFrom::Copy(array) => {
+                    let (elements, len) = array_parts(array, cx);
+                    ("copy", format!("{elements}, {len}"))
+                }
+            };
+            let to = match to {
+                IrListTo::Let { mutable: true } => "let mut ",
+                IrListTo::Let { mutable: false } => "let ",
+                IrListTo::Assign => "",
+            };
+            let _ = writeln!(
+                out,
+                "{pad}{to}{name} = match MlList::{make}({args}) {{ Ok(__v) => __v, Err(__e) => {} }};",
+                abi.propagate()
+            );
+        }
+        // The order of `result[i] = v`: the index, its range, and only then the value.
+        IrStmt::SetElem { name, index, value } => {
+            let (elements, len) = array_parts(name, cx);
+            let _ = writeln!(out, "{pad}{{");
+            let _ = writeln!(out, "{pad}    let __i = {};", emit_expr(index, cx));
+            let _ = writeln!(
+                out,
+                "{pad}    if __i < 0 || __i >= {len} {{ {} }}",
+                out_of_range_bail(cx)
+            );
+            let _ = writeln!(
+                out,
+                "{pad}    unsafe {{ *{elements}.add(__i as usize) = {}; }}",
                 emit_expr(value, cx)
             );
             let _ = writeln!(out, "{pad}}}");
@@ -1334,6 +1443,22 @@ fn out_of_range_status(cx: Cx<'_>) -> String {
     )
 }
 
+/// How a body leaves when an element, read or written, is out of range.
+///
+/// Typeck has already proved the enclosing function is fallible, so `Plain` is unreachable from
+/// source. It is spelled out rather than `_` so that a new ABI has to decide what an out-of-range
+/// index means instead of inheriting an answer.
+fn out_of_range_bail(cx: Cx<'_>) -> String {
+    let status = out_of_range_status(cx);
+    match cx.abi {
+        RetAbi::Fallible => format!("return Err({status});"),
+        RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => format!("return {status};"),
+        RetAbi::Plain => {
+            unreachable!("indexing requires `-> T!` — typeck rejects it in an infallible function")
+        }
+    }
+}
+
 /// `SPEC-wide-intermediates`: in a fallible body a pure tree is computed exactly and narrowed
 /// ONCE, at its root — whatever takes the value (`let`, argument, index, `as f64`, `return`, an
 /// impure parent). A comparison whose two sides are pure compares the exact values and narrows
@@ -1390,27 +1515,16 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
         // pass was needed, and why this arm has to know the return ABI — a fallible body hands
         // back `Result`, a `-> string!` body hands back the status directly.
         //
-        // Typeck has already proved the enclosing function is fallible, so `Plain` is
-        // unreachable from source. It is spelled out rather than `_` so that a new ABI has to
-        // decide what an out-of-range index means instead of inheriting an answer.
         IrExprKind::Index { array, index } => {
-            let status = out_of_range_status(cx);
-            let bail = match abi {
-                RetAbi::Fallible => format!("return Err({status});"),
-                RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => {
-                    format!("return {status};")
-                }
-                RetAbi::Plain => unreachable!(
-                    "indexing requires `-> T!` — typeck rejects it in an infallible function"
-                ),
-            };
+            let bail = out_of_range_bail(cx);
+            let (elements, len) = array_parts(array, cx);
             format!(
-                "{{ let __i = {}; if __i < 0 || __i >= {array}_len {{ {bail} }} unsafe {{ *{array}.add(__i as usize) }} }}",
+                "{{ let __i = {}; if __i < 0 || __i >= {len} {{ {bail} }} unsafe {{ *{elements}.add(__i as usize) }} }}",
                 emit_expr(index, cx)
             )
         }
         // The companion, read straight out. Cannot fail, so no block and no early return.
-        IrExprKind::Len { array } => format!("{array}_len"),
+        IrExprKind::Len { array } => array_parts(array, cx).1,
         // `byte_len(s)` — the same NUL walk `==` and concatenation already do, exposed
         // (SPEC-string-length DP-L1). The terminator is not counted: `""` is 0, not 1, which
         // is deliberately a different number from Q12's `ml_needed` (§2.1).
@@ -1951,8 +2065,8 @@ fn bind_piece(i: usize, p: &IrExpr, pad: &str, cx: Cx<'_>, out: &mut String) {
     }
 }
 
-/// The arguments [`bind_piece`] bound for text call `i`. An array is a parameter's own name, so
-/// it is passed as it is, with its length.
+/// The arguments [`bind_piece`] bound for text call `i`. An array is passed by its name, as it
+/// is anywhere: nothing writes to it between the two runs.
 fn bound_args(i: usize, args: &[IrExpr], cx: Cx<'_>) -> Vec<String> {
     let bound = |(k, a): (usize, &IrExpr)| {
         if matches!(a.ty, IrType::Array(_)) {
@@ -2170,7 +2284,10 @@ fn uses_byte_len(module: &IrModule) -> bool {
             }
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
-            IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+            IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+                in_expr(index) || in_expr(value)
+            }
+            IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
@@ -2224,7 +2341,10 @@ fn builds_strings(module: &IrModule) -> bool {
             }
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
-            IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+            IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+                in_expr(index) || in_expr(value)
+            }
+            IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
@@ -2404,7 +2524,10 @@ fn compares_strings(module: &IrModule) -> bool {
             }
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
-            IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+            IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+                in_expr(index) || in_expr(value)
+            }
+            IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
@@ -2479,7 +2602,10 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             }
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
-            IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+            IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+                in_expr(index) || in_expr(value)
+            }
+            IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
@@ -2563,6 +2689,8 @@ fn returns_a_span(module: &IrModule) -> bool {
             IrStmt::Return(e) => is_span_piece(e),
             IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
+            | IrStmt::NewList { .. }
+            | IrStmt::SetElem { .. }
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
@@ -2682,7 +2810,8 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
                     walk_stmts(body, found);
                 }
                 IrStmt::ResultLen(e) => walk_expr(e, found),
-                IrStmt::ResultSet { index, value } => {
+                IrStmt::NewList { from, .. } => from.exprs().for_each(|e| walk_expr(e, found)),
+                IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
                     walk_expr(index, found);
                     walk_expr(value, found);
                 }
@@ -2832,7 +2961,10 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
             IrStmt::For { from, to, body, .. } => {
                 in_expr(from) || in_expr(to) || in_stmts(body, only_grouped)
             }
-            IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+            IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+                in_expr(index) || in_expr(value)
+            }
+            IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
             IrStmt::ResultLen(e)
             | IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }

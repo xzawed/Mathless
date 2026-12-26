@@ -320,6 +320,7 @@ Every row below is copied from a header `mlc` generated from the [examples](exam
 | `-1` | `ML_ST_INSUFFICIENT_BUFFER` | The host's buffer is too small; `*ml_needed` holds the exact size; nothing was written | No |
 | `-2` | `ML_ST_INDEX_OUT_OF_RANGE` | An array index was out of bounds | No |
 | `-3` | `ML_ST_OVERFLOW` | An `i32` overflow, or an `f64 as i32` with no value, inside a `-> T!` function | No |
+| `-4` | `ML_ST_OUT_OF_MEMORY` | There was no memory for a list the module makes for itself; a larger buffer does not help | No |
 
 Negative values are reserved for the ABI; a module never invents one. A host may treat any
 negative value it does not know as "the call failed for a reason this host predates". A
@@ -329,7 +330,7 @@ the reference for every reserved code.
 
 ### Strings and arrays: the caller allocates
 
-The module has no allocator and never owns host memory. When a function returns a string or an
+The module allocates nothing for the host to free, and never owns host memory. When a function returns a string or an
 array, the host passes a buffer and its capacity; if that is too small, the call fails and says
 exactly how much to allocate.
 

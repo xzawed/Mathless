@@ -774,9 +774,14 @@ fn a_refusal_says_what_to_write_instead() {
             "a conditional expression",
         ),
         (
-            // Dropping the annotation is the wrong advice here: there is no list to hold.
+            // Dropping the annotation is half the advice: `[]` has to become a length as well.
             "export fn f(n: i32) -> [i32]! { let mut result: [i32] = [] return result }",
-            &["no array locals", "`result n`", "`result[i] = "][..],
+            &[
+                "takes no type",
+                "`[value; length]`",
+                "`result n`",
+                "`result[i] = ",
+            ][..],
             "a typed list local",
         ),
         (

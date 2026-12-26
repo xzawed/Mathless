@@ -80,17 +80,15 @@ pub enum Type {
     /// optional (SPEC-string-return); an internal function's text is a piece of the text that
     /// calls it (SPEC-text-functions).
     ///
-    /// NOT a local and not an `out`: both would ask where the bytes live, and the module has no
-    /// allocator.
+    /// NOT a local and not an `out`: both would ask where the bytes live and who frees them, and
+    /// no slice has decided that.
     Str,
     F64,
     Bool,
     I32,
-    /// `[T]` — an array **borrowed** from the host for the duration of the call (D16 rule 1).
-    ///
-    /// Parameter position only, read-only, scalar elements only. Each of those limits has the
-    /// same root as `string`'s: the module has no allocator, so anything that asks where new
-    /// elements would live is a different slice (SPEC-array-input §2.1, §5.1).
+    /// `[T]` — an array: a parameter, **borrowed** and read-only for the duration of the call
+    /// (D16 rule 1); or a list, which belongs to the block that made it (SPEC-module-lists).
+    /// Scalar elements only.
     ///
     /// The element type is [`ArrayElem`] rather than a boxed `Type`, so "scalar elements
     /// only" is a fact the type system holds rather than a check someone has to remember —
@@ -152,6 +150,12 @@ pub enum Stmt {
         name: String,
         value: Expr,
         mutable: bool,
+    },
+    /// `<NAME>[<INDEX>] = <VALUE>` — write one element of a list (SPEC-module-lists §2.2).
+    SetElem {
+        name: String,
+        index: Expr,
+        value: Expr,
     },
     /// `<NAME> = <EXPR>` — reassign a mutable local. A statement, never an expression
     /// (DP-M3), so `a = b = c` does not parse and assignment produces no value.
@@ -261,14 +265,20 @@ pub enum Expr {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
-    /// `NAME[index]` — read one element of an array parameter.
+    /// `NAME[index]` — read one element of an array.
     ///
-    /// The base is a NAME, not an expression: an array only ever arrives as a parameter, so
-    /// there is nothing else to index, and saying so here makes `f(x)[0]` a parse error with
-    /// a message about arrays instead of a type error about something else.
+    /// The base is a NAME, not an expression: an array is a parameter or a list, and both have
+    /// one, so saying so here makes `f(x)[0]` a parse error with a message about arrays instead
+    /// of a type error about something else.
     Index {
         name: String,
         index: Box<Expr>,
+    },
+    /// `[value; length]` — a new list. Legal only as everything to the right of `let xs =` or
+    /// `xs =` (SPEC-module-lists §2.1); parsed anywhere, so that the typechecker can say so.
+    NewList {
+        value: Box<Expr>,
+        length: Box<Expr>,
     },
 }
 

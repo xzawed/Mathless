@@ -394,7 +394,7 @@ Neither helper reaches the export table.
 | **Errors** | `-> T!`, `error NAME = N`, `fail NAME`; `try f(x)` passes a callee's failure straight up. An internal function that only checks has no result, `fn check(x: i32)!`, and is called as `try check(x)` |
 | **Several results** | `out` parameters on exported functions; `-> (a: i32, b: i32)` on internal ones, received with `let (a, b) = …` |
 | **Constants** | `const N = 8` takes no type, the value decides it; `const` stays inside the module; `export const` is an `i32` the header names `ML_<MODULE>_CONST_<NAME>`, and the fingerprint covers it |
-| **Built-ins** | `floor`, `ceil`, `round`, `trunc` (identical to C's `<math.h>`), `len`, `byte_len`, `byte_slice`, `fixed` (decimal formatting), `grouped` (the same with thousands separators) |
+| **Built-ins** | `floor`, `ceil`, `round`, `trunc` (identical to C's `<math.h>`), `min` and `max` of two numbers, `len`, `byte_len`, `byte_slice`, `fixed` (decimal formatting), `grouped` (the same with thousands separators) |
 
 **Arithmetic rules worth knowing.** `i32` division by zero gives `0` rather than a trap. Inside a
 `-> T!` function an `i32` result that overflows fails with `ML_ST_OVERFLOW` instead of

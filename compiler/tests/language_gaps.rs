@@ -233,16 +233,12 @@ fn data_shapes_that_do_not_exist_yet() {
         "enum declaration",
         "enum S { A }\nexport fn f(a: i32) -> i32 { return a }",
     );
-    // Four gaps the 2026-09-26 §7 sweep met in several domains, missing from the block that
+    // Gaps the 2026-09-26 §7 sweep met in several domains, missing from the block that
     // claims to hold every gap.
     rejected("i64 type", "export fn f(x: i64) -> i64 { return x }");
     rejected(
         "math builtin",
         "export fn f(x: f64) -> f64 { return pow(x, 2.0) }",
-    );
-    rejected(
-        "min builtin",
-        "export fn f(a: i32, b: i32) -> i32 { return min(a, b) }",
     );
     rejected(
         "array literal",
@@ -285,7 +281,6 @@ const GAPS: &[(&str, &str)] = &[
     ("import", "host fn import"),
     ("`i64`", "i64 type"),
     ("수학 내장 함수", "math builtin"),
-    ("`min`/`max`", "min builtin"),
     ("배열 리터럴", "array literal"),
     ("재귀", "recursion"),
     ("나머지", "f64 %"),

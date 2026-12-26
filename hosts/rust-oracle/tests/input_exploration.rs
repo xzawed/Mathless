@@ -3,7 +3,7 @@
 //!
 //! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
 //! writes 400 functions per seed — `let`, assignment, `if` and `else`, bounded `while`, `for`,
-//! `return`, `fail`, i32 arithmetic, an `if` that gives a value inside it, `len`, `xs[i]`,
+//! `return`, `fail`, i32 arithmetic, `min` and `max`, an `if` that gives a value, `len`, `xs[i]`,
 //! conditions, `out` parameters, `result n`, `result[i] = e`, and
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
@@ -96,6 +96,8 @@ enum Num {
     At(usize, Box<Num>),
     Neg(Box<Num>),
     Bin(char, Box<Num>, Box<Num>),
+    /// `min(a, b)`, or `max(a, b)` when true.
+    Bound(bool, Box<Num>, Box<Num>),
     /// `if c { a } else { b }`
     Choose(Box<Cond>, Box<Num>, Box<Num>),
 }
@@ -866,6 +868,11 @@ impl<'a> Gen<'a> {
                 let [then, other] = [(); 2].map(|()| Box::new(self.num(depth - 1)));
                 Num::Choose(Box::new(cond), then, other)
             }
+            3 => {
+                let larger = self.chance(2);
+                let [l, r] = [(); 2].map(|()| Box::new(self.num(depth - 1)));
+                Num::Bound(larger, l, r)
+            }
             _ => {
                 let op = *self.rng.pick(&['+', '-', '*', '/', '%']);
                 let lhs = self.num(depth - 1);
@@ -1039,6 +1046,10 @@ impl Writer<'_> {
                 // Left-associative: the right side needs parentheses at equal precedence.
                 let text = format!("{} {op} {}", self.num(l, p), self.num(r, p + 1));
                 (text, p)
+            }
+            Num::Bound(larger, l, r) => {
+                let name = if *larger { "max" } else { "min" };
+                (format!("{name}({}, {})", self.num(l, 0), self.num(r, 0)), 7)
             }
             Num::Choose(c, then, other) => {
                 let last = match **other {
@@ -1778,6 +1789,11 @@ impl Eval<'_> {
                 Some(i128::from(found.ok_or(OUT_OF_RANGE)?))
             }
             Num::Neg(x) => self.num(x)?.checked_neg(),
+            // Both are computed, left to right, and neither is narrowed first.
+            Num::Bound(larger, l, r) => {
+                let (l, r) = (self.num(l)?, self.num(r)?);
+                Some(if *larger { l.max(r) } else { l.min(r) })
+            }
             // The other branch is not computed: it can neither fail nor leave i32.
             Num::Choose(c, then, other) => {
                 let chosen = if self.cond(c)? { then } else { other };
@@ -2323,6 +2339,19 @@ fn explore(seed: u64) {
         "  seed {seed:#x}, `else`, `else if`, in a value, in arithmetic, at the end of a body: \
          {shapes:?}"
     );
+    assert!(
+        shapes.iter().all(|n| *n > 0),
+        "a shape is missing: {shapes:?}"
+    );
+    // And with `min` and `max`: at all, around arithmetic, inside it, and over an array read.
+    let shapes = [
+        lines(|l| l.contains("min(")),
+        lines(|l| l.contains("max(")),
+        lines(|l| l.contains("min(v") || l.contains("max(v")),
+        lines(|l| l.contains("* m") || l.contains("+ m") || l.contains("- m")),
+        lines(|l| l.contains("min(xs[") || l.contains("max(xs[")),
+    ];
+    println!("  seed {seed:#x}, `min`, `max`, over a name, in arithmetic, over a read: {shapes:?}");
     assert!(
         shapes.iter().all(|n| *n > 0),
         "a shape is missing: {shapes:?}"

@@ -480,6 +480,12 @@ pub enum IrBinOp {
     And,
     /// `||` — short-circuiting disjunction.
     Or,
+    /// `min(a, b)` — both operands computed, the first of two equals, NaN if either is NaN
+    /// (SPEC-else-min-max §2.3). An operator and not a call, so that it is a node of the exact
+    /// tree exactly as `+` is (§2.4).
+    Min,
+    /// `max(a, b)`, likewise.
+    Max,
 }
 
 /// The first array an index reads, anywhere in `body`. `None` if nothing is indexed.
@@ -870,7 +876,9 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
                         | IrBinOp::Eq
                         | IrBinOp::Ne
                         | IrBinOp::And
-                        | IrBinOp::Or => false,
+                        | IrBinOp::Or
+                        | IrBinOp::Min
+                        | IrBinOp::Max => false,
                     };
                 checked || in_expr(lhs) || in_expr(rhs)
             }

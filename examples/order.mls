@@ -34,7 +34,7 @@ fn known(state: i32) -> bool {
   return state >= CREATED && state <= REFUNDED
 }
 
-// The table. There is no `else` or `match`, so each edge is an early return and anything that
+// The table. There is no `match`, so each edge is an early return and anything that
 // falls through is refused. An unknown state is checked first so that it gets its own code:
 // "this order is in a state I do not know" is a different bug from "this event is not allowed".
 export fn next_state(state: i32, event: i32) -> i32! {

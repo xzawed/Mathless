@@ -38,16 +38,81 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
-/// The complete modules the section shows: an array return, lists, checks, several results, and
-/// text functions.
-fn examples() -> [String; 6] {
+/// The complete modules the section shows: an array return, lists, returned lists, checks, several
+/// results, text functions, and choosing with `if`. The document shows the last one first.
+fn examples() -> [String; 7] {
     let section = section();
-    let blocks: Vec<String> = section
+    let mut blocks: Vec<String> = section
         .split("```mls\n")
         .skip(1)
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
-    blocks.try_into().expect("six ```mls blocks")
+    blocks.rotate_left(1);
+    blocks.try_into().expect("seven ```mls blocks")
+}
+
+/// The module that chooses with `if`, and what the bullets under it say.
+#[test]
+fn the_documented_choices_compile_and_answer() {
+    let example = &examples()[6];
+    let (_out, m) = load("langref_choices", example);
+    let shipping = |goods: i32, coupon: &core::ffi::CStr, island: bool| {
+        let f: unsafe extern "C" fn(i32, *const core::ffi::c_char, bool) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(b"mlx_shipping\0").unwrap()) };
+        unsafe { f(goods, coupon.as_ptr(), island) }
+    };
+    assert_eq!(shipping(49_999, c"", false), 3000);
+    assert_eq!(shipping(50_000, c"", false), 0);
+    assert_eq!(shipping(1, c"FREESHIP", true), 4000);
+    assert_eq!(shipping(1, c"", true), 7000);
+    let pieces = |n: i32| {
+        let f: unsafe extern "C" fn(i32, *mut u8, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(b"mlx_pieces\0").unwrap()) };
+        let (mut buf, mut needed) = ([0; 32], 0);
+        match unsafe { f(n, buf.as_mut_ptr(), 32, &mut needed) } {
+            0 => Ok(String::from_utf8(buf[..needed as usize - 1].to_vec()).unwrap()),
+            failed => Err(failed),
+        }
+    };
+    assert_eq!(pieces(-1), Err(1));
+    assert_eq!(pieces(0).as_deref(), Ok("none"));
+    assert_eq!(pieces(1).as_deref(), Ok("1 piece"));
+    assert_eq!(pieces(2).as_deref(), Ok("2 pieces"));
+
+    let helpers = "error E = 1\n\
+                   fn g(n: i32) -> i32! { if n < 0 { fail E } return n }\n\
+                   fn t(n: i32) -> string { return n as string }\n";
+    let with = |f: &str| mlc::compile_to_ir(&format!("{helpers}export fn {f}"));
+    for allowed in [
+        "f(n: i32, out k: i32) -> i32! { if n > 0 { k = 1 } else if n < 0 { fail E } else { k = 2 } return k_of(n) }\n\
+         fn k_of(n: i32) -> i32 { return n }",
+        "f(n: i32) -> i32! { let mut x = 0 if n > 0 { x = try g(n) } else { x = 1 } return x }",
+        "f(n: i32) -> string! { if n > 0 { return t(n) } else { return \"-\" } }",
+        "f(xs: [i32], i: i32) -> i32! { return if i < len(xs) { xs[i] } else { 0 } }",
+        "f(xs: [i32], n: i32) -> i32! { return xs[if n > 0 { 1 } else { 0 }] }",
+        "f(n: i32) -> bool { return if n > 0 { n } else { 0 - n } > 5 }",
+        "f(n: i32) -> i32! { return n * (if n > 0 { 90 } else { 100 }) / 100 }",
+    ] {
+        with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        "f(n: i32) -> i32 { if n > 0 return 1 else return 2 }",
+        "f(n: i32) -> i32 { if n > 0 { return 1 } else { return 2 } return 3 }",
+        "f(n: i32) -> i32 { return if n > 0 { 1 } }",
+        "f(n: i32) -> i32 { return if n > 0 { let x = 1 x } else { 2 } }",
+        "f(n: i32) -> f64 { return if n > 0 { 1 } else { 2.0 } }",
+        "f(n: i32) -> i32! { return if n > 0 { try g(n) } else { 1 } }",
+        "f(xs: [i32], ys: [i32]) -> [i32]! { return if len(xs) > 0 { xs } else { ys } }",
+        "f(n: i32) -> string! { return if n > 0 { n as string } else { \"-\" } }",
+        "f(n: i32) -> string! { return if n > 0 { t(n) } else { \"-\" } }",
+        "f(n: i32) -> i32 { return n > 0 ? 1 : 2 }",
+        "f(n: i32) -> i32 { if n > 0 { return 1 } elif n < 0 { return 2 } return 3 }",
+    ] {
+        assert!(
+            with(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
 }
 
 /// The document's one complete array-returning function answers what its own rules say.
@@ -511,6 +576,32 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
             let most = (budget - ifs * level - argument) / call;
             ok(&nested(ifs, &joined(piece, most)));
             refused(&nested(ifs, &joined(piece, most + 1)));
+        }
+    }
+    let chosen = price("값 `if`로 고르는 조각은 ");
+    let condition = price("한 번 더 든다: `n > 0`이면 ");
+    for ifs in [0, 2] {
+        let most = (budget - ifs * level - condition) / chosen;
+        let piece = "if n > 0 { \"a\" } else { \"b\" }";
+        ok(&nested(ifs, &joined(piece, most)));
+        refused(&nested(ifs, &joined(piece, most + 1)));
+        // The odd one out: plain pieces up to the last level, and one more.
+        let rest = budget - ifs * level - condition - chosen;
+        let mixed = |n: usize| format!("{} + {piece}", joined("\"a\"", n));
+        ok(&nested(ifs, &mixed(rest / plain)));
+        refused(&nested(ifs, &mixed(rest / plain + 1)));
+    }
+    // Each `else if` is a level, as an `if` around the `return` is.
+    for links in 0..4 {
+        let chain = "else if n < 0 { return \"z\" } ".repeat(links);
+        let most = (budget - (links + 1) * level) / plain;
+        for (n, fits) in [(most, true), (most + 1, false)] {
+            let last = joined("\"a\"", n);
+            let src = format!(
+                "export fn f(n: i32) -> string! {{ if n > 0 {{ return \"z\" }} {chain}\
+                 else {{ return {last} }} }}"
+            );
+            assert_eq!(mlc::compile_to_ir(&src).is_ok(), fits, "{links} {n}");
         }
     }
     let half = joined("n as string", budget / cast);

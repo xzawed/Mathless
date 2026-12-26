@@ -476,6 +476,13 @@ export fn by_word(a: i32, b: i32, s: string) -> string! {
 export fn by_two_words(a: i32, b: i32, s: string) -> string! {
   return (a * (if s == s { 90 } else { 100 }) / 100) as string
 }
+export fn by_length(a: i32, b: i32, s: string) -> string! {
+  return (a * (if byte_len(s) == 3 { 90 } else { 100 }) / 100) as string
+}
+fn is_vip(s: string) -> bool { return s == "vip" }
+export fn by_call(a: i32, b: i32, s: string) -> string! {
+  return (a * (if is_vip(s) { 90 } else { 100 }) / 100) as string
+}
 export fn by_cut(a: i32, b: i32, s: string) -> string! {
   return (a * b + (if byte_slice(s, 0, 3) == "vip" { 90 } else { 100 })) as string
 }
@@ -569,8 +576,10 @@ fn a_condition_that_may_run_long_ends_the_tree() {
         Ok("27000000")
     );
     assert_eq!(word("by_word", 30, c"vi").as_deref(), Ok("30"));
-    assert_eq!(word("by_two_words", 30, c"vip").as_deref(), Ok("27"));
-    assert_eq!(word("by_two_words", 30_000_000, c"vip"), Err(OVER));
+    for name in ["by_two_words", "by_length", "by_call"] {
+        assert_eq!(word(name, 30, c"vip").as_deref(), Ok("27"), "{name}");
+        assert_eq!(word(name, 30_000_000, c"vip"), Err(OVER), "{name}");
+    }
     assert_eq!(word("by_cut", 30, c"vip").as_deref(), Ok("150"));
     assert_eq!(word("by_cut", 30, c"vi"), Err(RANGE));
     assert_eq!(word("by_cut", i32::MAX, c"vi"), Err(OVER), "left first");

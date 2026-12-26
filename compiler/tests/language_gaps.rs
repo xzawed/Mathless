@@ -328,10 +328,9 @@ fn this_file_covers_the_language_md_gap_list() {
 
     // Matched inside the GAP BLOCK, not the whole document. Searching the whole file was the
     // defect (STATUS §9-A A1): every term also occurs in the "현재 구현된 표면" list above it
-    // — `else` in "**`else` 없음**", `재귀` in "**재귀는 금지**", `배열` in "정적 NUL 종료
-    // 바이트 배열" — so the entire block could be DELETED and this test stayed green. It was
-    // asserting that the document mentions the words, and a document saying the opposite
-    // mentions them too.
+    // — `재귀` in "**재귀는 금지**", `배열` in "정적 NUL 종료 바이트 배열" — so the entire
+    // block could be DELETED and this test stayed green. It was asserting that the document
+    // mentions the words, and a document saying the opposite mentions them too.
     let anchor = "아직 아님";
     assert_eq!(
         language_md.matches(anchor).count(),

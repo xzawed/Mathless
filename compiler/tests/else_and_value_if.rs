@@ -424,6 +424,28 @@ fn a_branch_is_a_block_like_the_body_of_an_if() {
         "[i32]!",
         "result 1 if a > 0 { result[0] = 1 } else { result[0] = 2 }",
     ));
+    // Each of these stands only in the `else`, where a walk over the first block alone would
+    // miss it, and the module would then write into the host's buffer before asking its size.
+    for (stmts, parts) in [
+        (
+            "result 1 if a > 0 { result[0] = 1 } else { result 2 }",
+            ["`result <n>`", "top level"],
+        ),
+        (
+            "if a > 0 { let q = 1 } else { result[0] = 1 } result 1",
+            ["`result[i] = …`", "before `result <n>`"],
+        ),
+        (
+            "if a > 0 { fail BAD } else { result[0] = 1 }",
+            ["`result <n>`", "never declares its length"],
+        ),
+        (
+            "if a > 0 { let q = 1 } else { let result = 1 } return xs",
+            ["`result`", "taken"],
+        ),
+    ] {
+        says(&refusal(&body("[i32]!", stmts)), &parts);
+    }
     // `else` is a keyword.
     let msg = refusal("export fn f(else: i32) -> i32 { return 1 }");
     says(&msg, &["`else`", "keyword"]);
@@ -509,6 +531,10 @@ fn a_refusal_reaches_into_every_branch() {
         "const K = 3\n{}",
         body("i32!", "return if a > K { K } else { K + a }")
     ));
+    accepted(&format!(
+        "const K = 3\n{}",
+        body("i32!", "if a > 0 { return 1 } else { return K }")
+    ));
     // Recursion, through an `else` and through each part of a value.
     for body in [
         "if n > 0 { return 1 } else { return g(n) }",
@@ -564,6 +590,26 @@ fn the_header_names_what_only_a_branch_can_answer() {
     ] {
         assert_eq!(seen(stmts), (overflow, range), "{stmts}");
     }
+}
+
+/// The codes a function can fail with stand above its declaration, and one of these is raised,
+/// and the other received, only in an `else`.
+#[test]
+fn the_header_lists_a_failure_of_an_else() {
+    let ir = compile_to_ir(
+        "error OWN = 1\nerror HANDED = 2\n\
+         fn g(n: i32) -> i32! { if n > 0 { return n } else { fail HANDED } }\n\
+         export fn f(n: i32) -> i32! {\n\
+           if n > 9 { return 1 } else if n > 5 { fail OWN } else { return try g(n) }\n\
+         }",
+    )
+    .expect("compiles");
+    let h = emit_c_header(&ir, "m");
+    let list = h
+        .lines()
+        .find(|l| l.contains("may fail with"))
+        .expect("the list");
+    says(list, &["OWN", "HANDED"]);
 }
 
 // ---- J. a module that does not use them ----

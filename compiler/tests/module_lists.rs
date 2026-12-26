@@ -165,6 +165,11 @@ fn the_types_of_a_list_are_checked() {
             "let mut xs = [0; n] xs = 3 return 0",
             &["cannot assign i32", "[i32]"],
         ),
+        // A name is given another list only where it was given its first: a borrowed array is
+        // not, and nor is what a loop counts with.
+        ("stock = [0; n] return 0", &["'stock'", "parameter"]),
+        ("let xs = [0; n] xs = stock return 0", &["'xs'", "let mut"]),
+        ("for i in 0..n { i[0] = 1 } return 0", &["'i' is i32"]),
         (
             "let mut k = 0 k = stock return 0",
             &["cannot assign [i32]", "i32"],

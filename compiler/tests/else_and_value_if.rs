@@ -440,7 +440,7 @@ fn a_branch_is_a_block_like_the_body_of_an_if() {
             ["`result <n>`", "never declares its length"],
         ),
         (
-            "if a > 0 { let q = 1 } else { let result = 1 } return xs",
+            "if a > 0 { let q = 1 } else { let mut result = [0; 2] result[0] = 1 } return xs",
             ["local 'result'", "taken"],
         ),
     ] {

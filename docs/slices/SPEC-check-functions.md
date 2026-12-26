@@ -104,11 +104,12 @@ export fn total(price: i32, qty: i32, coupon: string) -> i32! {
 | 결과가 있는 함수를 `try price(x)` 문장으로 | 거부. 받지 않은 결과의 타입을 말하고 `let … = try price(…)`를 적어 준다. 검사만 하는 함수라면 그 선언에서 결과를 빼라고 한다 |
 | `let ok = try check(x)`, 대입, 식 안, 인자, 문자열 조각 | 거부. 결과가 없다고 말하고 `try check(…)`를 한 줄로 적으라고 한다 |
 | 결과가 없는 함수의 `return try check(x)` | 거부. `try check(…)`를 적으라고 한다 |
-| `check(x)` — `try` 없는 문장 | 거부. `!` 함수면 `try check(…)`를, `!` 없는 함수면 결과를 받는 형태를 적어 준다(오늘은 *expected statement … found \`check\`*) |
+| `check(x)` — `try` 없는 문장 | 거부. 결과가 없는 함수면 `try check(…)`를, 결과가 있으면 그것을 받는 형태(`let … = price(…)`, `!`면 `try`까지)를 적어 준다(오늘은 *expected statement … found \`check\`*) |
 | 결과가 없는 함수의 `return 1` | 거부. 값 없는 `return`을 적거나 `-> i32!`를 선언하라고 한다 |
 | 결과가 있는 함수의 값 없는 `return` | 거부. 선언한 타입을 말한다 |
 | `fn check(x: i32) { … }` — `!` 없음 | 거부. `!`를 붙이거나 결과를 적으라고 한다 |
 | `fn check(x: i32) -> ! { … }` | 거부. `->`를 빼라고 한다 |
+| `fn check(x: i32)! -> bool { … }` | 거부. `!`는 결과 타입 뒤에 온다고 하고 `-> bool!`을 적어 준다 |
 | `export fn check(x: i32)! { … }` | 거부. 호스트가 받을 결과를 적으라고 한다: `-> bool!`과 `return true` |
 
 ### 2.5 바뀌지 않는 것

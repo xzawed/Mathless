@@ -1,6 +1,6 @@
 # SPEC — 결과가 없는 검사 함수와 `try check(x)` 문장
 
-> **상태: 제안 · 사용자 확인 전** (2026-12-26). 구현하지 않는다.
+> **상태: 확정 · 구현 전** — DP-AB1~AB5 사용자 확인(권고안 그대로, AB1 · AB3 · AB5는 따로 물어 확인) 2026-12-26.
 > **근거 수준:** E2 — 새 작성자가 쓴 16개 폴더를 세고, 파서만 바꾼 시제품으로 11개 폴더를 고쳐 다시 채점했다(§0).
 
 - 선행: `SPEC-fallible-calls.md`(DP-F2 · F3), `SPEC-several-results.md`(DP-Z4), `SPEC-text-functions.md`.
@@ -27,7 +27,7 @@
 
 ```mls
 let ok = try validate_terms(principal, rate, months, grace)
-if ok != 0 { fail BAD_TERMS }                                       // 참이 되지 않는다
+if ok != 0 { fail BAD_TERMS }                                         // 참이 되지 않는다
 
 if mark + tier_mark + coupon_mark + min_mark < 0 { fail BAD_CART }    // 참이 되지 않는다
 let mut i = gate                                                      // 언제나 0이다
@@ -137,7 +137,7 @@ ABI · 헤더 · `.pas` · 지문 · import 집합 · 새 예약어 없음. 지�
 
 ---
 
-## 4. 설계 결정 (사용자 확인 전)
+## 4. 설계 결정 (2026-12-26 사용자 확인)
 
 | # | 질문 | 권고 | 대안과 버린 까닭 |
 |---|---|---|---|
@@ -152,7 +152,7 @@ ABI · 헤더 · `.pas` · 지문 · import 집합 · 새 예약어 없음. 지�
 | | 선언 | `try check(x)` | `try price(x)` (`-> i32!`) |
 |---|---|---|---|
 | A | `-> bool!`과 `return true` | 된다 | 된다, 값은 조용히 버린다 |
-| **B (권고)** | `)!` | 된다 | 거부 |
+| **B (확정)** | `)!` | 된다 | 거부 |
 | C | 둘 다 | 된다 | 된다, 값은 조용히 버린다 |
 
 A는 작지만 뜻 없는 `return true` 86개가 남고, 그 값을 다시 읽는 길도 열려 있다. A와 C는 `try add_tax(total)`처럼 **값이 바뀐다고 믿고 쓴 줄**을 통과시킨다.

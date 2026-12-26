@@ -37,6 +37,7 @@ fn parses_discount_example() {
                         lhs: Box::new(Expr::Var("price".into())),
                         rhs: Box::new(Expr::Number(0.9)),
                     })],
+                    other: vec![],
                 },
                 Stmt::Return(Expr::Var("price".into())),
             ],

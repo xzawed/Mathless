@@ -23,6 +23,7 @@ pub enum Token {
     Export,
     Fn,
     If,
+    Else,
     Return,
     True,
     False,
@@ -97,6 +98,7 @@ impl Token {
             Token::Export => "export",
             Token::Fn => "fn",
             Token::If => "if",
+            Token::Else => "else",
             Token::Return => "return",
             Token::True => "true",
             Token::False => "false",
@@ -145,6 +147,7 @@ impl Token {
             Token::Export => Some("export"),
             Token::Fn => Some("fn"),
             Token::If => Some("if"),
+            Token::Else => Some("else"),
             Token::Return => Some("return"),
             Token::True => Some("true"),
             Token::False => Some("false"),
@@ -528,6 +531,7 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
                 "export" => Token::Export,
                 "fn" => Token::Fn,
                 "if" => Token::If,
+                "else" => Token::Else,
                 "return" => Token::Return,
                 "true" => Token::True,
                 "false" => Token::False,
@@ -574,8 +578,8 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
                 .to_string(),
             // One character, two features. Naming only the option type told the author of
             // `n > 1 ? 1 : 2` about a type they had not written.
-            '?' => "`?` is not in Mathless — there is no conditional expression (write \
-                    `let mut x = b` and then `if c { x = a }`) and no option type"
+            '?' => "`?` is not in Mathless — one of two values is chosen with \
+                    `if c { a } else { b }`, and there is no option type"
                 .to_string(),
             // Quoting the character is useless when it has no glyph — a non-breaking space
             // printed as a space, so the message showed the user exactly what their editor

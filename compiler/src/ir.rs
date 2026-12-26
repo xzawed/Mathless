@@ -125,16 +125,16 @@ pub struct IrParam {
 
 #[derive(Debug, PartialEq)]
 pub enum IrStmt {
+    /// `if <cond> { <body> } else { <other> }`. `other` is empty when there is no `else` or
+    /// nothing in it, and holds one more `If` for `else if` (SPEC-else-min-max §2.1).
     If {
         cond: IrExpr,
         body: Vec<IrStmt>,
+        other: Vec<IrStmt>,
     },
     /// `while <cond> { <body> }`. Deliberately **not** a terminator (see
     /// [`block_always_returns`]): the body may run zero times.
-    While {
-        cond: IrExpr,
-        body: Vec<IrStmt>,
-    },
+    While { cond: IrExpr, body: Vec<IrStmt> },
     /// `for <var> in <from>..<to> { <body> }` (SPEC-for-range §2). Both bounds are i32 and are
     /// evaluated once, `from` first, before the first pass; `to` is not visited; `var` is a new
     /// immutable i32 of the body. A backend owes one thing beyond that: **the step cannot
@@ -155,10 +155,7 @@ pub enum IrStmt {
     /// why typeck only accepts it in the function's top-level block.
     ResultLen(IrExpr),
     /// `result[<index>] = <value>` — write one element of an array return.
-    ResultSet {
-        index: IrExpr,
-        value: IrExpr,
-    },
+    ResultSet { index: IrExpr, value: IrExpr },
     /// `fail` with the resolved positive error code (only in a fallible function).
     Fail(i32),
     /// `let <name> = <value>` — a local binding; `mutable` lowers to Rust `let mut`.
@@ -169,10 +166,7 @@ pub enum IrStmt {
     },
     /// `<name> = <value>` — reassign a mutable local (already checked in scope, mutable,
     /// and type-compatible by the typechecker).
-    Assign {
-        name: String,
-        value: IrExpr,
-    },
+    Assign { name: String, value: IrExpr },
     /// `let [mut] <name> = …` or `<name> = …`, where the name is of a list (SPEC-module-lists).
     ///
     /// Always a NEW list: whatever is written into it afterwards shows nowhere else. A backend
@@ -197,10 +191,7 @@ pub enum IrStmt {
     /// but it lowers to a write THROUGH a pointer. Kept as a separate variant so codegen
     /// cannot confuse the two: emitting a plain `name = …` for an out-param would assign the
     /// pointer itself and silently drop the value.
-    AssignOut {
-        name: String,
-        value: IrExpr,
-    },
+    AssignOut { name: String, value: IrExpr },
     /// `<dest> = try <callee>(<args>)` — call a fallible internal function and propagate its
     /// status on failure (SPEC-fallible-calls). A statement, never an expression.
     TryCall {
@@ -300,10 +291,13 @@ impl IrStmt {
             // length and falls through to the writes, and the second is an assignment. The
             // function's exit is generated after the body, the way `-> string!` already works.
             IrStmt::ResultLen(_) | IrStmt::ResultSet { .. } => false,
-            // `while` may run zero times and an `if` without an `else` can fall through, so
-            // neither ends a block however its body ends (SPEC-while DP-W2).
-            IrStmt::If { .. }
-            | IrStmt::While { .. }
+            // One of the two blocks runs, and an `if` without an `else` has an empty second one.
+            IrStmt::If { body, other, .. } => {
+                block_always_returns(body) && block_always_returns(other)
+            }
+            // `while` may run zero times, so it does not end a block however its body ends
+            // (SPEC-while DP-W2).
+            IrStmt::While { .. }
             | IrStmt::For { .. }
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
@@ -380,6 +374,14 @@ pub enum IrExprKind {
         op: IrBinOp,
         lhs: Box<IrExpr>,
         rhs: Box<IrExpr>,
+    },
+    /// `if <cond> { <then> } else { <other> }` as a value (SPEC-else-min-max §2.2). Both branches
+    /// have this node's type; only the chosen one is evaluated. An `i32`, `f64`, `bool`, or a
+    /// string that is BORROWED whichever branch gives it, so `is_built_string` is `false`.
+    If {
+        cond: Box<IrExpr>,
+        then: Box<IrExpr>,
+        other: Box<IrExpr>,
     },
     /// A string built by appending pieces into the caller's buffer
     /// (SPEC-string-concat §2.3). **Always flat and always in source order** — the
@@ -487,9 +489,10 @@ pub enum IrBinOp {
 /// an early return that has nowhere to go.
 pub fn first_index(body: &[IrStmt]) -> Option<String> {
     body.iter().find_map(|s| match s {
-        IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-            first_index_in(cond).or_else(|| first_index(body))
-        }
+        IrStmt::If { cond, body, other } => first_index_in(cond)
+            .or_else(|| first_index(body))
+            .or_else(|| first_index(other)),
+        IrStmt::While { cond, body } => first_index_in(cond).or_else(|| first_index(body)),
         IrStmt::For { from, to, body, .. } => first_index_in(from)
             .or_else(|| first_index_in(to))
             .or_else(|| first_index(body)),
@@ -532,6 +535,9 @@ pub fn first_index_in(e: &IrExpr) -> Option<String> {
         // and `fixed(x, xs[i])` hides one in the place count.
         IrExprKind::Fixed { x, places, .. } => first_index_in(x).or_else(|| first_index_in(places)),
         IrExprKind::Binary { lhs, rhs, .. } => first_index_in(lhs).or_else(|| first_index_in(rhs)),
+        IrExprKind::If { cond, then, other } => first_index_in(cond)
+            .or_else(|| first_index_in(then))
+            .or_else(|| first_index_in(other)),
         IrExprKind::Call { args, .. }
         | IrExprKind::TextCall { args, .. }
         | IrExprKind::Concat(args) => args.iter().find_map(first_index_in),
@@ -570,9 +576,11 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
                 | IrTryDest::Return
                 | IrTryDest::Nothing => {}
             },
-            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
-                out.extend(lists(body))
+            IrStmt::If { body, other, .. } => {
+                out.extend(lists(body));
+                out.extend(lists(other));
             }
+            IrStmt::While { body, .. } | IrStmt::For { body, .. } => out.extend(lists(body)),
             IrStmt::SetElem { .. }
             | IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
@@ -611,9 +619,11 @@ pub fn list_makers(module: &IrModule) -> BTreeSet<&str> {
                         out.insert(callee);
                     }
                 }
-                IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
-                    received(body, out)
+                IrStmt::If { body, other, .. } => {
+                    received(body, out);
+                    received(other, out);
                 }
+                IrStmt::While { body, .. } | IrStmt::For { body, .. } => received(body, out),
                 IrStmt::NewList { .. }
                 | IrStmt::SetElem { .. }
                 | IrStmt::ResultLen(_)
@@ -672,6 +682,7 @@ pub fn module_can_run_out_of_memory(module: &IrModule) -> bool {
 /// |---|---|
 /// | the expression of a `return` | yes |
 /// | a piece of a concatenation, at any depth | yes |
+/// | a branch of an `if` that gives a value | as the `if` itself |
 /// | the string a `byte_slice` cuts | yes — it is written out next |
 /// | the operand of `byte_len` | yes — counting the module's OWN bytes |
 /// | either side of `==` / `!=` | **no** |
@@ -690,6 +701,9 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
             IrExprKind::ConstStr(s) => (!output && !s.is_ascii()).then(|| s.clone()),
             // These carry the context through: their bytes go wherever the parent's did.
             IrExprKind::Concat(pieces) => pieces.iter().find_map(|p| in_expr(p, output)),
+            IrExprKind::If { cond, then, other } => in_expr(cond, false)
+                .or_else(|| in_expr(then, output))
+                .or_else(|| in_expr(other, output)),
             IrExprKind::ByteLen(operand) => in_expr(operand, true),
             IrExprKind::ByteSlice { s, from, to } => in_expr(s, true)
                 .or_else(|| in_expr(from, false))
@@ -727,7 +741,10 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
         }
     }
     body.iter().find_map(|s| match s {
-        IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
+        IrStmt::If { cond, body, other } => in_expr(cond, false)
+            .or_else(|| non_ascii_literal_outside_output(body))
+            .or_else(|| non_ascii_literal_outside_output(other)),
+        IrStmt::While { cond, body } => {
             in_expr(cond, false).or_else(|| non_ascii_literal_outside_output(body))
         }
         IrStmt::For { from, to, body, .. } => in_expr(from, false)
@@ -790,6 +807,9 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::Call { args, .. }
             | IrExprKind::TextCall { args, .. }
             | IrExprKind::Concat(args) => args.iter().any(in_expr),
@@ -802,9 +822,10 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         }
     }
     body.iter().any(|s| match s {
-        IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-            in_expr(cond) || can_fail_out_of_range(body)
+        IrStmt::If { cond, body, other } => {
+            in_expr(cond) || can_fail_out_of_range(body) || can_fail_out_of_range(other)
         }
+        IrStmt::While { cond, body } => in_expr(cond) || can_fail_out_of_range(body),
         IrStmt::For { from, to, body, .. } => {
             in_expr(from) || in_expr(to) || can_fail_out_of_range(body)
         }
@@ -859,6 +880,9 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
             IrExprKind::Cast { to, operand } => {
                 (*to == IrType::I32 && operand.ty == IrType::F64) || in_expr(operand)
             }
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::ByteLen(operand) => in_expr(operand),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
@@ -883,6 +907,7 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
             | IrExprKind::ByteSlice { .. }
             | IrExprKind::TextCall { .. }
             | IrExprKind::Concat(_) => true,
+            IrExprKind::If { then, other, .. } => of_any_length(then) || of_any_length(other),
             IrExprKind::ConstStr(_)
             | IrExprKind::Cast { .. }
             | IrExprKind::Fixed { .. }
@@ -898,9 +923,10 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
         }
     }
     body.iter().any(|s| match s {
-        IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-            in_expr(cond) || can_fail_overflow(body)
+        IrStmt::If { cond, body, other } => {
+            in_expr(cond) || can_fail_overflow(body) || can_fail_overflow(other)
         }
+        IrStmt::While { cond, body } => in_expr(cond) || can_fail_overflow(body),
         IrStmt::For { from, to, body, .. } => {
             in_expr(from) || in_expr(to) || can_fail_overflow(body)
         }
@@ -944,6 +970,11 @@ pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
                 in_expr(lhs, out);
                 in_expr(rhs, out);
             }
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond, out);
+                in_expr(then, out);
+                in_expr(other, out);
+            }
             IrExprKind::Unary { operand, .. }
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand, out),
@@ -968,7 +999,12 @@ pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
     fn in_stmts<'a>(body: &'a [IrStmt], out: &mut Vec<&'a str>) {
         for s in body {
             match s {
-                IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
+                IrStmt::If { cond, body, other } => {
+                    in_expr(cond, out);
+                    in_stmts(body, out);
+                    in_stmts(other, out);
+                }
+                IrStmt::While { cond, body } => {
                     in_expr(cond, out);
                     in_stmts(body, out);
                 }
@@ -1103,7 +1139,7 @@ pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
         body.iter().any(|s| match s {
             // Making a list walks it. Not that it can stand here: it takes a `!`.
             IrStmt::While { .. } | IrStmt::For { .. } | IrStmt::NewList { .. } => true,
-            IrStmt::If { body, .. } => has_while(body),
+            IrStmt::If { body, other, .. } => has_while(body) || has_while(other),
             IrStmt::ResultSet { .. }
             | IrStmt::SetElem { .. }
             | IrStmt::ResultLen(_)
@@ -1180,6 +1216,9 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             IrExprKind::ConstStr(s) => output && !s.is_ascii(),
             // These carry the context: their bytes go wherever the parent's did.
             IrExprKind::Concat(pieces) => pieces.iter().any(|p| in_expr(p, output)),
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond, false) || in_expr(then, output) || in_expr(other, output)
+            }
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
                 in_expr(operand, output)
             }
@@ -1209,9 +1248,10 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
     }
     fn in_stmts(stmts: &[IrStmt]) -> bool {
         stmts.iter().any(|s| match s {
-            IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-                in_expr(cond, false) || in_stmts(body)
+            IrStmt::If { cond, body, other } => {
+                in_expr(cond, false) || in_stmts(body) || in_stmts(other)
             }
+            IrStmt::While { cond, body } => in_expr(cond, false) || in_stmts(body),
             IrStmt::For { from, to, body, .. } => {
                 in_expr(from, false) || in_expr(to, false) || in_stmts(body)
             }
@@ -1254,6 +1294,9 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
             IrExprKind::Unary { operand, .. }
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand),
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
             // A span cannot be an argument to `fixed` — both parameters are numeric — but the
             // children are walked anyway, because this walker's job is to find a comparison
@@ -1273,9 +1316,10 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
         }
     }
     body.iter().any(|s| match s {
-        IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-            in_expr(cond) || compares_a_span(body)
+        IrStmt::If { cond, body, other } => {
+            in_expr(cond) || compares_a_span(body) || compares_a_span(other)
         }
+        IrStmt::While { cond, body } => in_expr(cond) || compares_a_span(body),
         IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || compares_a_span(body),
         IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
             in_expr(index) || in_expr(value)
@@ -1299,9 +1343,11 @@ fn returned(body: &[IrStmt]) -> Vec<&IrExpr> {
     for s in body {
         match s {
             IrStmt::Return(e) => out.push(e),
-            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
-                out.extend(returned(body))
+            IrStmt::If { body, other, .. } => {
+                out.extend(returned(body));
+                out.extend(returned(other));
             }
+            IrStmt::While { body, .. } | IrStmt::For { body, .. } => out.extend(returned(body)),
             IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
             | IrStmt::NewList { .. }
@@ -1358,8 +1404,9 @@ pub fn piece_that_can_fail(body: &[IrStmt]) -> Option<&'static str> {
             }),
             // A callee that can fail is written with `try`, which the call itself is checked
             // for; an i32 overflow asks for no mark in any helper. And a numeric operand is
-            // `first_index`'s and `compares_a_span`'s to walk.
+            // `first_index`'s and `compares_a_span`'s to walk. A chosen string is borrowed.
             IrExprKind::TextCall { .. }
+            | IrExprKind::If { .. }
             | IrExprKind::Cast { .. }
             | IrExprKind::ConstStr(_)
             | IrExprKind::Var(_)
@@ -1377,8 +1424,8 @@ pub fn piece_that_can_fail(body: &[IrStmt]) -> Option<&'static str> {
 }
 
 /// Whether a statement list is guaranteed to exit the function: its last statement is a
-/// `return` or (in a fallible function) a `fail`. An `if` without an `else` can fall through,
-/// and a `while` may run zero times, so a well-formed body must end in one of these. Shared
+/// `return`, (in a fallible function) a `fail`, or an `if` whose every branch ends so. An `if`
+/// without an `else` can fall through, and a `while` may run zero times. Shared
 /// by the typechecker (frontend error) and codegen (backend safety net for directly-built IR).
 ///
 /// `while true { … }` is NOT special-cased: proving it diverges would need constant folding
@@ -1396,6 +1443,14 @@ mod tests {
         IrExpr {
             ty: IrType::I32,
             kind: IrExprKind::ConstI32(0),
+        }
+    }
+
+    fn either(body: Vec<IrStmt>, other: Vec<IrStmt>) -> IrStmt {
+        IrStmt::If {
+            cond: expr(),
+            body,
+            other,
         }
     }
 
@@ -1430,17 +1485,28 @@ mod tests {
             IrStmt::ReturnNothing,
             IrStmt::ReturnMany(vec![expr(), expr()]),
             call_many(IrManyDest::Return),
+            either(vec![IrStmt::Return(expr())], vec![IrStmt::Fail(1)]),
+            // `else if … else`
+            either(
+                vec![IrStmt::Fail(1)],
+                vec![either(
+                    vec![IrStmt::Return(expr())],
+                    vec![IrStmt::Return(expr())],
+                )],
+            ),
         ];
         for s in &terminating {
             assert!(s.is_terminator(), "{s:?} ends the function");
         }
 
         let falls_through = [
-            IrStmt::If {
-                cond: expr(),
-                // Even with a body that returns: the `if` itself can be skipped.
-                body: vec![IrStmt::Return(expr())],
-            },
+            // Even with a body that returns: the `if` itself can be skipped.
+            either(vec![IrStmt::Return(expr())], vec![]),
+            either(vec![], vec![IrStmt::Return(expr())]),
+            either(
+                vec![IrStmt::Return(expr())],
+                vec![either(vec![IrStmt::Return(expr())], vec![])],
+            ),
             IrStmt::While {
                 cond: expr(),
                 body: vec![IrStmt::Return(expr())],

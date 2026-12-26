@@ -84,6 +84,7 @@ fn lowers_discount_to_typed_ir() {
                             }),
                         },
                     })],
+                    other: vec![],
                 },
                 IrStmt::Return(IrExpr {
                     ty: IrType::F64,

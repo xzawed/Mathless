@@ -21,7 +21,7 @@
 //! param     := 'out'? ident ':' type
 //! type      := 'f64' | 'bool' | 'i32' | 'string'
 //! block     := '{' stmt* '}'
-//! stmt      := 'if' expr block | 'while' expr block
+//! stmt      := if_stmt | 'while' expr block
 //!            | 'for' ident 'in' expr '..' expr block    … `for` and `in` are contextual
 //!            | 'return' expr?
 //!            | 'return' '(' expr (',' expr)+ ')'       … the comma is what tells it from an expr
@@ -30,6 +30,10 @@
 //!            | 'let' 'mut'? ident '=' expr
 //!            | 'let' '(' ident (',' ident)+ ')' '=' (call | try_call)    … '_' is an ident
 //!            | ident '=' expr
+//! if_stmt   := 'if' expr block ('else' (if_stmt | block))?
+//! if_value  := 'if' expr '{' expr '}' 'else' (if_value | '{' expr '}')
+//!                                                      … after `if` a statement is what is read
+//!                                                      … first, so this one never starts one
 //! try_call  := 'try' ident '(' args? ')'               … `typeck` allows it as the whole
 //!                                                      … `expr` of a statement above, and as a
 //!                                                      … piece of a returned text
@@ -42,7 +46,7 @@
 //! cast      := unary ('as' type)*
 //! unary     := ('-'|'!') unary | primary
 //! primary   := number | int_literal | string_literal | 'true' | 'false'
-//!            | ident | ident '(' args? ')' | try_call | '(' expr ')'
+//!            | ident | ident '(' args? ')' | try_call | '(' expr ')' | if_value
 //! args      := expr (',' expr)*
 //! ```
 //!
@@ -107,7 +111,12 @@ fn tree_depth(body: &[Stmt]) -> u32 {
         max = max.max(d);
         match n {
             Node::S(s) => match s {
-                Stmt::If { cond, body } | Stmt::While { cond, body } => {
+                Stmt::If { cond, body, other } => {
+                    work.push((Node::E(cond), d + 1));
+                    let both = body.iter().chain(other);
+                    work.extend(both.map(|s| (Node::S(s), d + 1)));
+                }
+                Stmt::While { cond, body } => {
                     work.push((Node::E(cond), d + 1));
                     work.extend(body.iter().map(|s| (Node::S(s), d + 1)));
                 }
@@ -143,6 +152,9 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                 }
                 Expr::Call { args, .. } | Expr::TryCall { args, .. } => {
                     work.extend(args.iter().map(|a| (Node::E(a), d + 1)))
+                }
+                Expr::If { cond, then, other } => {
+                    work.extend([cond, then, other].map(|e| (Node::E(e), d + 1)));
                 }
                 // The base is a name, so only the index is a subtree.
                 Expr::Index { index, .. } => work.push((Node::E(index), d + 1)),
@@ -201,7 +213,16 @@ const MAX_TREE_DEPTH: u32 = 64;
 /// advice that always works: `let` cannot name a part of a text, which is built only where it
 /// is returned.
 const CHAIN_LEVELS: &str = "and so does every operator in a chain like `a + b + c`. Split a long \
-     chain in two with parentheses: `(…) + (…)`";
+     chain in two with parentheses: `(…) + (…)`, and a long `else if` into separate `if`s that \
+     each end in `return`";
+
+/// What follows a branch of an `if`.
+enum AfterBranch {
+    Nothing,
+    Else,
+    /// `else` is consumed and the parser stands on the `if`.
+    ElseIf,
+}
 
 struct Parser {
     toks: Vec<Spanned>,
@@ -251,8 +272,8 @@ impl Parser {
     fn enter(&mut self) -> Result<(), ParseError> {
         if self.depth >= MAX_NESTING {
             return self.err_as_written(format!(
-                "this is nested more than {MAX_NESTING} levels deep. Blocks, parentheses, calls and \
-                 conversions each add a level, {CHAIN_LEVELS}"
+                "this is nested more than {MAX_NESTING} levels deep. Blocks, parentheses, calls, \
+                 conversions and every `else if` each add a level, {CHAIN_LEVELS}"
             ));
         }
         self.depth += 1;
@@ -367,7 +388,8 @@ impl Parser {
                 if depth > MAX_TREE_DEPTH {
                     return self.err_as_written(format!(
                         "function '{}' is {depth} levels deep; the limit is {MAX_TREE_DEPTH}. \
-                         Blocks, calls and conversions each add a level, {CHAIN_LEVELS}",
+                         Blocks, calls, conversions and every `else if` each add a level, \
+                         {CHAIN_LEVELS}",
                         f.name
                     ));
                 }
@@ -519,7 +541,6 @@ impl Parser {
     /// ordinary names, and this only improves the message where a statement was expected.
     fn unsupported_statement(name: &str) -> Option<&'static str> {
         match name {
-            "else" => Some("`else` branches"),
             "break" => Some("`break` statements"),
             "continue" => Some("`continue` statements"),
             "switch" | "match" | "case" => Some("`switch`/`match` statements"),
@@ -740,11 +761,21 @@ impl Parser {
 
     /// Does the parenthesis at token `open` hold a list — a comma of its own, not one inside a
     /// call or another parenthesis? With it, where the parenthesis closes (or where the tokens
-    /// that could belong to it end).
+    /// that could belong to it end). A brace ends them, unless an `if` in here has opened it.
     fn list_at(&self, open: usize) -> (bool, usize) {
         let (mut depth, mut commas) = (0u32, false);
+        let (mut chooses, mut braces) = (false, 0u32);
         for (i, t) in self.toks.iter().enumerate().skip(open) {
             match t.tok {
+                Token::If => chooses = true,
+                Token::LBrace if chooses => {
+                    braces += 1;
+                    depth += 1;
+                }
+                Token::RBrace if braces > 0 => {
+                    braces -= 1;
+                    depth = depth.saturating_sub(1);
+                }
                 Token::LParen | Token::LBracket => depth += 1,
                 Token::RParen | Token::RBracket => {
                     depth = depth.saturating_sub(1);
@@ -941,12 +972,11 @@ impl Parser {
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
         match self.peek() {
-            Token::If => {
-                self.pos += 1;
-                let cond = self.parse_expr()?;
-                let body = self.parse_block()?;
-                Ok(Stmt::If { cond, body })
-            }
+            Token::If => self.parse_if(),
+            Token::Else => self.err(
+                "an `else` stands right after the `}` of the `if` it belongs to: \
+                 `if c { … } else { … }`",
+            ),
             Token::While => {
                 self.pos += 1;
                 let cond = self.parse_expr()?;
@@ -1235,6 +1265,99 @@ impl Parser {
         })
     }
 
+    /// `if` as a statement, with every `else` that belongs to it.
+    fn parse_if(&mut self) -> Result<Stmt, ParseError> {
+        self.pos += 1; // 'if'
+        let cond = self.parse_expr()?;
+        let body = self.parse_block()?;
+        let other = match self.after_branch()? {
+            AfterBranch::Nothing => Vec::new(),
+            AfterBranch::Else => self.parse_block()?,
+            AfterBranch::ElseIf => {
+                self.enter()?;
+                let next = self.parse_if();
+                self.depth -= 1;
+                vec![next?]
+            }
+        };
+        Ok(Stmt::If { cond, body, other })
+    }
+
+    /// `if` where a value stands. The caller has charged the level its node adds; it is released
+    /// with the whole expression, like every other node's (see [`Self::parse_expr`]).
+    fn parse_value_if(&mut self) -> Result<Expr, ParseError> {
+        self.pos += 1; // 'if'
+        let cond = Box::new(self.parse_expr()?);
+        let then = Box::new(self.parse_value_branch()?);
+        let other =
+            match self.after_branch()? {
+                AfterBranch::Nothing => return self.err_as_written(
+                    "an `if` that gives a value has no value when its condition is false — add \
+                     `else { … }` with the value to use then",
+                ),
+                AfterBranch::Else => self.parse_value_branch()?,
+                AfterBranch::ElseIf => {
+                    self.enter()?;
+                    self.parse_value_if()?
+                }
+            };
+        Ok(Expr::If {
+            cond,
+            then,
+            other: Box::new(other),
+        })
+    }
+
+    /// `{ <expr> }`: one branch of an `if` that gives a value.
+    fn parse_value_branch(&mut self) -> Result<Expr, ParseError> {
+        const ONE: &str = "each branch of an `if` that gives a value holds one expression and \
+             nothing else. Where a branch needs statements, use an `else` statement and assign or \
+             return in each: `if c { … } else { … }`";
+        self.eat(&Token::LBrace, "'{'")?;
+        if matches!(
+            self.peek(),
+            Token::RBrace | Token::Let | Token::Return | Token::Fail | Token::While
+        ) {
+            return self.err_as_written(ONE);
+        }
+        let value = self.parse_expr()?;
+        match self.peek() {
+            Token::RBrace => {
+                self.pos += 1;
+                Ok(value)
+            }
+            Token::Semicolon => self.err(Self::NO_SEPARATOR),
+            Token::Eof => self.err("unexpected end of input inside a branch (missing '}')"),
+            _ => self.err(ONE),
+        }
+    }
+
+    /// What stands after the `}` of a branch, with the `else` consumed.
+    fn after_branch(&mut self) -> Result<AfterBranch, ParseError> {
+        match self.peek() {
+            Token::Else => self.pos += 1,
+            // Ordinary names, so `elif = 1` is still an assignment.
+            Token::Ident(word)
+                if matches!(word.as_str(), "elif" | "elsif" | "elseif")
+                    && !matches!(self.peek_at(1), Token::Assign | Token::LBracket) =>
+            {
+                return self.err(format!(
+                    "`{word}` is not in Mathless — another condition is `else if c {{ … }}`"
+                ));
+            }
+            _ => return Ok(AfterBranch::Nothing),
+        }
+        match self.peek() {
+            Token::If => Ok(AfterBranch::ElseIf),
+            Token::LBrace => Ok(AfterBranch::Else),
+            other => self.err(format!(
+                "after `else` comes another condition, `else if c {{ … }}`, or the last branch, \
+                 `else {{ … }}` — found {}",
+                other.shown()
+            )),
+        }
+    }
+
     /// `return <e>`, `let x = <e>` or `x = <e>`. A `try` call that is the whole expression makes
     /// the statement form of DP-F2; inside a larger one it stays [`Expr::TryCall`].
     fn one_value(dest: TryDest, value: Expr) -> Stmt {
@@ -1501,10 +1624,10 @@ impl Parser {
                      (LANGUAGE.md). Multiply or divide by a power of two instead"
                 ))
             }
-            Token::If => self.err(
-                "`if` is a statement, not an expression — declare `let mut x = …` and assign \
-                 it inside the `if`",
-            ),
+            Token::If => {
+                self.enter()?;
+                self.parse_value_if()
+            }
             Token::LBracket => {
                 let open = self.pos;
                 self.pos += 1;

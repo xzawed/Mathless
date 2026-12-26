@@ -434,7 +434,12 @@ fn fold_block(
     };
     for s in body {
         match s {
-            Stmt::If { cond, body } | Stmt::While { cond, body } => {
+            Stmt::If { cond, body, other } => {
+                fold_expr(cond, literal);
+                fold_block(body, literal, fname)?;
+                fold_block(other, literal, fname)?;
+            }
+            Stmt::While { cond, body } => {
                 fold_expr(cond, literal);
                 fold_block(body, literal, fname)?;
             }
@@ -520,6 +525,11 @@ fn fold_expr(e: &mut Expr, literal: &HashMap<&str, Expr>) {
         Expr::Binary { lhs, rhs, .. } => {
             fold_expr(lhs, literal);
             fold_expr(rhs, literal);
+        }
+        Expr::If { cond, then, other } => {
+            for part in [cond, then, other] {
+                fold_expr(part, literal);
+            }
         }
         Expr::Index { index, .. } => fold_expr(index, literal),
         Expr::NewList { value, length } => {
@@ -738,6 +748,11 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
                 expr(lhs, out);
                 expr(rhs, out);
             }
+            Expr::If { cond, then, other } => {
+                for part in [cond, then, other] {
+                    expr(part, out);
+                }
+            }
             // The base of an index is a name, so only the index itself can hold a call.
             Expr::Index { index, .. } => expr(index, out),
             Expr::NewList { value, length } => {
@@ -749,7 +764,12 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
     }
     for s in body {
         match s {
-            Stmt::If { cond, body } | Stmt::While { cond, body } => {
+            Stmt::If { cond, body, other } => {
+                expr(cond, out);
+                collect_calls(body, out);
+                collect_calls(other, out);
+            }
+            Stmt::While { cond, body } => {
                 expr(cond, out);
                 collect_calls(body, out);
             }
@@ -1195,11 +1215,11 @@ fn check_function(
 
 /// Definite assignment for `out` parameters (DP-O2).
 ///
-/// Conservative and deliberately simple: an assignment inside an `if`, `while` or `for` body
-/// does NOT count once control leaves it, because none is guaranteed to run — Mathless has no
-/// `else`, so there is no two-branch case to merge. A `return` inside such a body still sees
-/// the assignments made along its own path, which is what makes the natural shape
-/// (`if c { t = 0  return … }`) compile.
+/// Conservative and deliberately simple: an assignment inside a `while` or `for` body does NOT
+/// count once control leaves it, because the body may not run. After an `if`, what every branch
+/// that goes on has assigned counts; without an `else` one of them assigned nothing
+/// (SPEC-else-min-max §2.1). A `return` inside any of these still sees the assignments made along
+/// its own path, which is what makes the natural shape (`if c { t = 0  return … }`) compile.
 ///
 /// `fail` is exempt (DP-O3): on a non-zero status the host reads no out-param at all.
 fn check_outs_assigned<'a>(
@@ -1238,9 +1258,27 @@ fn check_outs_assigned<'a>(
                     )));
                 }
             }
-            // A branch body may not run, so its assignments do not survive it. Returns inside
+            IrStmt::If { body, other, .. } => {
+                let mut after: Option<Vec<&str>> = None;
+                for branch in [body, other] {
+                    let mut inner = assigned.clone();
+                    check_outs_assigned(branch, outs, &mut inner, fname)?;
+                    // One that leaves the function has no say in what holds after the `if`.
+                    if !block_always_returns(branch) {
+                        if let Some(before) = after {
+                            inner.retain(|o| before.contains(o));
+                        }
+                        after = Some(inner);
+                    }
+                }
+                // When every branch leaves, nothing after this `if` is ever asked.
+                if let Some(after) = after {
+                    *assigned = after;
+                }
+            }
+            // A loop body may not run, so its assignments do not survive it. Returns inside
             // it are still checked, against the path that reaches them.
-            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
+            IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
                 let mut inner = assigned.clone();
                 check_outs_assigned(body, outs, &mut inner, fname)?;
             }
@@ -1335,13 +1373,14 @@ fn check_block(
         // precisely because the `matches!` list it replaced was invisible to this lint, which
         // is what let #161 happen.
         #[allow(clippy::wildcard_enum_match_arm)]
-        let kw = match &out[i] {
-            IrStmt::Fail(_) => "fail",
-            IrStmt::TryCall { .. } | IrStmt::CallMany { tried: true, .. } => "return try",
-            _ => "return",
+        let what = match &out[i] {
+            IrStmt::Fail(_) => "`fail`",
+            IrStmt::TryCall { .. } | IrStmt::CallMany { tried: true, .. } => "`return try`",
+            IrStmt::If { .. } => "an `if` whose every branch leaves the function",
+            _ => "`return`",
         };
         return Err(TypeError::new(format!(
-            "function '{fname}': unreachable statement after `{kw}` — everything following it \
+            "function '{fname}': unreachable statement after {what} — everything following it \
              is dead code"
         )));
     }
@@ -1794,6 +1833,8 @@ fn check_text(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         | Expr::Unary { .. }
         | Expr::Cast { .. }
         | Expr::Binary { .. }
+        // Its branches hold no built text, so nothing in it is a piece of this one.
+        | Expr::If { .. }
         | Expr::Index { .. }
         | Expr::NewList { .. } => check_expr(e, scope, fname, sigs),
     }
@@ -2077,9 +2118,8 @@ fn check_return_many(
 fn uses_result(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
         Stmt::ResultLen(_) | Stmt::ResultSet { .. } => true,
-        Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-            uses_result(body)
-        }
+        Stmt::If { body, other, .. } => uses_result(body) || uses_result(other),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => uses_result(body),
         Stmt::SetElem { .. }
         | Stmt::Return(_)
         | Stmt::ReturnNothing
@@ -2098,9 +2138,8 @@ fn has_return(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
         Stmt::Return(_) | Stmt::ReturnNothing | Stmt::ReturnMany(_) => true,
         Stmt::TryCall { dest, .. } => *dest == ast::TryDest::Return,
-        Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
-            has_return(body)
-        }
+        Stmt::If { body, other, .. } => has_return(body) || has_return(other),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => has_return(body),
         Stmt::ResultLen(_)
         | Stmt::ResultSet { .. }
         | Stmt::SetElem { .. }
@@ -2123,7 +2162,8 @@ fn names_a_local_result(body: &[Stmt]) -> bool {
         },
         Stmt::LetMany { names, .. } => names.iter().flatten().any(is),
         Stmt::For { var, body, .. } => is(var) || names_a_local_result(body),
-        Stmt::If { body, .. } | Stmt::While { body, .. } => names_a_local_result(body),
+        Stmt::If { body, other, .. } => names_a_local_result(body) || names_a_local_result(other),
+        Stmt::While { body, .. } => names_a_local_result(body),
         Stmt::ResultLen(_)
         | Stmt::ResultSet { .. }
         | Stmt::SetElem { .. }
@@ -2198,10 +2238,9 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
         for s in body {
             // Every statement is listed: this was an `if let`, which a new block statement
             // would have walked straight past without a compile error (SPEC-for-range §6).
-            let body = match s {
-                ast::Stmt::If { body, .. }
-                | ast::Stmt::While { body, .. }
-                | ast::Stmt::For { body, .. } => body,
+            let blocks = match s {
+                ast::Stmt::If { body, other, .. } => vec![body, other],
+                ast::Stmt::While { body, .. } | ast::Stmt::For { body, .. } => vec![body],
                 ast::Stmt::ResultLen(_)
                 | ast::Stmt::ResultSet { .. }
                 | ast::Stmt::SetElem { .. }
@@ -2215,16 +2254,16 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
                 | ast::Stmt::LetMany { .. }
                 | ast::Stmt::ReturnMany(_) => continue,
             };
-            for inner in body {
-                if matches!(inner, ast::Stmt::ResultLen(_)) {
+            for body in blocks {
+                if body.iter().any(|s| matches!(s, ast::Stmt::ResultLen(_))) {
                     return Err(TypeError::new(format!(
                         "function '{fname}': `{RESULT} <n>` must be at the top level of the \
                          function body. Inside an `if` or a loop it may not run, and then the \
                          module writes into the host's buffer without ever checking its capacity"
                     )));
                 }
+                nested(body, fname)?;
             }
-            nested(body, fname)?;
         }
         Ok(())
     }
@@ -2269,9 +2308,12 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
     fn writes_before(body: &[ast::Stmt], upto: usize) -> bool {
         body[..upto].iter().any(|s| match s {
             ast::Stmt::ResultSet { .. } => true,
-            ast::Stmt::If { body, .. }
-            | ast::Stmt::While { body, .. }
-            | ast::Stmt::For { body, .. } => writes_before(body, body.len()),
+            ast::Stmt::If { body, other, .. } => {
+                writes_before(body, body.len()) || writes_before(other, other.len())
+            }
+            ast::Stmt::While { body, .. } | ast::Stmt::For { body, .. } => {
+                writes_before(body, body.len())
+            }
             ast::Stmt::ResultLen(_)
             | ast::Stmt::SetElem { .. }
             | ast::Stmt::Return(_)
@@ -2299,9 +2341,8 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
         body.iter().any(|s| match s {
             ast::Stmt::Fail(_) | ast::Stmt::TryCall { .. } => true,
             ast::Stmt::LetMany { tried, .. } => *tried,
-            ast::Stmt::If { body, .. }
-            | ast::Stmt::While { body, .. }
-            | ast::Stmt::For { body, .. } => fails_after(body),
+            ast::Stmt::If { body, other, .. } => fails_after(body) || fails_after(other),
+            ast::Stmt::While { body, .. } | ast::Stmt::For { body, .. } => fails_after(body),
             ast::Stmt::ResultLen(_)
             | ast::Stmt::ResultSet { .. }
             | ast::Stmt::SetElem { .. }
@@ -2378,16 +2419,11 @@ fn check_stmt(
         Stmt::SetElem { name, index, value } => {
             check_set_elem(name, index, value, scope, fname, sigs)
         }
-        Stmt::If { cond, body } => {
-            let cond = check_expr(cond, scope, fname, sigs)?;
-            if cond.ty != IrType::Bool {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': if condition must be bool, found {}",
-                    cond.ty
-                )));
-            }
+        Stmt::If { cond, body, other } => {
+            let cond = check_if_condition(cond, scope, fname, sigs)?;
             let body = check_block(body, scope, ret, fname, fallible, errors, sigs)?;
-            Ok(IrStmt::If { cond, body })
+            let other = check_block(other, scope, ret, fname, fallible, errors, sigs)?;
+            Ok(IrStmt::If { cond, body, other })
         }
         Stmt::While { cond, body } => {
             let cond = check_expr(cond, scope, fname, sigs)?;
@@ -2458,6 +2494,7 @@ fn check_stmt(
                 | Expr::Unary { .. }
                 | Expr::Cast { .. }
                 | Expr::Binary { .. }
+                | Expr::If { .. }
                 | Expr::Index { .. }
                 | Expr::NewList { .. } => None,
             };
@@ -2513,6 +2550,8 @@ fn check_stmt(
                 && !matches!(
                     e.kind,
                     IrExprKind::ConstStr(_)
+                        // Borrowed whichever branch gives it ([`check_branch`]).
+                        | IrExprKind::If { .. }
                         | IrExprKind::Var { .. }
                         | IrExprKind::Concat(_)
                         // The fourth built form. Like the others it has no value until
@@ -3023,6 +3062,8 @@ fn is_built_string(e: &IrExpr) -> bool {
         // Also unreachable behind the guard (`byte_len` is an i32), and also spelled out
         // rather than inherited: it READS borrowed bytes and produces none.
         IrExprKind::ByteLen(_) => false,
+        // One of two borrowed strings: [`check_branch`] refuses a built one in either.
+        IrExprKind::If { .. } => false,
         IrExprKind::Binary { op, .. } => match op {
             // `a + b` on strings is concatenation before `flatten_concat` rewrites it.
             IrBinOp::Add => true,
@@ -3152,8 +3193,86 @@ fn reject_built_string(e: &IrExpr, fname: &str, position: &str) -> Result<(), Ty
     Ok(())
 }
 
+/// The condition of an `if`, whether it is a statement or gives a value.
+fn check_if_condition(
+    cond: &Expr,
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<IrExpr, TypeError> {
+    let cond = check_expr(cond, scope, fname, sigs)?;
+    if cond.ty != IrType::Bool {
+        return Err(TypeError::new(format!(
+            "function '{fname}': if condition must be bool, found {}",
+            cond.ty
+        )));
+    }
+    Ok(cond)
+}
+
+/// One branch of an `if` that gives a value: a number, a bool, or a whole string. What is not a
+/// value of its own — a call that can fail, an array, a text still to be built — belongs in the
+/// statement, which can assign or return it (SPEC-else-min-max §2.2).
+fn check_branch(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExpr, TypeError> {
+    let refused = |what: &str| {
+        Err(TypeError::new(format!(
+            "function '{fname}': a branch of an `if` that gives a value cannot hold {what}. Use \
+             the statement, and assign or `return` in each branch: `if c {{ … }} else {{ … }}`"
+        )))
+    };
+    const BUILT: &str = "a string that is built (`+`, `as string`, `byte_slice`, `fixed`, \
+                         `grouped`, a call to a function that returns text)";
+    if let Expr::Call { name, .. } | Expr::TryCall { name, .. } = e {
+        if let Some(sig) = sigs.get(name) {
+            if matches!(e, Expr::TryCall { .. }) && sig.fallible && sig.ret != IrType::Nothing {
+                return refused("a call with `try`");
+            }
+            if sig.ret == IrType::Str {
+                return refused(BUILT);
+            }
+        }
+    }
+    if matches!(e, Expr::NewList { .. }) {
+        return refused("an array");
+    }
+    let e = check_expr(e, scope, fname, sigs)?;
+    if matches!(e.ty, IrType::Array(_)) {
+        return refused("an array");
+    }
+    if is_built_string(&e) {
+        return refused(BUILT);
+    }
+    Ok(e)
+}
+
 fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExpr, TypeError> {
     match e {
+        Expr::If { cond, then, other } => {
+            let cond = check_if_condition(cond, scope, fname, sigs)?;
+            let then = check_branch(then, scope, fname, sigs)?;
+            let other = check_branch(other, scope, fname, sigs)?;
+            if then.ty != other.ty {
+                let numbers = [then.ty, other.ty];
+                let hint = if numbers.contains(&IrType::I32) && numbers.contains(&IrType::F64) {
+                    " — there is no implicit conversion, so add `as f64` to the i32"
+                } else {
+                    ""
+                };
+                return Err(TypeError::new(format!(
+                    "function '{fname}': the branches of an `if` that gives a value have one \
+                     type, found {} and {}{hint}",
+                    then.ty, other.ty
+                )));
+            }
+            Ok(IrExpr {
+                ty: then.ty,
+                kind: IrExprKind::If {
+                    cond: Box::new(cond),
+                    then: Box::new(then),
+                    other: Box::new(other),
+                },
+            })
+        }
         Expr::Number(n) => Ok(IrExpr {
             ty: IrType::F64,
             kind: IrExprKind::ConstF64(*n),

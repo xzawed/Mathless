@@ -1,6 +1,6 @@
 # SPEC — `else`, 값을 고르는 `if`, `min`/`max`
 
-> **상태: SPEC 확정, 구현 전**(2026-12-26) — DP-AD1~AD8 사용자 확인(권고안 그대로, AD1 · AD4 · AD5 · AD6은 따로 물어 확인).
+> **상태: SPEC 확정, AD-1 구현 완료 · AD-2 전**(2026-12-26) — DP-AD1~AD8 사용자 확인(권고안 그대로, AD1 · AD4 · AD5 · AD6은 따로 물어 확인).
 > **근거 수준:** E2 — 처음부터 쓴 28개 폴더를 세고, 셋을 모두 넣은 시제품으로 작성자 넷에게 쓰게 해 채점했다(§0). 시제품은 버리는 코드다.
 
 - 선행: `SPEC-wide-intermediates.md`(정확한 트리), `SPEC-module-lists.md` §2.5(배열 읽기의 순서), `SPEC-string-output.md`.

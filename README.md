@@ -385,7 +385,7 @@ Neither helper reaches the export table.
 | **Types** | `f64`, `bool`, `i32`, `string`, and arrays `[i32]`, `[f64]`, `[bool]` |
 | **Functions** | `export fn` is visible to the host; `fn` is internal and callable from other functions. Recursion is rejected at compile time. |
 | **Locals** | `let`, `let mut`, assignment |
-| **Control flow** | `if`, `while`, `for i in a..b` (`b` is not visited), `return`. There is no `else`, `break` or `continue` yet. |
+| **Control flow** | `if` / `else if` / `else`, `while`, `for i in a..b` (`b` is not visited), `return`. An `if` with an `else` is also a value: `let fee = if vip { 0 } else { 3000 }`. There is no `break` or `continue` yet. |
 | **Operators** | `+ - * /`, `%` on `i32`, comparisons, unary `-` and `!`, short-circuit `&&` and `\|\|` |
 | **Conversions** | Explicit `as` between the numeric types; `i32 as string` renders a number |
 | **Strings** | Parameters and `-> string!` returns. An internal function may return text too, `-> string`, and the caller joins it in its own `return`. `==` and `!=` compare bytes. `+` concatenates and `byte_slice` cuts, but neither result can be named: a concatenation can only be returned, and a slice returned or compared. |

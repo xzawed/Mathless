@@ -67,10 +67,6 @@ fn readable(label: &str, msg: &str) {
 #[test]
 fn control_flow_that_does_not_exist_yet() {
     rejected(
-        "else",
-        "export fn f(a: f64, b: f64) -> f64 { if a > b { return a } else { return b } }",
-    );
-    rejected(
         "break",
         "export fn f(a: f64, b: f64) -> f64 { while a > b { break }  return a }",
     );
@@ -283,7 +279,6 @@ const GAPS: &[(&str, &str)] = &[
     ("`enum`", "enum declaration"),
     ("option", "option type"),
     ("원소 반복 `for v in xs`", "for over elements"),
-    ("else", "else"),
     ("break", "break"),
     ("복합 대입", "compound assign"),
     ("비트", "bitwise &"),
@@ -333,10 +328,9 @@ fn this_file_covers_the_language_md_gap_list() {
 
     // Matched inside the GAP BLOCK, not the whole document. Searching the whole file was the
     // defect (STATUS §9-A A1): every term also occurs in the "현재 구현된 표면" list above it
-    // — `else` in "**`else` 없음**", `재귀` in "**재귀는 금지**", `배열` in "정적 NUL 종료
-    // 바이트 배열" — so the entire block could be DELETED and this test stayed green. It was
-    // asserting that the document mentions the words, and a document saying the opposite
-    // mentions them too.
+    // — `재귀` in "**재귀는 금지**", `배열` in "정적 NUL 종료 바이트 배열" — so the entire
+    // block could be DELETED and this test stayed green. It was asserting that the document
+    // mentions the words, and a document saying the opposite mentions them too.
     let anchor = "아직 아님";
     assert_eq!(
         language_md.matches(anchor).count(),
@@ -453,8 +447,8 @@ fn array_misuse_is_refused_with_a_readable_message() {
 }
 
 /// **A known gap is named where the author meets it.** Each of these was refused with a token
-/// dump — `found Ident("t")`, `found Lt`, `found If`, `found LBracket` — so the author learned
-/// nothing about which feature was missing (the 2026-09-26 §7 sweep met all four).
+/// dump — `found Ident("t")`, `found Lt`, `found LBracket` — so the author learned nothing about
+/// which feature was missing (the 2026-09-26 §7 sweep met them all).
 ///
 /// One short concept phrase per case, not a sentence — the module doc explains why wording is
 /// never pinned.
@@ -467,10 +461,6 @@ fn a_known_gap_is_named_where_it_is_met() {
         ),
         ("export fn f(a: i32) -> i32 { return a << 2 }", "bit shift"),
         ("export fn f(a: i32) -> i32 { return a >> 2 }", "bit shift"),
-        (
-            "export fn f(a: i32) -> i32 { let x = if a > 0 { 1 } else { 2 }  return x }",
-            "`if` is a statement",
-        ),
         (
             "export fn f() -> i32 { let ys = [1, 2]  return 0 }",
             "array literals",

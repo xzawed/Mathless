@@ -496,10 +496,6 @@ fn the_earlier_error_wins_even_when_the_later_one_is_a_lex_error() {
 fn control_flow_that_does_not_exist_is_named_in_statement_position() {
     for (src, want) in [
         (
-            "export fn f(a: f64, b: f64) -> f64 { if a > b { return a } else { return b } }",
-            "else",
-        ),
-        (
             "export fn f(a: f64, b: f64) -> f64 { while a > b { break } return a }",
             "break",
         ),
@@ -770,7 +766,7 @@ fn a_refusal_says_what_to_write_instead() {
         ),
         (
             "export fn f(n: i32) -> i32 { return n > 1 ? 1 : 2 }",
-            &["let mut x = b", "if c { x = a }"][..],
+            &["`?`", "`if c { a } else { b }`"][..],
             "a conditional expression",
         ),
         (

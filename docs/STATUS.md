@@ -235,7 +235,7 @@
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로(순서는 측정에서 나온 권고이고, SPEC은 사용자 확인이 먼저다):
 >
-> 1. **`else`** — `min`/`max`와 함께 놓고 무엇이 먼저인지 정한 뒤 SPEC을 쓴다(§9-93.6 · §9-94.3).
+> 1. **`slices/SPEC-else-min-max.md`를 그 §6대로 구현한다**(`else` 문 · 값 `if` · `min`/`max`). DP-AD1~AD8은 확인받았다. AD-1(`else` 문과 값 `if`)이 먼저다.
 > 2. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
 > 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.

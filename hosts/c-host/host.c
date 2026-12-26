@@ -70,6 +70,7 @@
 #include "schedule.h"
 #include "allocate.h"
 #include "picking.h"
+#include "parking.h"
 #include "order.h"
 /* Included for the header alone (N1): these are exercised by the Rust oracle, but
  * until now no C compiler had read the headers that ship beside them. `shapes.h` is the
@@ -186,6 +187,11 @@ typedef int32_t (*parcel_notice_fn)(const char *, int32_t, int32_t, int32_t, cha
 typedef int32_t (*voucher_price_fn)(int32_t, int32_t, const char *, int32_t, int32_t *);
 typedef int32_t (*voucher_note_fn)(int32_t, int32_t, const char *, int32_t, char *, int32_t,
                                    int32_t *);
+/* parking.mls: `else`, an `if` that gives a value, `min` and `max` (SPEC-else-min-max). None of
+   them has a shape of its own here. */
+typedef int32_t (*fee_fn)(int32_t, bool, int32_t *);
+typedef int32_t (*stay_fn)(int32_t, char *, int32_t, int32_t *);
+typedef int32_t (*longest_full_fn)(const int32_t *, int32_t, int32_t, int32_t *);
 /* shapes.mls: the nine export shapes a wrong adapter reproduces without complaint. Their
    header was included here from N1 onward and none of them was ever CALLED by a C host - the
    values lived only behind hand-written transmutes in the Rust oracle, which is the emitter's
@@ -336,6 +342,10 @@ _Static_assert(_Generic(&mlx_voucher_price, voucher_price_fn: 1, default: 0),
                "generated mlx_voucher_price signature changed");
 _Static_assert(_Generic(&mlx_voucher_note, voucher_note_fn: 1, default: 0),
                "generated mlx_voucher_note signature changed");
+_Static_assert(_Generic(&mlx_fee, fee_fn: 1, default: 0), "generated mlx_fee signature changed");
+_Static_assert(_Generic(&mlx_stay, stay_fn: 1, default: 0), "generated mlx_stay signature changed");
+_Static_assert(_Generic(&mlx_longest_full, longest_full_fn: 1, default: 0),
+               "generated mlx_longest_full signature changed");
 
 static int failures = 0;
 
@@ -1303,6 +1313,56 @@ int main(int argc, char **argv) {
         }
     }
     FreeLibrary(vo);
+
+    /* --- parking.dll: `else`, a value `if`, `min` and `max` (SPEC-else-min-max) --- */
+    HMODULE lot = load(dir, "parking.dll", expected_abi, ML_PARKING_IFACE_HASH);
+    if (lot == NULL) {
+        return 1;
+    }
+    {
+        fee_fn fee = (fee_fn)sym(lot, "mlx_fee");
+        stay_fn stay = (stay_fn)sym(lot, "mlx_stay");
+        longest_full_fn longest_full = (longest_full_fn)sym(lot, "mlx_longest_full");
+        if (fee && stay && longest_full) {
+            int32_t v = -7;
+            check(fee(30, false, &v) == 0 && v == 0, "`max` keeps the free half hour at 0");
+            check(fee(31, false, &v) == 0 && v == 500, "and the minute after it costs");
+            check(fee(389, false, &v) == 0 && v == 18000 && fee(1439, false, &v) == 0 &&
+                      v == 18000,
+                  "`min` holds a day to its limit");
+            check(fee(1471, true, &v) == 0 && v == 9250, "a resident pays half");
+            check(fee(180000000, true, &v) == 0 && v == 1125000000,
+                  "half of a price outside i32 is exact");
+            v = -7;
+            check(fee(180000000, false, &v) == ML_ST_OVERFLOW && v == -7,
+                  "and the whole of it is refused");
+            check(fee(-1, true, &v) == ML_PARKING_ERR_E_BAD_TIME && v == -7,
+                  "a refusal before any of it arrives as its own code");
+
+            static const struct {
+                int32_t minutes;
+                const char *text;
+            } stays[] = {{0, "0 minutes"}, {1, "1 minute"},  {59, "59 minutes"},
+                         {60, "1 hour"},   {119, "1 hour"}, {120, "2 hours"}};
+            int all = 1;
+            for (size_t i = 0; i < sizeof stays / sizeof stays[0]; i++) {
+                char b[16];
+                int32_t need = -7;
+                all = all && stay(stays[i].minutes, b, (int32_t)sizeof b, &need) == 0 &&
+                      strcmp(b, stays[i].text) == 0 && need == (int32_t)strlen(b) + 1;
+            }
+            check(all, "each branch of `else if` returns its own text");
+            int32_t need = -7;
+            check(stay(-1, NULL, 0, &need) == ML_PARKING_ERR_E_BAD_TIME && need == -7,
+                  "and the branch that fails sets no length");
+
+            const int32_t cars[7] = {9, 10, 12, 4, 10, 10, 11};
+            check(longest_full(cars, 7, 10, &v) == 0 && v == 3 &&
+                      longest_full(cars, 7, 13, &v) == 0 && v == 0,
+                  "`else` starts the count again");
+        }
+    }
+    FreeLibrary(lot);
 
     /* --- shapes.dll: the nine export shapes a wrong adapter gets wrong QUIETLY ---
      *

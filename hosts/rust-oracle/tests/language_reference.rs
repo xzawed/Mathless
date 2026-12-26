@@ -78,6 +78,17 @@ fn the_documented_choices_compile_and_answer() {
     assert_eq!(pieces(0).as_deref(), Ok("none"));
     assert_eq!(pieces(1).as_deref(), Ok("1 piece"));
     assert_eq!(pieces(2).as_deref(), Ok("2 pieces"));
+    let cut = |price: i32, percent: i32| {
+        let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(b"mlx_cut\0").unwrap()) };
+        let mut v = 0;
+        assert_eq!(unsafe { f(price, percent, &mut v) }, 0);
+        v
+    };
+    assert_eq!(cut(30_000, 10), 3000);
+    assert_eq!(cut(300_000, 10), 20_000);
+    assert_eq!(cut(2_000_000_000, 90), 20_000, "exact inside");
+    assert_eq!(cut(-5, 100), 0);
 
     let helpers = "error E = 1\n\
                    fn g(n: i32) -> i32! { if n < 0 { fail E } return n }\n\
@@ -92,6 +103,12 @@ fn the_documented_choices_compile_and_answer() {
         "f(xs: [i32], n: i32) -> i32! { return xs[if n > 0 { 1 } else { 0 }] }",
         "f(n: i32) -> bool { return if n > 0 { n } else { 0 - n } > 5 }",
         "f(n: i32) -> i32! { return n * (if n > 0 { 90 } else { 100 }) / 100 }",
+        "f(x: f64) -> f64 { return max(min(x, 1.0), 0.0) }",
+        "f(a: i32, b: i32) -> i32 { let min = 3 return min(min(a, b), min) }",
+        "f(a: i32, b: i32) -> i32 { return max(a, b, 0) }\n\
+         fn max(a: i32, b: i32, c: i32) -> i32 { return a + b + c }",
+        // What the gap block gives for `abs`.
+        "f(x: i32) -> i32! { return max(x, 0 - x) }",
     ] {
         with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
     }
@@ -105,6 +122,9 @@ fn the_documented_choices_compile_and_answer() {
         "f(xs: [i32], ys: [i32]) -> [i32]! { return if len(xs) > 0 { xs } else { ys } }",
         "f(n: i32) -> string! { return if n > 0 { n as string } else { \"-\" } }",
         "f(n: i32) -> string! { return if n > 0 { t(n) } else { \"-\" } }",
+        "f(n: i32) -> i32 { return min(n, 1, 2) }",
+        "f(n: i32) -> f64 { return max(n, 2.0) }",
+        "floor(n: f64) -> f64 { return n }",
         "f(n: i32) -> i32 { return n > 0 ? 1 : 2 }",
         "f(n: i32) -> i32 { if n > 0 { return 1 } elif n < 0 { return 2 } return 3 }",
     ] {

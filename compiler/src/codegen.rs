@@ -1372,15 +1372,19 @@ fn overflow_bail(abi: RetAbi) -> Option<String> {
     }
 }
 
-/// An i32 arithmetic node: `+ - * / %` on i32 operands, or unary `-` on one.
+/// An i32 arithmetic node: `+ - * / %`, `min` or `max` on i32 operands, or unary `-` on one.
 fn is_i32_arith(e: &IrExpr) -> bool {
     match &e.kind {
         IrExprKind::Binary { op, lhs, .. } => {
             lhs.ty == IrType::I32
                 && match op {
-                    IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul | IrBinOp::Div | IrBinOp::Rem => {
-                        true
-                    }
+                    IrBinOp::Add
+                    | IrBinOp::Sub
+                    | IrBinOp::Mul
+                    | IrBinOp::Div
+                    | IrBinOp::Rem
+                    | IrBinOp::Min
+                    | IrBinOp::Max => true,
                     IrBinOp::Lt
                     | IrBinOp::Gt
                     | IrBinOp::Le
@@ -1421,6 +1425,15 @@ fn is_i32_arith(e: &IrExpr) -> bool {
 fn computes(e: &IrExpr) -> bool {
     if let IrExprKind::If { then, other, .. } = &e.kind {
         return e.ty == IrType::I32 && (computes(then) || computes(other));
+    }
+    // Nor can the smaller or the larger of two that cannot.
+    if let IrExprKind::Binary {
+        op: IrBinOp::Min | IrBinOp::Max,
+        lhs,
+        rhs,
+    } = &e.kind
+    {
+        return e.ty == IrType::I32 && (computes(lhs) || computes(rhs));
     }
     is_i32_arith(e)
 }
@@ -1466,7 +1479,7 @@ fn ends_soon(e: &IrExpr, cx: Cx<'_>) -> bool {
 
 /// May this i32 expression be part of a PURE arithmetic tree (`SPEC-wide-intermediates` §2.1)?
 ///
-/// An arithmetic node over pure children, an `if` whose condition [`ends_soon`] and whose two
+/// An arithmetic node (`min` and `max` too) over pure children, an `if` whose condition [`ends_soon`] and whose two
 /// branches are pure, or a leaf that cannot run forever: a variable, an i32
 /// constant, `len(xs)`, a call to a loop-free infallible function whose arguments are leaves too
 /// and carry no string (DP-W2), or `xs[i]` with a pure index (`SPEC-module-lists` §2.5). With
@@ -1586,6 +1599,8 @@ fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
                 IrBinOp::Rem => {
                     "if __wr == 0 { 0i64 } else { __wl.wrapping_rem(__wr) }".to_string()
                 }
+                IrBinOp::Min => "if __wl <= __wr { __wl } else { __wr }".to_string(),
+                IrBinOp::Max => "if __wl >= __wr { __wl } else { __wr }".to_string(),
                 IrBinOp::Lt
                 | IrBinOp::Gt
                 | IrBinOp::Le
@@ -1675,7 +1690,7 @@ fn out_of_range_bail(cx: Cx<'_>) -> String {
 /// nothing (DP-W4). `None` means the ordinary lowering below applies.
 fn emit_wide(e: &IrExpr, cx: Cx<'_>) -> Option<String> {
     let bail = overflow_bail(cx.abi)?;
-    if is_i32_arith(e) && is_pure(e, cx) {
+    if computes(e) && is_i32_arith(e) && is_pure(e, cx) {
         return Some(format!(
             "(match i32::try_from({}) {{ Ok(__n) => __n, Err(_) => {{ {bail} }} }})",
             emit_exact(e, cx, &bail)
@@ -1692,7 +1707,9 @@ fn emit_wide(e: &IrExpr, cx: Cx<'_>) -> Option<String> {
         | IrBinOp::Div
         | IrBinOp::Rem
         | IrBinOp::And
-        | IrBinOp::Or => false,
+        | IrBinOp::Or
+        | IrBinOp::Min
+        | IrBinOp::Max => false,
     };
     // Typeck gives both sides of a comparison one type, so `lhs` answers for `rhs` too.
     if comparison
@@ -1896,6 +1913,26 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
                 lhs.ty,
                 rhs.ty
             );
+            // Both operands are bound, left then right, and neither is computed twice. The left
+            // one comes out when the two are equal and when it is NaN; a NaN on the right loses
+            // the comparison and comes out through the `else` (SPEC-else-min-max §2.3).
+            if let IrBinOp::Min | IrBinOp::Max = op {
+                let first = if matches!(op, IrBinOp::Min) {
+                    "<="
+                } else {
+                    ">="
+                };
+                let nan = if lhs.ty == IrType::F64 {
+                    " || __l != __l"
+                } else {
+                    ""
+                };
+                return format!(
+                    "{{ let __l = {}; let __r = {}; if __l {first} __r{nan} {{ __l }} else {{ __r }} }}",
+                    emit_expr(lhs, cx),
+                    emit_expr(rhs, cx)
+                );
+            }
             // i32 `/` and `%` are TOTAL in Mathless (SPEC-i32-division DP-D1), and Rust's are
             // not: the plain operator panics on `b == 0` and, separately, on `i32::MIN / -1`.
             // The second one is easy to miss — division overflow panics in a release build too,
@@ -1980,7 +2017,9 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
                     | IrBinOp::Eq
                     | IrBinOp::Ne
                     | IrBinOp::And
-                    | IrBinOp::Or => None,
+                    | IrBinOp::Or
+                    | IrBinOp::Min
+                    | IrBinOp::Max => None,
                 } {
                     // Checked in a fallible body (SPEC-checked-arithmetic): the same receiver-
                     // first evaluation, and no value becomes the reserved status instead of a
@@ -3402,6 +3441,7 @@ fn op_str(op: IrBinOp) -> &'static str {
         // comment kept saying it had not.
         IrBinOp::And => "&&",
         IrBinOp::Or => "||",
+        IrBinOp::Min | IrBinOp::Max => unreachable!("lowered as a block, before any symbol"),
     }
 }
 

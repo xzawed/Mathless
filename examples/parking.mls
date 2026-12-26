@@ -1,0 +1,52 @@
+// else-min-max slice: choosing one of two values, holding one to a limit, and saying what else.
+//
+// Before this slice each of these took a `let mut` with a first value that meant nothing, or a
+// function whose whole body was a choice, or a second `if` that spelled the opposite condition.
+
+error E_BAD_TIME = 1
+
+const DAY = 1440
+const DAY_MOST = 18000
+const FREE = 30
+
+// The first half hour is free, every ten minutes begun after it cost 500, and a day never costs
+// more than its limit.
+fn part_of_a_day(minutes: i32) -> i32 {
+  let paid = max(minutes - FREE, 0)
+  return min((paid + 9) / 10 * 500, DAY_MOST)
+}
+
+// In a function marked `!` the choice and the limit are part of the exact arithmetic around them:
+// the full price of a long stay may be far outside i32 while half of it is not.
+export fn fee(minutes: i32, resident: bool) -> i32! {
+  if minutes < 0 { fail E_BAD_TIME }
+  return (minutes / DAY * DAY_MOST + part_of_a_day(minutes % DAY))
+    * (if resident { 50 } else { 100 }) / 100
+}
+
+// Every branch leaves, so nothing has to follow the last one.
+export fn stay(minutes: i32) -> string! {
+  if minutes < 0 {
+    fail E_BAD_TIME
+  } else if minutes < 60 {
+    return minutes as string + if minutes == 1 { " minute" } else { " minutes" }
+  } else {
+    let hours = minutes / 60
+    return hours as string + if hours == 1 { " hour" } else { " hours" }
+  }
+}
+
+// The most hours in a row with no place left. `cars[h]` is how many stood there in hour `h`.
+export fn longest_full(cars: [i32], places: i32) -> i32! {
+  let mut row = 0
+  let mut longest = 0
+  for hour in 0..len(cars) {
+    if cars[hour] >= places {
+      row = row + 1
+      longest = max(longest, row)
+    } else {
+      row = 0
+    }
+  }
+  return longest
+}

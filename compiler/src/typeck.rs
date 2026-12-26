@@ -143,6 +143,10 @@ pub const FIXED_BUILTIN: &str = "fixed";
 /// (`SPEC-grouped-numbers`). It takes an f64 only, as `fixed` does (DP-G5).
 pub const GROUPED_BUILTIN: &str = "grouped";
 
+/// `min(a, b)` and `max(a, b)` (`SPEC-else-min-max` §2.3).
+pub const MIN_BUILTIN: &str = "min";
+pub const MAX_BUILTIN: &str = "max";
+
 /// The most decimal places `fixed` will produce. An f64 carries about 15–16 significant
 /// digits, so a tenth place is past what the value can justify — and this slice exists
 /// because silently producing digits nobody can trust is the defect it closes.
@@ -1388,13 +1392,14 @@ fn check_block(
 }
 
 /// A call to something this file does not declare. The whole set of built-ins is short enough to
-/// print, which answers `min`, `sqrt` and `to_text` alike without guessing what was meant.
+/// print, which answers `abs`, `sqrt` and `to_text` alike without guessing what was meant.
 fn unknown_function(fname: &str, callee: &str) -> TypeError {
     TypeError::new(format!(
         "function '{fname}': unknown function '{callee}' — a function is declared in the same \
          file with `fn`, and the only built-ins are `floor`, `ceil`, `round`, `trunc`, \
-         `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, `{BYTE_SLICE_BUILTIN}`, `{FIXED_BUILTIN}` and \
-         `{GROUPED_BUILTIN}`. An i32 becomes text with `n as string`"
+         `{MIN_BUILTIN}`, `{MAX_BUILTIN}`, `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, \
+         `{BYTE_SLICE_BUILTIN}`, `{FIXED_BUILTIN}` and `{GROUPED_BUILTIN}`. An i32 \
+         becomes text with `n as string`"
     ))
 }
 
@@ -1405,7 +1410,64 @@ fn is_text_builtin(name: &str) -> bool {
 
 /// The built-ins that have no [`Sig`].
 fn is_builtin(name: &str) -> bool {
-    is_text_builtin(name) || matches!(name, LEN_BUILTIN | BYTE_LEN_BUILTIN)
+    is_text_builtin(name)
+        || matches!(name, LEN_BUILTIN | BYTE_LEN_BUILTIN)
+        || chooser(name).is_some()
+}
+
+/// The operator a call to `min` or `max` lowers to. Unlike every other built-in, these two may be
+/// declared by the module, and then its function is the one called (`SPEC-else-min-max` DP-AD4):
+/// ask only after [`Sigs`] has no such name.
+fn chooser(name: &str) -> Option<IrBinOp> {
+    match name {
+        MIN_BUILTIN => Some(IrBinOp::Min),
+        MAX_BUILTIN => Some(IrBinOp::Max),
+        _ => None,
+    }
+}
+
+/// `min(a, b)` or `max(a, b)`: two i32 or two f64, both computed, left to right.
+fn check_chooser(
+    op: IrBinOp,
+    name: &str,
+    args: &[Expr],
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<IrExpr, TypeError> {
+    let [lhs, rhs] = args else {
+        let nested = if args.len() == 3 {
+            format!(" — nest them: `{name}({name}(a, b), c)`")
+        } else {
+            String::new()
+        };
+        return Err(TypeError::new(format!(
+            "function '{fname}': `{name}` takes exactly two arguments, found {}{nested}",
+            args.len()
+        )));
+    };
+    let lhs = check_expr(lhs, scope, fname, sigs)?;
+    let rhs = check_expr(rhs, scope, fname, sigs)?;
+    if lhs.ty != rhs.ty || !matches!(lhs.ty, IrType::I32 | IrType::F64) {
+        let convert = match (lhs.ty, rhs.ty) {
+            (IrType::I32, IrType::F64) | (IrType::F64, IrType::I32) => {
+                " — there is no implicit conversion, so add `as f64` to the i32"
+            }
+            _ => "",
+        };
+        return Err(TypeError::new(format!(
+            "function '{fname}': `{name}` takes two i32 or two f64, found {} and {}{convert}",
+            lhs.ty, rhs.ty
+        )));
+    }
+    Ok(IrExpr {
+        ty: lhs.ty,
+        kind: IrExprKind::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        },
+    })
 }
 
 /// `try` before a name this file does not declare. Three built-ins can fail and take no mark,
@@ -1928,7 +1990,7 @@ fn check_call_many(
                 "function '{fname}': `{callee}` has one result, a string, and there is nowhere \
                  for one to live in a local — write it in the `return`"
             )),
-            LEN_BUILTIN | BYTE_LEN_BUILTIN => TypeError::new(format!(
+            LEN_BUILTIN | BYTE_LEN_BUILTIN | MIN_BUILTIN | MAX_BUILTIN => TypeError::new(format!(
                 "function '{fname}': `{callee}` has one result — write `let {} = {callee}(…)`",
                 one_name()
             )),
@@ -3080,7 +3142,9 @@ fn is_built_string(e: &IrExpr) -> bool {
             | IrBinOp::Eq
             | IrBinOp::Ne
             | IrBinOp::And
-            | IrBinOp::Or => false,
+            | IrBinOp::Or
+            | IrBinOp::Min
+            | IrBinOp::Max => false,
         },
         // A literal and a `string` parameter/local are bytes the module BORROWS — from its
         // own image or from the host — so they outlive the call and need no buffer. (`Call` is
@@ -3612,7 +3676,10 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         Expr::TryCall { name, .. } => Err(misplaced_try(name, scope, fname, sigs)),
         Expr::Call { name, args } => {
             let Some(sig) = sigs.get(name) else {
-                return Err(unknown_function(fname, name));
+                return match chooser(name) {
+                    Some(op) => check_chooser(op, name, args, scope, fname, sigs),
+                    None => Err(unknown_function(fname, name)),
+                };
             };
             if !sig.results.is_empty() {
                 return Err(not_one_value(name, scope, fname, sigs));

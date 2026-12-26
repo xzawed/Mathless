@@ -7,7 +7,7 @@
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
 //! helpers without a result, called by `try` as a statement, and lists of i32, made, copied,
-//! written into, replaced and passed on —
+//! written into, replaced, passed on, and returned, to the host or to a caller in the module —
 //! builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
 //! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
@@ -125,8 +125,10 @@ enum Stmt {
     Receive(Vec<Option<usize>>, Call2),
     /// `return (e, e, …)`, in a helper.
     ReturnMany(Vec<Num>),
-    /// `return [try] helper(…)`, in a helper.
+    /// `return [try] helper(…)`, of several results or of a list.
     HandOn(Call2),
+    /// `return xs`: a list, or one of the body's own arrays.
+    ReturnArray(usize),
     /// `return piece + piece + …`.
     ReturnText(Vec<Piece>),
     /// `try helper(…)` alone.
@@ -147,6 +149,8 @@ enum Made {
     Fill(Num, Num),
     /// The elements of this array: a parameter or a list.
     Copy(usize),
+    /// `try helper(…)`
+    Given(Call2),
 }
 
 /// Literals a text is made of. The last is not ASCII, so it is only returned, never passed.
@@ -183,7 +187,7 @@ struct Call2 {
 }
 
 /// `fn h(i32, i32, [i32], [i32]) -> (i32, i32, …)`, or with a string at the end, `-> string`,
-/// with or without `!`; or no result, and always the `!`. It may call the helpers with a lower
+/// with or without `!`; or no result, or `-> [i32]`, and always the `!`. It may call the helpers with a lower
 /// number, so nothing recurses. Its locals, its string and the names of its results have numbers
 /// of their own in the whole function's numbering.
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +206,10 @@ enum Gives {
         exported: bool,
     },
     Nothing,
+    /// A list, by `return` or by `result n`.
+    List {
+        exported: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -210,14 +218,16 @@ enum Returns {
     Plain,
     /// `-> i32!`
     Fallible,
-    /// `-> [i32]!`
+    /// `-> [i32]!`, with `result n`
     Array,
+    /// `-> [i32]!`, with `return xs`
+    List,
     /// `-> string!`
     Text,
 }
 
 /// `(i32, i32, [i32], [i32])`, then two `out` i32 parameters or none, returning one of
-/// [`Returns`]: eight signatures.
+/// [`Returns`]: eight signatures, because the two ways to return an array share one.
 #[derive(Debug, Clone, PartialEq)]
 struct Function {
     returns: Returns,
@@ -261,16 +271,22 @@ struct Gen<'a> {
 }
 
 fn generate(rng: &mut Rng) -> Function {
-    let returns = match rng.below(11) {
+    let returns = match rng.below(14) {
         0 | 1 => Returns::Plain,
         2..=4 => Returns::Fallible,
         5..=7 => Returns::Array,
+        8..=10 => Returns::List,
         _ => Returns::Text,
     };
     let outs = rng.below(2) == 0;
     let mut vars = FIRST_LOCAL;
     let mut helpers = Vec::new();
     checking_helpers(rng, &mut helpers, &mut vars);
+    // Before the helpers with several results or after them: either may call the other.
+    let lists_first = rng.below(2) == 0;
+    if lists_first {
+        listing_helpers(rng, &mut helpers, &mut vars);
+    }
     for _ in 0..rng.below(3) {
         let count = 2 + rng.below(2);
         let results: Vec<usize> = (vars..vars + count).collect();
@@ -286,6 +302,9 @@ fn generate(rng: &mut Rng) -> Function {
         });
     }
     checking_helpers(rng, &mut helpers, &mut vars);
+    if !lists_first {
+        listing_helpers(rng, &mut helpers, &mut vars);
+    }
     if returns == Returns::Text {
         for _ in 0..1 + rng.below(3) {
             let returns = *rng.pick(&[Returns::Plain, Returns::Fallible]);
@@ -312,29 +331,7 @@ fn generate(rng: &mut Rng) -> Function {
     let mut body = g.block(3);
     if returns == Returns::Array {
         let length = g.length();
-        body.push(Stmt::Length(length.clone()));
-        g.declared = true;
-        body.extend(g.block(3));
-        if !g.chance(4) {
-            // The shape an author writes: fill the result from the front. Usually to its
-            // declared length, so that most of these end in an answer and not in `-2`; now and
-            // then one past it, which is the bounds check's edge.
-            let limit = match g.rng.below(8) {
-                0 => g.length(),
-                1 => Num::Bin('+', Box::new(length), Box::new(Num::Lit(1))),
-                _ => length,
-            };
-            let counter = g.new_var();
-            g.counters.push(counter);
-            g.readable.push(counter);
-            let fill = Stmt::Put(Num::Var(counter), g.expr(2));
-            if known(&limit).is_none_or(|end| end >= 0) && g.chance(2) {
-                body.push(Stmt::For(counter, Num::Lit(0), limit, vec![fill]));
-                g.leave(counter);
-            } else {
-                body.push(Stmt::While(counter, limit, None, vec![fill]));
-            }
-        }
+        g.fill_the_result(length, &mut body);
         g.assign_missing_outs(&mut body);
     } else {
         g.assign_missing_outs(&mut body);
@@ -385,6 +382,29 @@ fn checking_helpers(rng: &mut Rng, helpers: &mut Vec<Helper>, vars: &mut usize) 
         helpers.push(Helper {
             fallible: true,
             gives: Gives::Nothing,
+            body,
+        });
+    }
+}
+
+/// None, one or two helpers that give a list, by `return` or by `result n`.
+fn listing_helpers(rng: &mut Rng, helpers: &mut Vec<Helper>, vars: &mut usize) {
+    for _ in 0..rng.below(3) {
+        let returns = *rng.pick(&[Returns::Array, Returns::List]);
+        let exported = rng.below(3) == 0;
+        let mut g = Gen::new(rng, returns, false, helpers, 0, *vars);
+        let mut body = g.block(2);
+        if returns == Returns::Array {
+            // Short, because the module makes this one for real.
+            let length = g.short();
+            g.fill_the_result(length, &mut body);
+        } else {
+            body.push(g.leaves(2));
+        }
+        *vars = g.vars;
+        helpers.push(Helper {
+            fallible: true,
+            gives: Gives::List { exported },
             body,
         });
     }
@@ -466,7 +486,7 @@ impl<'a> Gen<'a> {
         let mutable: Vec<usize> = self.lists.iter().filter(|l| l.1).map(|l| l.0).collect();
         if !mutable.is_empty() && !self.chance(3) {
             let v = *self.rng.pick(&mutable);
-            if self.chance(4) {
+            if self.chance(2) {
                 return Stmt::Relist(v, self.made());
             }
             self.reads = self.chance(3);
@@ -480,11 +500,21 @@ impl<'a> Gen<'a> {
     }
 
     fn made(&mut self) -> Made {
+        if self.chance(2) {
+            if let Some(call) = self.call(|h| matches!(h.gives, Gives::List { .. })) {
+                return Made::Given(call);
+            }
+        }
         if self.chance(3) {
             return Made::Copy(self.array());
         }
         let value = self.expr(2);
-        let length = match self.rng.below(8) {
+        Made::Fill(value, self.short())
+    }
+
+    /// The length of a list.
+    fn short(&mut self) -> Num {
+        match self.rng.below(8) {
             0..=3 => Num::Lit(3 + self.rng.below(4) as i32),
             4 | 5 => Num::Len(self.array()),
             6 => Num::Lit(self.rng.below(3) as i32 - 1),
@@ -492,8 +522,35 @@ impl<'a> Gen<'a> {
                 let any = Num::Var(*self.rng.pick(&self.readable));
                 Num::Bin('%', Box::new(any), Box::new(Num::Lit(7)))
             }
+        }
+    }
+
+    /// `result length`, and what follows it in an array function's body.
+    fn fill_the_result(&mut self, length: Num, body: &mut Vec<Stmt>) {
+        body.push(Stmt::Length(length.clone()));
+        self.declared = true;
+        body.extend(self.block(3));
+        if self.chance(4) {
+            return;
+        }
+        // The shape an author writes: fill the result from the front. Usually to its declared
+        // length, so that most of these end in an answer and not in `-2`; now and then one past
+        // it, which is the bounds check's edge.
+        let limit = match self.rng.below(8) {
+            0 => self.length(),
+            1 => Num::Bin('+', Box::new(length), Box::new(Num::Lit(1))),
+            _ => length,
         };
-        Made::Fill(value, length)
+        let counter = self.new_var();
+        self.counters.push(counter);
+        self.readable.push(counter);
+        let fill = Stmt::Put(Num::Var(counter), self.expr(2));
+        if known(&limit).is_none_or(|end| end >= 0) && self.chance(2) {
+            body.push(Stmt::For(counter, Num::Lit(0), limit, vec![fill]));
+            self.leave(counter);
+        } else {
+            body.push(Stmt::While(counter, limit, None, vec![fill]));
+        }
     }
 
     fn check(&mut self) -> Option<Stmt> {
@@ -508,6 +565,14 @@ impl<'a> Gen<'a> {
         if self.text.is_some() {
             let count = 1 + self.rng.below(4);
             return Stmt::ReturnText((0..count).map(|_| self.piece(depth - 1)).collect());
+        }
+        if self.returns == Returns::List {
+            if self.chance(3) {
+                if let Some(call) = self.call(|h| matches!(h.gives, Gives::List { .. })) {
+                    return Stmt::HandOn(call);
+                }
+            }
+            return Stmt::ReturnArray(self.array());
         }
         if self.results == 0 {
             return Stmt::Return(self.expr(depth));
@@ -852,8 +917,8 @@ fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
 }
 
 /// The rule (SPEC-out-params DP-O2): every path that returns has assigned every `out`, and
-/// what an `if`, a `while` or a `for` assigned does not count after it. The end of an array-returning
-/// body is a return.
+/// what an `if`, a `while` or a `for` assigned does not count after it. The end of a body with
+/// `result n` is a return.
 fn assigns_every_out(f: &Function) -> bool {
     fn walk(body: &[Stmt], assigned: &mut [bool; OUTS]) -> bool {
         body.iter().all(|s| match s {
@@ -861,7 +926,9 @@ fn assigns_every_out(f: &Function) -> bool {
                 assigned[*k] = true;
                 true
             }
-            Stmt::Return(_) | Stmt::ReturnText(_) => assigned.iter().all(|a| *a),
+            Stmt::Return(_) | Stmt::ReturnText(_) | Stmt::ReturnArray(_) | Stmt::HandOn(_) => {
+                assigned.iter().all(|a| *a)
+            }
             Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => {
                 walk(body, &mut assigned.clone())
             }
@@ -980,6 +1047,7 @@ impl Writer<'_> {
                 format!("[{}; {}]", self.num(value, 0), self.num(length, 0))
             }
             Made::Copy(array) => self.names[*array].clone(),
+            Made::Given(call) => self.call(call),
         }
     }
 
@@ -1046,6 +1114,9 @@ impl Writer<'_> {
                 Stmt::HandOn(call) => {
                     let _ = writeln!(out, "{pad}return {}", self.call(call));
                 }
+                Stmt::ReturnArray(array) => {
+                    let _ = writeln!(out, "{pad}return {}", self.names[*array]);
+                }
                 Stmt::ReturnText(pieces) => {
                     let each: Vec<String> = pieces.iter().map(|p| self.piece(p)).collect();
                     let _ = writeln!(out, "{pad}return {}", each.join(" + "));
@@ -1082,6 +1153,7 @@ fn source(f: &Function, number: usize, names: &[String]) -> String {
         number,
     };
     for (k, h) in f.helpers.iter().enumerate() {
+        let export = |exported: bool| if exported { "export " } else { "" };
         let (export, s, gives) = match &h.gives {
             Gives::Numbers(results) => {
                 let each: Vec<String> = results
@@ -1091,10 +1163,11 @@ fn source(f: &Function, number: usize, names: &[String]) -> String {
                 ("", String::new(), format!(" -> ({})", each.join(", ")))
             }
             Gives::Text { s, exported } => (
-                if *exported { "export " } else { "" },
+                export(*exported),
                 format!(", {}: string", names[*s]),
                 " -> string".to_string(),
             ),
+            Gives::List { exported } => (export(*exported), String::new(), " -> [i32]".to_string()),
             Gives::Nothing => ("", String::new(), String::new()),
         };
         let _ = writeln!(
@@ -1117,7 +1190,7 @@ fn source(f: &Function, number: usize, names: &[String]) -> String {
     let returns = match f.returns {
         Returns::Plain => "i32",
         Returns::Fallible => "i32!",
-        Returns::Array => "[i32]!",
+        Returns::Array | Returns::List => "[i32]!",
         Returns::Text => "string!",
     };
     let _ = writeln!(
@@ -1138,8 +1211,11 @@ fn plain_names(f: &Function) -> Vec<String> {
 
 /// Names the generated Rust uses, or that Rust already gives a meaning. The length companion
 /// `<array>_len` is added per function, because it depends on what the array is called.
-const HOSTILE: [&str; 34] = [
+const HOSTILE: [&str; 37] = [
     "MlList",
+    "__list",
+    "give",
+    "copy",
     "HeapAlloc",
     "T",
     "out_value",
@@ -1232,7 +1308,7 @@ const ROOM: usize = 12;
 fn capacity(returns: Returns, cap: i32) -> i32 {
     match returns {
         Returns::Text => cap.saturating_mul(5),
-        Returns::Plain | Returns::Fallible | Returns::Array => cap,
+        Returns::Plain | Returns::Fallible | Returns::Array | Returns::List => cap,
     }
 }
 
@@ -1309,9 +1385,21 @@ fn expected(f: &Function, args: &Args) -> (Expected, bool) {
             ended = Err(INSUFFICIENT);
         }
     }
+    if f.returns == Returns::List {
+        // Complete before the host hears of it: the length, then the room, then the elements.
+        if let Ok(list) = &mut ended {
+            e.elements = list.take().expect("such a body ends with a `return`");
+            let needed = e.elements.len() as i32;
+            e.needed = Some(needed);
+            if args.cap.max(0) < needed {
+                ended = Err(INSUFFICIENT);
+            }
+        }
+    }
     let value = match ended {
         Ok(value) => {
-            assert_eq!(value.is_none(), f.returns == Returns::Array);
+            let array = matches!(f.returns, Returns::Array | Returns::List);
+            assert_eq!(value.is_none(), array);
             assert!(e.text.is_empty() || f.returns == Returns::Text);
             value.and_then(|values| values.first().copied())
         }
@@ -1324,7 +1412,7 @@ fn expected(f: &Function, args: &Args) -> (Expected, bool) {
         *slot = Some(out);
     }
     want[NEEDED] = e.needed.or(Some(CANARY));
-    if f.returns == Returns::Array {
+    if matches!(f.returns, Returns::Array | Returns::List) {
         // Between the declared length and `ml_cap` nothing is promised.
         want[BUFFER..BUFFER + offered(args)].fill(None);
     }
@@ -1357,8 +1445,9 @@ fn failure(f: &Function, args: &Args, status: i32, needed: Option<i32>) -> Expec
         // Written or not: DP-O3 promises neither.
         want[FIRST_OUT..NEEDED].fill(None);
     }
-    // A text is measured before anything is written: only the length is ever told.
-    if f.returns == Returns::Text && status == INSUFFICIENT {
+    // A text is measured, and a list is made, before anything is written: only the length is
+    // ever told, and no other failure tells it.
+    if matches!(f.returns, Returns::Text | Returns::List) && status == INSUFFICIENT {
         want[NEEDED] = needed;
     }
     if f.returns == Returns::Array {
@@ -1384,7 +1473,18 @@ impl Eval<'_> {
         let arrays = std::mem::replace(&mut self.arrays, passed);
         let helpers = self.helpers;
         let helper = &helpers[c.helper];
-        let results = self.block(&helper.body)?;
+        let list = matches!(helper.gives, Gives::List { .. });
+        // The callee's `result n` is its own, and there is room for as much as it asks.
+        let own = list.then(|| {
+            let cap = std::mem::replace(&mut self.cap, i32::MAX);
+            (cap, self.needed.take(), std::mem::take(&mut self.elements))
+        });
+        let mut results = self.block(&helper.body)?;
+        if let Some((cap, needed, elements)) = own {
+            let filled = std::mem::replace(&mut self.elements, elements);
+            results = results.or(Some(filled));
+            (self.cap, self.needed) = (cap, needed);
+        }
         [self.vars[A], self.vars[B]] = vars;
         self.arrays = arrays;
         if helper.gives == Gives::Nothing {
@@ -1447,6 +1547,7 @@ impl Eval<'_> {
                 vec![value; self.narrow(length)?.max(0) as usize]
             }
             Made::Copy(array) => self.array(*array).to_vec(),
+            Made::Given(call) => self.call(call)?,
         })
     }
 
@@ -1482,6 +1583,7 @@ impl Eval<'_> {
                     Some(each.collect::<Step<Vec<i32>>>()?)
                 }
                 Stmt::HandOn(call) => Some(self.call(call)?),
+                Stmt::ReturnArray(array) => Some(self.array(*array).to_vec()),
                 Stmt::ReturnText(pieces) => {
                     for p in pieces {
                         self.piece(p)?;
@@ -1833,8 +1935,8 @@ fn the_child_makes_the_calls() {
             "Plain+outs" => (*status, *value) = (0, call!(o => Out, p => Out)),
             "Fallible" => *status = call!(value => Out),
             "Fallible+outs" => *status = call!(o => Out, p => Out, value => Out),
-            "Array" | "Text" => *status = call!(buffer => Out, cap => i32, needed => Out),
-            "Array+outs" | "Text+outs" => {
+            "Array" | "List" | "Text" => *status = call!(buffer => Out, cap => i32, needed => Out),
+            "Array+outs" | "List+outs" | "Text+outs" => {
                 *status = call!(o => Out, p => Out, buffer => Out, cap => i32, needed => Out)
             }
             other => panic!("the plan says {other:?}"),
@@ -1891,6 +1993,8 @@ struct Tally {
     values: usize,
     /// Successful calls that returned at least one element.
     arrays: usize,
+    /// The same, by `return xs`.
+    lists: usize,
     /// Successful calls that returned a text that is not empty.
     texts: usize,
     domain_errors: usize,
@@ -1937,6 +2041,7 @@ fn compare(
         tally.calls += 1;
         match got[STATUS] {
             0 if f.returns == Returns::Array => tally.arrays += usize::from(got[NEEDED] > 0),
+            0 if f.returns == Returns::List => tally.lists += usize::from(got[NEEDED] > 0),
             0 if f.returns == Returns::Text => tally.texts += usize::from(got[NEEDED] > 1),
             0 => tally.values += 1,
             INSUFFICIENT => tally.truncated += 1,
@@ -2037,7 +2142,7 @@ fn explore(seed: u64) {
         l.starts_with("return ") && l.contains("\")")
     }
     let shapes = [
-        lines(|l| l.starts_with("export fn h")),
+        lines(|l| l.starts_with("export fn h") && l.ends_with("-> string! {")),
         lines(|l| l.starts_with("fn h") && l.ends_with("-> string {")),
         lines(|l| l.starts_with("fn h") && l.ends_with("-> string! {")),
         lines(|l| text_calls(l) && l.starts_with("return h")),
@@ -2086,11 +2191,39 @@ fn explore(seed: u64) {
         shapes.iter().all(|n| *n > 0),
         "a shape is missing: {shapes:?}"
     );
+    // And with one that a function returns.
+    let shapes = [
+        lines(|l| l.starts_with("fn h") && l.ends_with("-> [i32]! {")),
+        lines(|l| l.starts_with("export fn h") && l.ends_with("-> [i32]! {")),
+        lines(|l| l.starts_with("let v") && l.contains(" = try h")),
+        lines(|l| l.starts_with("let mut v") && l.contains(" = try h")),
+        lines(|l| l.starts_with('v') && l.contains(" = try h")),
+        lines(|l| l == "return xs" || l == "return ys"),
+    ];
+    println!(
+        "  seed {seed:#x}, returned lists: inside, exported, received, to change, assigned, a \
+         parameter: {shapes:?}"
+    );
+    // The two ways are told apart in the model: an array body without a `return` fills.
+    let (mut fills, mut returns, mut handed_on) = (0, 0, 0);
+    let helpers = functions.iter().flat_map(|f| &f.helpers);
+    for h in helpers.filter(|h| matches!(h.gives, Gives::List { .. })) {
+        match h.body.last() {
+            Some(Stmt::HandOn(_)) => handed_on += 1,
+            Some(Stmt::ReturnArray(_)) => returns += 1,
+            _ => fills += 1,
+        }
+    }
+    assert!(
+        shapes.iter().all(|n| *n > 0) && fills * returns * handed_on > 0,
+        "a shape is missing: {shapes:?}, {fills} {returns} {handed_on}"
+    );
     let tally = compare(&functions, &plain, &calls, &dir, seed);
     println!("  seed {seed:#x}, plain names: {tally:?}");
     assert!(
         tally.values > 0
             && tally.arrays > 0
+            && tally.lists > 0
             && tally.texts > 0
             && tally.domain_errors > 0
             && tally.truncated > 0

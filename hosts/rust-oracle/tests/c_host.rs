@@ -264,6 +264,14 @@ fn a_real_c_host_loads_and_calls_the_module() {
     )
     .expect("emit allocate");
 
+    // SPEC-module-lists acceptance N.
+    let picking = emit_artifacts(
+        include_str!("../../../examples/picking.mls"),
+        "picking",
+        &work,
+    )
+    .expect("emit picking");
+
     let carrier = emit_artifacts(
         include_str!("../../../examples/carrier.mls"),
         "carrier",
@@ -687,6 +695,7 @@ export fn boxes_checked(qty: i32, per_box: i32) -> i32! {
         &basket.dll,
         &schedule.dll,
         &allocate.dll,
+        &picking.dll,
     ] {
         let mut ours = pe::read_exports(dll).expect("our PE reader");
         ours.sort();

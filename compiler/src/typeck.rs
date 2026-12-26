@@ -559,7 +559,8 @@ fn signature(f: &ast::Function) -> Sig {
             .iter()
             .map(|r| (Some(r.name.clone()), ir_type(r.ty)))
             .collect(),
-        // Returned through the host's buffer, so there is nothing to receive in the module.
+        // Neither is received beside another: a text is a piece of a `return`, and a list comes
+        // alone.
         Type::Str | Type::Array(_) => Vec::new(),
         Type::Nothing => Vec::new(),
         Type::F64 | Type::Bool | Type::I32 if outs().next().is_none() => Vec::new(),
@@ -695,27 +696,27 @@ fn check_results_declaration(f: &ast::Function) -> Result<(), TypeError> {
                 f.name, r.name
             )));
         }
-        let what = match r.ty {
+        return Err(match r.ty {
             Type::F64 | Type::Bool | Type::I32 => continue,
-            Type::Array(_) => "an array",
-            Type::Several => "a list of results",
-            Type::Nothing => "nothing",
-            Type::Str => {
-                return Err(TypeError::new(format!(
-                    "function '{}': result '{}' is a string, and a string is returned alone — it \
-                     is not a value but a piece of the text that goes into the host's buffer. \
-                     Give it a function of its own, `fn … -> string`; the results of a function \
-                     are i32, f64 or bool",
-                    f.name, r.name
-                )));
+            Type::Several | Type::Nothing => {
+                unreachable!("the parser reads one value's type after the name of a result")
             }
-        };
-        return Err(TypeError::new(format!(
-            "function '{}': result '{}' is {what}, and only an `export fn` can return one — it \
-             is written into the host's buffer (Q12), and an internal function has none. The \
-             results of a function are i32, f64 or bool",
-            f.name, r.name
-        )));
+            Type::Array(_) => TypeError::new(format!(
+                "function '{}': result '{}' is an array, and an array is returned alone. Give it \
+                 a function of its own, `fn … -> {}!`; the results of a function are i32, f64 or \
+                 bool",
+                f.name,
+                r.name,
+                ir_type(r.ty)
+            )),
+            Type::Str => TypeError::new(format!(
+                "function '{}': result '{}' is a string, and a string is returned alone — it is \
+                 not a value but a piece of the text that goes into the host's buffer. Give it a \
+                 function of its own, `fn … -> string`; the results of a function are i32, f64 \
+                 or bool",
+                f.name, r.name
+            )),
+        });
     }
     Ok(())
 }
@@ -1029,33 +1030,22 @@ fn check_function(
     // SPEC-string-return: an exported string uses the Q12 caller-allocates protocol, which
     // means the module ALWAYS has a status to report — truncation is possible on every call. So
     // its `!` is mandatory (DP-T1), and the check below asks for it.
-    // An array RETURN uses that same Q12 buffer, so it carries the same two rules for the
-    // same reasons: `!` because truncation is possible on every call (DP-R2), and export-only
-    // because the buffer, its capacity and the needed length are a host-boundary protocol
-    // (DP-O5's reason). Where `result` may stand is a whole-body question -- see
+    // An array RETURN has a status to report on any call too: a host's buffer may be too small
+    // (DP-R2), and a list for a caller in the module needs memory (SPEC-module-lists §2.4).
+    // Where `result` and `return` may stand is a whole-body question -- see
     // `check_result_placement`.
-    if let Type::Array(elem) = f.ret {
-        let elem = match elem {
-            ast::ArrayElem::F64 => "f64",
-            ast::ArrayElem::Bool => "bool",
-            ast::ArrayElem::I32 => "i32",
+    if matches!(f.ret, Type::Array(_)) && !f.fallible {
+        let why = if f.exported {
+            "the host's buffer may be too small on any call"
+        } else {
+            "there may be no memory for the list it gives"
         };
-        if !f.exported {
-            return Err(TypeError::new(format!(
-                "function '{}' returns an array, so it must be `export fn` -- the buffer, its \
-                 capacity and the needed length are a host-boundary protocol (Q12), and an \
-                 internal call has no host to give them",
-                f.name
-            )));
-        }
-        if !f.fallible {
-            return Err(TypeError::new(format!(
-                "function '{}' returns an array, so it must be declared `-> [{elem}]!` -- the \
-                 host's buffer may be too small on any call, and `!` is how the surface says \
-                 the status must be checked",
-                f.name
-            )));
-        }
+        return Err(TypeError::new(format!(
+            "function '{}' returns an array, so it must be declared `-> {}!` -- {why}, and `!` \
+             is how the surface says the status must be checked",
+            f.name,
+            spelled(&f.name, sigs)
+        )));
     }
     check_result_placement(f)?;
     // An internal function has no buffer to be too small: the `!` is asked of it only for what
@@ -1073,14 +1063,21 @@ fn check_function(
     let body = check_block(&f.body, &scope, ret, &f.name, f.fallible, errors, sigs)?;
     // Every path must exit with a value (or `fail`); an `if` without `else` can fall through.
     // Caught here (frontend) as well as in codegen (backend safety net for directly-built IR).
-    // An array return has no `return` statement, and that is the design rather than an
-    // omission: the value IS the host's buffer, which the body fills through `result[i]`.
-    // The function's exit is generated after the body (the same shape `-> string!` uses),
-    // so demanding a terminator here would make every correct program fail to compile --
-    // which is exactly what the SPEC's own example did on its first run.
+    // An array function that declares `result <n>` has no `return` statement, and that is the
+    // design rather than an omission: its elements are written through `result[i]`, and the end
+    // of its body is its success. `check_result_placement` has refused a `return` in it.
     //
     // A function without a result has none either: the end of its body is its success.
-    if !matches!(f.ret, Type::Array(_) | Type::Nothing) && !block_always_returns(&body) {
+    let ends_in_success = f.ret == Type::Nothing || uses_result(&f.body);
+    if matches!(f.ret, Type::Array(_)) && !ends_in_success && !block_always_returns(&body) {
+        return Err(TypeError::new(format!(
+            "function '{}' returns an array, and not on every path — end each with `return xs`, \
+             a list or an array parameter, or with `fail`. Or declare the length first with \
+             `{RESULT} <n>` and write the elements with `{RESULT}[i] = …`",
+            f.name
+        )));
+    }
+    if !ends_in_success && !block_always_returns(&body) {
         return Err(TypeError::new(format!(
             "function '{}' may not return on all paths — end it with a `return`{}",
             f.name,
@@ -1098,9 +1095,10 @@ fn check_function(
     if !outs.is_empty() {
         let mut assigned: Vec<&str> = Vec::new();
         check_outs_assigned(&body, &outs, &mut assigned, &f.name)?;
-        // An array function has no `return`: it succeeds by reaching the end of its body, so
-        // the end is its one returning path and the top-level assignments are what reach it.
-        if matches!(f.ret, Type::Array(_)) {
+        // With `result <n>` there is no `return`: the function succeeds by reaching the end of
+        // its body, so the end is its one returning path and the top-level assignments are what
+        // reach it.
+        if ends_in_success {
             if let Some(missing) = outs.iter().find(|o| !assigned.contains(o)) {
                 return Err(TypeError::new(format!(
                     "function '{}': `out` parameter '{missing}' is not assigned when the body \
@@ -1613,18 +1611,10 @@ fn returns_from_a_check(
     };
     match found() {
         Err(e) => e,
-        Ok(ty) => {
-            // No internal function may declare an array.
-            let or_declare = if ty.starts_with('[') {
-                String::new()
-            } else {
-                format!(", or declare the result: `-> {ty}!`")
-            };
-            TypeError::new(format!(
-                "function '{fname}' has no result, so there is no value to return. Write \
-                 `return` alone to leave with success{or_declare}"
-            ))
-        }
+        Ok(ty) => TypeError::new(format!(
+            "function '{fname}' has no result, so there is no value to return. Write `return` \
+             alone to leave with success, or declare the result: `-> {ty}!`"
+        )),
     }
 }
 
@@ -1683,10 +1673,10 @@ fn refuse_misused_try(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), Type
     Ok(())
 }
 
-/// A function that returns text, an array or nothing has no VALUE a module function could
-/// receive, whether or not it also has `out` parameters. (Text has a place all the same, as a
-/// piece of a `return`: [`text_call`]; and a call that gives nothing is a statement:
-/// [`check_call_alone`]. This is asked where the call stands anywhere else.)
+/// A function that returns text, nothing, or an array beside `out` parameters has no VALUE a
+/// module function could receive. (Text has a place all the same, as a piece of a `return`:
+/// [`text_call`]; and a call that gives nothing is a statement: [`check_call_alone`]. This is
+/// asked where the call stands anywhere else.)
 ///
 /// (DP-F5 lifted by SPEC-export-wrappers.) An exported callee as such is fine: every function
 /// has ONE body in the Rust-native shape and `export` means only "also visible outside" (DP-C3).
@@ -1698,13 +1688,13 @@ fn refuse_no_value(callee: &str, fname: &str, sigs: &Sigs) -> Result<(), TypeErr
     if sig.ret == IrType::Str {
         return Err(text_is_a_piece(callee, fname, sigs));
     }
-    // The same for an ARRAY return: its elements go into the host's buffer too (Q12). Accepted
-    // until 2026-09-26, it failed in the generated crate with E0061 instead.
-    if matches!(sig.ret, IrType::Array(_)) {
+    if matches!(sig.ret, IrType::Array(_)) && !sig.outs.is_empty() {
         return Err(TypeError::new(format!(
-            "function '{fname}': '{callee}' returns an array (`-> [T]!`), which cannot be \
-             `try`-called — its elements go into the host's buffer, and a call from inside the \
-             module has none to give"
+            "function '{fname}': '{callee}' returns an array and has `out` parameters as well, so \
+             only a host can call it — inside the module a call receives one list, and nothing \
+             receives the rest. Move the work into an internal `fn … -> {}!` that both of them \
+             call",
+            sig.ret
         )));
     }
     Ok(())
@@ -2025,7 +2015,11 @@ fn check_return_many(
 ) -> Result<IrStmt, TypeError> {
     let own = &sigs[fname];
     if matches!(own.ret, IrType::Array(_)) {
-        return Err(returns_a_value_from_an_array_function(fname));
+        return Err(TypeError::new(format!(
+            "function '{fname}' returns one array, and this returns {} values — `return` a list \
+             or an array parameter",
+            values.len()
+        )));
     }
     if own.ret == IrType::Several {
         if values.len() != own.results.len() {
@@ -2079,14 +2073,82 @@ fn check_return_many(
     Ok(IrStmt::ReturnMany(values))
 }
 
-fn returns_a_value_from_an_array_function(fname: &str) -> TypeError {
+/// Does anything in this body name `result` as the array that is returned?
+fn uses_result(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::ResultLen(_) | Stmt::ResultSet { .. } => true,
+        Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            uses_result(body)
+        }
+        Stmt::SetElem { .. }
+        | Stmt::Return(_)
+        | Stmt::ReturnNothing
+        | Stmt::ReturnMany(_)
+        | Stmt::Fail(_)
+        | Stmt::Let { .. }
+        | Stmt::Assign { .. }
+        | Stmt::Call { .. }
+        | Stmt::TryCall { .. }
+        | Stmt::LetMany { .. } => false,
+    })
+}
+
+/// Is there a `return` of any kind in this body?
+fn has_return(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::Return(_) | Stmt::ReturnNothing | Stmt::ReturnMany(_) => true,
+        Stmt::TryCall { dest, .. } => *dest == ast::TryDest::Return,
+        Stmt::If { body, .. } | Stmt::While { body, .. } | Stmt::For { body, .. } => {
+            has_return(body)
+        }
+        Stmt::ResultLen(_)
+        | Stmt::ResultSet { .. }
+        | Stmt::SetElem { .. }
+        | Stmt::Fail(_)
+        | Stmt::Let { .. }
+        | Stmt::Assign { .. }
+        | Stmt::Call { .. }
+        | Stmt::LetMany { .. } => false,
+    })
+}
+
+/// Is a local of this body called `result`?
+fn names_a_local_result(body: &[Stmt]) -> bool {
+    let is = |name: &String| name == RESULT;
+    body.iter().any(|s| match s {
+        Stmt::Let { name, .. } => is(name),
+        Stmt::TryCall { dest, .. } => match dest {
+            ast::TryDest::Let { name, .. } => is(name),
+            ast::TryDest::Assign(_) | ast::TryDest::Return | ast::TryDest::Nothing => false,
+        },
+        Stmt::LetMany { names, .. } => names.iter().flatten().any(is),
+        Stmt::For { var, body, .. } => is(var) || names_a_local_result(body),
+        Stmt::If { body, .. } | Stmt::While { body, .. } => names_a_local_result(body),
+        Stmt::ResultLen(_)
+        | Stmt::ResultSet { .. }
+        | Stmt::SetElem { .. }
+        | Stmt::Return(_)
+        | Stmt::ReturnNothing
+        | Stmt::ReturnMany(_)
+        | Stmt::Fail(_)
+        | Stmt::Assign { .. }
+        | Stmt::Call { .. } => false,
+    })
+}
+
+/// DP-R7: inside a `-> [T]!` function `result` names the array that is returned.
+fn local_result_is_taken(fname: &str) -> TypeError {
     TypeError::new(format!(
-        "function '{fname}': a function returning an array has no `return <value>` — its value \
-         is the host's buffer, which `result[i] = v` fills. Let the body end instead"
+        "function '{fname}': local '{RESULT}' is taken — in a function declared `-> [T]!` that \
+         name is the returned array. Rename it"
     ))
 }
 
 /// Where `result` may appear, answered over the whole body (SPEC-array-return §2.4).
+///
+/// An array function gives its array in one of two ways, and not in both (SPEC-module-lists
+/// §2.3): it declares `result <n>` and writes the elements, or it `return`s a list. The rest of
+/// this is about the first.
 ///
 /// **This is the rule the slice exists to protect.** `result n` is where the capacity check
 /// is emitted, so it has to run before the first element write ON EVERY PATH. The draft SPEC
@@ -2109,6 +2171,25 @@ fn returns_a_value_from_an_array_function(fname: &str) -> TypeError {
 /// after it, which keeps the protocol intact for every case except an out-of-range write.
 fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
     let returns_array = matches!(f.ret, Type::Array(_));
+
+    if returns_array {
+        // Before the question of two ways: a list called `result` looks like both.
+        if names_a_local_result(&f.body) {
+            return Err(local_result_is_taken(&f.name));
+        }
+        if !uses_result(&f.body) {
+            return Ok(());
+        }
+        if has_return(&f.body) {
+            return Err(TypeError::new(format!(
+                "function '{}' returns an array and mixes the two ways to give it, `{RESULT} \
+                 <n>` and `return`. Use one of the two: write the elements with `{RESULT}[i] = \
+                 …`, and no `return` — it succeeds when its body ends — or make a list and end \
+                 every path with `return xs`",
+                f.name
+            )));
+        }
+    }
 
     // Nested first, so the message names the real problem. Without this the `if b { result n }`
     // program would be reported as "no result statement", which is true of the top level and
@@ -2353,8 +2434,8 @@ fn check_stmt(
         Stmt::ReturnNothing => match ret {
             IrType::Nothing => Ok(IrStmt::ReturnNothing),
             IrType::Array(_) => Err(TypeError::new(format!(
-                "function '{fname}' returns an array, and one that does has no `return` — it \
-                 succeeds when its body ends"
+                "function '{fname}' returns an array, so `return` needs one: `return xs`, a list \
+                 or an array parameter"
             ))),
             IrType::Several => Err(TypeError::new(format!(
                 "function '{fname}' returns {}, so `return` needs a value for each: `return {}`",
@@ -2394,13 +2475,6 @@ fn check_stmt(
             Err(returns_from_a_check(&[], Some(callee), scope, fname, sigs))
         }
         Stmt::Return(e) => {
-            // A function returning an array has no `return <value>`: its value IS the host's
-            // buffer, which `result[i] = v` fills (SPEC-array-return §2.4). The backend has no
-            // arm for one, so this is the only place that can refuse it — and an array
-            // parameter has exactly the type the check below would accept (§9-76).
-            if matches!(ret, IrType::Array(_)) {
-                return Err(returns_a_value_from_an_array_function(fname));
-            }
             if let Expr::Call { name, args } = e {
                 if sigs.get(name).is_some_and(|sig| !sig.results.is_empty()) {
                     return check_call_many(None, false, name, args, scope, fname, sigs);
@@ -2845,10 +2919,7 @@ fn reject_owned_local_name(
 ) -> Result<(), TypeError> {
     // DP-R7: inside a `-> [T]!` function `result` names the buffer being returned.
     if name == RESULT && matches!(ret, IrType::Array(_)) {
-        return Err(TypeError::new(format!(
-            "function '{fname}': local '{RESULT}' is taken — in a function declared `-> [T]!` \
-             that name is the returned array. Rename it"
-        )));
+        return Err(local_result_is_taken(fname));
     }
     let Some(array) = name.strip_suffix("_len") else {
         return Ok(());

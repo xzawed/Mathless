@@ -199,10 +199,16 @@ pub fn emit(module: &IrModule, module_name: &str) -> Result<String, CodegenError
     let loop_free = crate::ir::loop_free_functions(module);
     let plain = plain_bodies(module, &checked);
     let writers = text_writers(module);
+    let makers = list_makers(module);
     for f in &module.functions {
         // An internal function that returns text has no body but its writer: `ml_fn_` with the
-        // buffer triple is what a host calls.
-        let hosted = f.exported || f.ret != IrType::Str;
+        // buffer triple is what a host calls. An array function has it only when it fills that
+        // buffer as it goes; one that returns a list it has made is a maker, for a host too.
+        let hosted = match f.ret {
+            IrType::Str => f.exported,
+            IrType::Array(_) => f.exported && f.fills_result(),
+            IrType::F64 | IrType::Bool | IrType::I32 | IrType::Several | IrType::Nothing => true,
+        };
         if hosted && plain.contains(f.name.as_str()) {
             emit_function(f, &checked, &loop_free, &mut out)?;
             out.push('\n');
@@ -213,6 +219,10 @@ pub fn emit(module: &IrModule, module_name: &str) -> Result<String, CodegenError
         }
         if writers.contains(f.name.as_str()) {
             emit_text_writer(f, &checked, &loop_free, &mut out)?;
+            out.push('\n');
+        }
+        if makers.contains(f.name.as_str()) {
+            emit_list_maker(f, &checked, &loop_free, &mut out)?;
             out.push('\n');
         }
     }
@@ -387,6 +397,84 @@ fn emit_text_writer(
     Ok(())
 }
 
+/// A function that returns an array, as its callers in the module run it (SPEC-module-lists
+/// §2.3): it makes a list and hands it over, or answers a status.
+///
+/// An export that `return`s its list has this body and no other. Its adapter copies the list into
+/// the host's buffer once it is complete, so a call that asks for the length runs the whole body
+/// — which is what `result <n>` avoids — and no failure finds the buffer or `*ml_needed` written.
+/// An export that fills the buffer in place keeps [`emit_function`]'s body for the host, and has
+/// this one beside it when the module calls it.
+fn emit_list_maker(
+    f: &IrFunction,
+    checked: &BTreeSet<String>,
+    loop_free: &BTreeSet<String>,
+    out: &mut String,
+) -> Result<(), CodegenError> {
+    let IrType::Array(elem) = f.ret else {
+        return Err(CodegenError::new(format!(
+            "internal: '{}' gives no list",
+            f.name
+        )));
+    };
+    let fills = f.fills_result();
+    if !fills && !block_always_returns(&f.body) {
+        return Err(CodegenError::new(format!(
+            "function '{}' may not return on all paths",
+            f.name
+        )));
+    }
+    let mut params = rust_params(&f.params);
+    let _ = writeln!(
+        out,
+        "fn ml_ls_{}({}) -> Result<MlList<{}>, i32> {{",
+        f.name,
+        params.join(", "),
+        rust_type(elem.scalar())
+    );
+    let cx = Cx {
+        abi: RetAbi::List(elem),
+        checked,
+        loop_free,
+        waiting: 0,
+        lists: &lists(&f.body),
+    };
+    for s in &f.body {
+        emit_stmt(s, 1, cx, out);
+    }
+    if fills {
+        out.push_str("    Ok(__list)\n");
+    }
+    out.push_str("}\n");
+    if !f.exported || fills {
+        return Ok(());
+    }
+    params.extend(buffer_params(elem));
+    let _ = writeln!(
+        out,
+        "#[no_mangle]\n\
+         pub extern \"C\" fn mlx_{}({}) -> i32 {{\n    \
+         match ml_ls_{}({}) {{ Ok(__v) => __v.give(ml_buf, ml_cap, ml_needed), Err(__e) => __e }}\n\
+         }}",
+        f.name,
+        params.join(", "),
+        f.name,
+        rust_args(&f.params).join(", ")
+    );
+    Ok(())
+}
+
+/// Q12's triple for an array of `elem`. The pointer is `*mut` of the ELEMENT type, so `[f64]`
+/// writes 8-byte strides and `[bool]` 1-byte ones -- the width the Delphi unit's `PBoolean`
+/// promises on the other side.
+fn buffer_params(elem: IrArrayElem) -> [String; 3] {
+    [
+        format!("ml_buf: *mut {}", rust_type(elem.scalar())),
+        "ml_cap: i32".to_string(),
+        "ml_needed: *mut i32".to_string(),
+    ]
+}
+
 /// See [`emit_text_writer`].
 const END_THE_TEXT: &str = "if !__w.is_null() { unsafe { *__w.add(*__o as usize) = 0; } }";
 
@@ -396,10 +484,10 @@ fn emit_function(
     loop_free: &BTreeSet<String>,
     out: &mut String,
 ) -> Result<(), CodegenError> {
-    // An array return has no `return` statement -- the value IS the caller's buffer, and the
-    // status is emitted after the body. Typeck exempts it for the same reason; this is the
-    // backend half of that exemption, and leaving it out made every correct program fail here
-    // with a message about the one thing that was not wrong (measured).
+    // An array function that is emitted here fills the caller's buffer and has no `return`
+    // statement; its status is emitted after the body. Typeck exempts it for the same reason;
+    // this is the backend half of that exemption, and leaving it out made every correct program
+    // fail here with a message about the one thing that was not wrong (measured).
     //
     // A function without a result ends in success as well: see the end of the body, below.
     let ends = block_always_returns(&f.body);
@@ -427,13 +515,9 @@ fn emit_function(
     // internal-name reserved-word check loses its reason to exist.
     let mut body_params = params.clone();
     let (body_ret, shape) = if let IrType::Array(elem) = f.ret {
-        // The same triple as a string return, and for the same reason (RetAbi::ArrayOut): the
-        // elements have nowhere to live until they are in the caller's buffer. The pointer is
-        // `*mut` of the ELEMENT type, so `[f64]` writes 8-byte strides and `[bool]` 1-byte
-        // ones -- the width the Delphi unit's `PBoolean` promises on the other side.
-        body_params.push(format!("ml_buf: *mut {}", rust_type(elem.scalar())));
-        body_params.push("ml_cap: i32".to_string());
-        body_params.push("ml_needed: *mut i32".to_string());
+        // The same triple as a string return, so the elements go where the host wants them as
+        // they are made, and a buffer too small is known before the first (RetAbi::ArrayOut).
+        body_params.extend(buffer_params(elem));
         ("i32".to_string(), RetAbi::ArrayOut(elem))
     } else if f.ret == IrType::Str {
         // Q12's triple goes to the BODY, not just the adapter — see RetAbi::StringOut.
@@ -502,9 +586,7 @@ fn emit_function(
         // Pure forward, exactly like the string return: the body already speaks the buffer
         // protocol, so this adapter converts nothing. That is the point of the split -- the C
         // ABI is spoken in exactly one place (SPEC-export-wrappers DP-W2).
-        sig.push(format!("ml_buf: *mut {}", rust_type(elem.scalar())));
-        sig.push("ml_cap: i32".to_string());
-        sig.push("ml_needed: *mut i32".to_string());
+        sig.extend(buffer_params(elem));
         let mut a = rust_args(&f.params);
         a.extend([
             "ml_buf".to_string(),
@@ -727,13 +809,14 @@ enum RetAbi {
     /// buffer. Giving the BODY the buffer is what lets `return a + b` mean "append, then
     /// report", and it makes the adapter a pure forward with no logic at all.
     StringOut,
-    /// `-> [T]!`: the body takes the Q12 triple and returns the status, exactly like
-    /// [`RetAbi::StringOut`].
-    ///
-    /// It has to, for the same reason: the elements have nowhere to live until they are in
-    /// the caller's buffer. The element type rides along because it decides the pointer type
-    /// and the value the zero fill writes (SPEC-array-return 2.5).
+    /// `-> [T]!` with `result <n>`, for a host: the body takes the Q12 triple and returns the
+    /// status, exactly like [`RetAbi::StringOut`], and writes the elements where they are to be.
+    /// The element type rides along because it decides the pointer type and the value the zero
+    /// fill writes (SPEC-array-return 2.5).
     ArrayOut(IrArrayElem),
+    /// `-> [T]!` for a caller in the module, and for the adapter of an export that `return`s a
+    /// list: `Result<MlList<T>, i32>` ([`emit_list_maker`]).
+    List(IrArrayElem),
     /// Text for a caller in the module: the body appends to a buffer it is handed, or only
     /// counts, and returns the status ([`emit_text_writer`]).
     Text,
@@ -743,7 +826,7 @@ impl RetAbi {
     /// How a propagating failure leaves a body with this shape.
     fn propagate(self) -> &'static str {
         match self {
-            RetAbi::Fallible => "return Err(__e)",
+            RetAbi::Fallible | RetAbi::List(_) => "return Err(__e)",
             // A string body already returns the status directly, so a propagated code needs
             // no wrapping.
             //
@@ -803,6 +886,9 @@ fn array_parts(name: &str, cx: Cx<'_>) -> (String, String) {
 ///
 /// A list of no elements takes no memory. The elements are at most 16 GB, so the multiplication
 /// can only overflow where `usize` has 32 bits; it is checked for the day there is such a target.
+///
+/// `give` is Q12 for a list that is complete: the length first, then the capacity, a negative one
+/// read as none, and not one element written into a buffer that does not hold them all.
 const LIST_RUNTIME: &str = r#"#[link(name = "kernel32")]
 extern "system" {
     fn GetProcessHeap() -> *mut core::ffi::c_void;
@@ -828,6 +914,13 @@ impl<T: Copy> MlList<T> {
         for i in 0..list.len as usize { unsafe { *list.ptr.add(i) = *from.add(i); } }
         Ok(list)
     }
+    fn give(&self, buf: *mut T, cap: i32, needed: *mut i32) -> i32 {
+        unsafe { *needed = self.len; }
+        let cap = if cap < 0 { 0 } else { cap };
+        if self.len > cap { return TOO_SMALL; }
+        for i in 0..self.len as usize { unsafe { *buf.add(i) = *self.ptr.add(i); } }
+        0
+    }
 }
 impl<T> Drop for MlList<T> {
     fn drop(&mut self) {
@@ -839,8 +932,12 @@ impl<T> Drop for MlList<T> {
 
 fn emit_list_runtime(module: &IrModule, out: &mut String) {
     if module_can_run_out_of_memory(module) {
-        let status = crate::abi::ML_ST_OUT_OF_MEMORY.to_string();
-        out.push_str(&LIST_RUNTIME.replace("OUT_OF_MEMORY", &status));
+        let status =
+            |text: String, name: &str, status: i32| text.replace(name, &status.to_string());
+        let text = LIST_RUNTIME.to_string();
+        let text = status(text, "OUT_OF_MEMORY", crate::abi::ML_ST_OUT_OF_MEMORY);
+        let text = status(text, "TOO_SMALL", crate::abi::ML_ST_INSUFFICIENT_BUFFER);
+        out.push_str(&text);
     }
 }
 
@@ -870,18 +967,30 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
         // and when n is 0 the fill loop runs zero times. Either way `ml_buf` is never
         // dereferenced, which is what makes the NULL of 2.7 safe rather than merely allowed.
         IrStmt::ResultLen(n) => {
-            let elem = match abi {
-                RetAbi::ArrayOut(e) => e,
+            let zero = |elem| match elem {
+                IrArrayElem::F64 => "0.0",
+                IrArrayElem::Bool => "false",
+                IrArrayElem::I32 => "0",
+            };
+            let zero = match abi {
+                RetAbi::ArrayOut(elem) => zero(elem),
+                // For a caller in the module steps 1 and 4 are what making a list is, and the
+                // others are a host's.
+                RetAbi::List(elem) => {
+                    let _ = writeln!(
+                        out,
+                        "{pad}let mut __list = match MlList::fill({}, {}) {{ Ok(__v) => __v, Err(__e) => {} }};",
+                        zero(elem),
+                        emit_expr(n, cx),
+                        abi.propagate()
+                    );
+                    return;
+                }
                 RetAbi::Plain | RetAbi::Fallible | RetAbi::StringOut | RetAbi::Text => {
                     unreachable!(
                         "`result <n>` outside an array-returning function -- typeck refuses it"
                     )
                 }
-            };
-            let zero = match elem {
-                IrArrayElem::F64 => "0.0",
-                IrArrayElem::Bool => "false",
-                IrArrayElem::I32 => "0",
             };
             let _ = writeln!(out, "{pad}let __n = {};", emit_expr(n, cx));
             let _ = writeln!(out, "{pad}let __n = if __n < 0 {{ 0 }} else {{ __n }};");
@@ -908,16 +1017,21 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
         // The two are equal on this path (step 3 above returned otherwise), and checking the
         // declared one is what makes the error mean "you wrote outside your own result".
         IrStmt::ResultSet { index, value } => {
+            let (elements, len) = if matches!(abi, RetAbi::List(_)) {
+                ("__list.ptr", "__list.len")
+            } else {
+                ("ml_buf", "__n")
+            };
             let _ = writeln!(out, "{pad}{{");
             let _ = writeln!(out, "{pad}    let __i = {};", emit_expr(index, cx));
             let _ = writeln!(
                 out,
-                "{pad}    if __i < 0 || __i >= __n {{ return {}; }}",
-                crate::abi::ML_ST_INDEX_OUT_OF_RANGE
+                "{pad}    if __i < 0 || __i >= {len} {{ {} }}",
+                out_of_range_bail(cx)
             );
             let _ = writeln!(
                 out,
-                "{pad}    unsafe {{ *ml_buf.add(__i as usize) = {}; }}",
+                "{pad}    unsafe {{ *{elements}.add(__i as usize) = {}; }}",
                 emit_expr(value, cx)
             );
             let _ = writeln!(out, "{pad}}}");
@@ -973,12 +1087,23 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             RetAbi::Plain => {
                 let _ = writeln!(out, "{pad}return {};", emit_expr(e, cx));
             }
-            // An array-returning function has no `return <value>`: the value IS the host's
-            // buffer, which `result[i] = v` fills. Typeck refuses the statement, so reaching
-            // here means the IR was built by hand with a shape the surface cannot express.
+            // The caller's own list from here on. One of this function's is handed over as it
+            // is; a parameter is somebody else's, and is copied.
+            RetAbi::List(_) => {
+                let IrExprKind::Var(name) = &e.kind else {
+                    unreachable!("a returned array that is not a name: {:?}", e.kind);
+                };
+                if cx.lists.contains(&name.as_str()) {
+                    let _ = writeln!(out, "{pad}return Ok({name});");
+                } else {
+                    let (elements, len) = array_parts(name, cx);
+                    let _ = writeln!(out, "{pad}return MlList::copy({elements}, {len});");
+                }
+            }
+            // `result <n>` and `return` do not stand in one function: typeck refuses that, so
+            // reaching here means the IR was built by hand.
             RetAbi::ArrayOut(_) => unreachable!(
-                "`return <expr>` in an array-returning function -- typeck refuses it, because \
-                 the value is the caller's buffer"
+                "`return <expr>` in a function that fills the host's buffer -- typeck refuses it"
             ),
             RetAbi::Text => emit_text_return(e.pieces(), indent, cx, out),
             // A string return IS the write into the caller's buffer.
@@ -1064,7 +1189,7 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             // The domain code, wrapped so it survives the hop to whoever unwraps it. Emitting
             // a bare `return <code>` here is exactly the silent wrong answer #67 measured: for
             // `-> i32!` the code came back as an ordinary value.
-            if abi == RetAbi::Fallible {
+            if matches!(abi, RetAbi::Fallible | RetAbi::List(_)) {
                 let _ = writeln!(out, "{pad}return Err({code});");
             } else if abi == RetAbi::StringOut || abi == RetAbi::Text {
                 // The body already returns the status directly, so the domain code IS the
@@ -1090,9 +1215,14 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
         // `__d` shadowing defect (#85) came from a temporary that outlived its arm. `__` is
         // reserved from user identifiers anyway, which is the second line of defence.
         IrStmt::TryCall {
-            dest, callee, args, ..
+            dest,
+            callee,
+            args,
+            ty,
         } => {
-            let call = format!("ml_fn_{callee}({})", emit_call_args(args, cx));
+            let gives_a_list = matches!(ty, IrType::Array(_));
+            let body = if gives_a_list { "ml_ls_" } else { "ml_fn_" };
+            let call = format!("{body}{callee}({})", emit_call_args(args, cx));
             let prop = abi.propagate();
             match dest {
                 // Nothing to receive: only the failure goes somewhere.
@@ -1125,6 +1255,11 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 // the arm so `__v` stays arm-local like the other three destinations. Binding
                 // it outside would work today (this statement always ends its block) but it
                 // is the shape the `__d` defect came from, and there is no reason to keep it.
+                //
+                // A list is handed on as it came, status or not.
+                IrTryDest::Return if gives_a_list => {
+                    let _ = writeln!(out, "{pad}return {call};");
+                }
                 IrTryDest::Return => {
                     let _ = writeln!(out, "{pad}match {call} {{");
                     let _ = writeln!(out, "{pad}    Ok(__v) => {{");
@@ -1208,9 +1343,8 @@ fn emit_return_many(tuple: &str, pad: &str, abi: RetAbi, out: &mut String) {
     let _ = match abi {
         RetAbi::Plain => writeln!(out, "{pad}return {tuple};"),
         RetAbi::Fallible => writeln!(out, "{pad}return Ok({tuple});"),
-        RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => unreachable!(
-            "several results from a function that returns through the caller's buffer -- typeck \
-             refuses it"
+        RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::List(_) | RetAbi::Text => unreachable!(
+            "several results from a function that returns a text or an array -- typeck refuses it"
         ),
     };
 }
@@ -1220,7 +1354,9 @@ fn emit_return_many(tuple: &str, pad: &str, abi: RetAbi, out: &mut String) {
 /// and keeps wrapping and saturating (DP-O1). The same per-shape choice the `Index` arm makes.
 fn overflow_bail(abi: RetAbi) -> Option<String> {
     match abi {
-        RetAbi::Fallible => Some(format!("return Err({});", crate::abi::ML_ST_OVERFLOW)),
+        RetAbi::Fallible | RetAbi::List(_) => {
+            Some(format!("return Err({});", crate::abi::ML_ST_OVERFLOW))
+        }
         RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => {
             Some(format!("return {};", crate::abi::ML_ST_OVERFLOW))
         }
@@ -1451,7 +1587,7 @@ fn out_of_range_status(cx: Cx<'_>) -> String {
 fn out_of_range_bail(cx: Cx<'_>) -> String {
     let status = out_of_range_status(cx);
     match cx.abi {
-        RetAbi::Fallible => format!("return Err({status});"),
+        RetAbi::Fallible | RetAbi::List(_) => format!("return Err({status});"),
         RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => format!("return {status};"),
         RetAbi::Plain => {
             unreachable!("indexing requires `-> T!` — typeck rejects it in an infallible function")
@@ -1809,7 +1945,7 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
                         // compile — caught in the SPEC's own snippet by review, before it was
                         // written down as code.
                         let bail = match abi {
-                            RetAbi::Fallible => {
+                            RetAbi::Fallible | RetAbi::List(_) => {
                                 format!("return Err({});", crate::abi::ML_ST_INDEX_OUT_OF_RANGE)
                             }
                             RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => {

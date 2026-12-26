@@ -83,7 +83,10 @@ uses
     the hazard that slice added: the module writes ONE byte per element, and a host that
     holds `array of LongBool` reads a stride that does not exist. Measured below, not
     warned about. }
-  allocate;
+  allocate,
+  { SPEC-module-lists acceptance N: functions inside the module return lists, and what this
+    host receives is an ordinary array return. }
+  picking;
 
 var
   Failures: Integer = 0;
@@ -182,6 +185,9 @@ begin
   if not OneModule('allocate', allocate.ml_module_abi_version,
                    allocate.ml_iface_hash_allocate, ML_ALLOCATE_IFACE_HASH) then
     Result := False;
+  if not OneModule('picking', picking.ml_module_abi_version,
+                   picking.ml_iface_hash_picking, ML_PICKING_IFACE_HASH) then
+    Result := False;
 end;
 
 var
@@ -221,6 +227,8 @@ var
   Flags1: array of Boolean;
   Flags4: array of LongBool;
   Wrote: string;
+  { picking: four orders against `Stock`, and what is left of it. }
+  Items, Wanted, Urgency, Left: array of Integer;
   { export const (SPEC-constants): read into an Integer, so "it fits" is the compiler's to say. }
   ConstNeg, ConstMin: Integer;
 begin
@@ -531,6 +539,39 @@ begin
     'LongBool reads TFFF where the module wrote TTFT: the first element swallows all four ' +
     'bytes and the rest read storage the module never wrote. Recorded, not warned about');
   Check(SizeOf(LongBool) = 4, 'control: LongBool really is four bytes here');
+
+  { ---- Lists inside the module (SPEC-module-lists). ----
+
+    The module makes several lists to answer this, and gives their memory back before the call
+    ends. None of them reaches the host: it allocates what it receives, as above. }
+  SetLength(Stock, 2);
+  Stock[0] := 5;  Stock[1] := 3;
+  SetLength(Items, 4);
+  Items[0] := 0;  Items[1] := 0;  Items[2] := 1;  Items[3] := 0;
+  SetLength(Wanted, 4);
+  Wanted[0] := 4;  Wanted[1] := 3;  Wanted[2] := 3;  Wanted[3] := 1;
+  SetLength(Urgency, 4);
+  Urgency[0] := 1;  Urgency[1] := 9;  Urgency[2] := 5;  Urgency[3] := 2;
+
+  SetLength(Flags1, 4);
+  Needed := -1;
+  Status := mlx_picked(@Stock[0], 2, @Items[0], 4, @Wanted[0], 4, @Urgency[0], 4,
+                       @Flags1[0], Length(Flags1), Needed);
+  Check((Status = 0) and (Needed = 4), 'picked answers for four orders in ONE call');
+  Check((not Flags1[0]) and Flags1[1] and Flags1[2] and Flags1[3],
+    'the most urgent orders are filled first');
+
+  Needed := -1;
+  Status := mlx_stock_left(@Stock[0], 2, @Items[0], 4, @Wanted[0], 4, @Urgency[0], 4,
+                           PInteger(nil), 0, Needed);
+  Check((Status = picking.ML_ST_INSUFFICIENT_BUFFER) and (Needed = 2),
+    'a list the module made is probed like any array return');
+  SetLength(Left, Needed);
+  Status := mlx_stock_left(@Stock[0], 2, @Items[0], 4, @Wanted[0], 4, @Urgency[0], 4,
+                           @Left[0], Length(Left), Needed);
+  Check((Status = 0) and (Left[0] = 1) and (Left[1] = 0),
+    'stock_left answers from what picked decided');
+  Check((Stock[0] = 5) and (Stock[1] = 3), 'and the host''s own array is as it was');
 
   if Failures = 0 then
   begin

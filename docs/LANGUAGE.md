@@ -80,7 +80,7 @@
 - **우선순위**, 약한 것부터: `||` · `&&` · 비교 · `+ -` · `* / %` · `as` · 단항 `- !`. 그래서 `"no." + n as string`은 괄호가 필요 없고
   `(n / 10) as string`은 필요하다.
 - **이름은 가릴 수 없다** — 안쪽 블록에서도 바깥 이름을 다시 `let`할 수 없다. 함수와 `error`는 쓰는 자리보다 뒤에 선언해도 된다.
-- **모든 경로가 `return`이나 `fail`로 끝나야 한다**(본문의 끝이 곧 성공인 두 함수, 배열을 돌려주는 함수와 결과가 없는 함수는 빼고). 본문이 `fail`로 끝나도 된다. `out` 파라미터는 `-> T!`와 함께 쓸 수 있고,
+- **모든 경로가 `return`이나 `fail`로 끝나야 한다**(본문의 끝이 곧 성공인 두 함수, `result n`을 쓰는 함수와 결과가 없는 함수는 빼고). 본문이 `fail`로 끝나도 된다. `out` 파라미터는 `-> T!`와 함께 쓸 수 있고,
   `fail` 앞에서는 대입하지 않아도 된다.
 - **`byte_slice(s, from, to)`의 `to`는 길이가 아니라 끝 위치이고 그 자리는 들어가지 않는다.** `0 <= from <= to <= byte_len(s)`가
   아니면 `-2`이고, 리터럴로 쓴 `from`이 음수거나 `to`보다 크면 컴파일 에러다. `s` 자리에는 문자열 리터럴도 쓸 수 있고,
@@ -128,8 +128,7 @@ export fn left_after(stock: [i32], items: [i32], wanted: [i32]) -> [i32]! {
     if left[item] < wanted[r] { fail SOLD_OUT }
     left[item] = left[item] - wanted[r]
   }
-  result len(left)
-  for i in 0..len(left) { result[i] = left[i] }
+  return left
 }
 
 export fn different_items(items: [i32], kinds: i32) -> i32! {
@@ -151,8 +150,45 @@ export fn different_items(items: [i32], kinds: i32) -> i32! {
 - 읽기 `xs[i]` · `len(xs)` · 배열 파라미터에 넘기기는 파라미터와 같다. 받은 함수는 읽기만 한다. 배열 **파라미터**의 원소는 고칠 수 없다 — 복사한 목록을 고친다.
 - `xs[i] = v`는 `i`를 계산하고, 범위를 보고, 그다음 `v`를 계산한다. 범위 밖은 `-2`다.
 - **목록을 만들거나 복사하는 함수는 `!`여야 한다.** 메모리가 없으면 `-4`(`ML_ST_OUT_OF_MEMORY`)로 끝난다. 호스트가 준 수를 길이로 쓰면 먼저 `fail`로 막는다.
-- 목록은 만든 블록이 끝날 때 사라진다. 반복문 안에서 만들면 바퀴마다 새것이다. 해제하는 문장은 없다.
-- 목록을 통째로 돌려주는 `return xs`는 아직 없다. 위 `left_after`처럼 `result n`을 적고 옮긴다.
+- 목록은 만든 블록이 끝날 때 사라진다(`return`한 것은 부른 쪽으로 간다). 반복문 안에서 만들면 바퀴마다 새것이다. 해제하는 문장은 없다.
+
+**목록은 `return xs`로 돌려주고, 내부 함수가 돌려준 것은 `try`로 받는다**(SPEC-module-lists):
+
+```mls
+fn largest_first(values: [i32]) -> [i32]! {
+  let n = len(values)
+  let mut used = [false; n]
+  let mut order = [0; n]
+  for place in 0..n {
+    let mut best = -1
+    for i in 0..n {
+      if !used[i] && (best < 0 || values[i] > values[best]) { best = i }
+    }
+    used[best] = true
+    order[place] = best
+  }
+  return order
+}
+
+export fn ranking(values: [i32]) -> [i32]! {
+  return try largest_first(values)
+}
+
+export fn sum_of_top(values: [i32], count: i32) -> i32! {
+  let order = try largest_first(values)
+  let mut sum = 0
+  for place in 0..count { sum = sum + values[order[place]] }
+  return sum
+}
+```
+
+- 돌려주는 함수에는 `!`가 있어야 한다. 부르는 자리는 `let ys =` · `let mut ys =` · `ys =`의 오른쪽 전체와 `return`뿐이다. 인자로 넘기거나
+  원소를 읽으려면 먼저 이름을 붙인다.
+- 받은 목록은 받은 함수의 것이다. `let mut`으로 받으면 고칠 수 있다. 배열 파라미터를 `return xs`로 돌려주면 복사한 것이 나간다.
+- **돌려주는 배열은 하나이고, 다른 결과와 함께 적을 수 없다.** `-> (order: [i32], sum: i32)!`는 없다. `[string]`도 없다.
+- **배열을 돌려주는 방법은 둘이고 한 함수에서 섞지 않는다.** 목록을 만들어 `return xs`로 끝내거나, 위 `window_sums`처럼 `result n`으로 길이를 적고 원소를
+  하나씩 쓴다. 호스트에게는 같은 함수로 보인다. 호스트가 길이만 물어도 `return xs`인 함수는 끝까지 돌고, `result n`인 함수는 거기서 멈춘다.
+  길이를 일찍 알고 원소 계산이 길면 `result n`이 낫다.
 
 **검사만 하는 내부 함수는 결과를 적지 않는다**(SPEC-check-functions). `!`를 매개변수 바로 뒤에 붙이고, 부를 때는 `try`로 한 줄을 쓴다:
 
@@ -464,8 +500,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   이 버퍼를 직접 받지 않는다: 부른 `export`의 버퍼에 이어 쓴다(SPEC-text-functions)
 - **배열 입력** `export fn total(xs: [i32]) -> i32!` — 입력은 **파라미터**로만 받고(내부 `fn`의
   파라미터도 된다) **읽기 전용**이며, 원소는 **스칼라만**(`[i32]`·`[f64]`·`[bool]`). 리터럴·중첩·`out`은
-  거부하고, 고치려면 `=`로 복사한다(위의 목록). 받은 배열을 `return xs`로 그대로 돌려주는 것도 거부한다. 돌려주는 길은 아래 **배열 반환**
-  하나다(`export fn`의 `-> [T]!`).
+  거부하고, 고치려면 `=`로 복사한다(위의 목록). 돌려주는 길은 아래 **배열 반환**이다.
   ABI는 **빌린 포인터 + 컴파일러가 붙이는 길이**다: 표면 파라미터 하나가 C 파라미터 **둘**이 되고
   (`const int32_t* xs, int32_t xs_len`), 길이의 단위는 **원소 개수**다(문자열의 `ml_cap`은
   바이트 — 다른 단위다). 저자가 `xs_len`을 파라미터로든 지역 변수로든 직접 선언하면 거부한다.
@@ -479,7 +514,8 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 - **배열 반환** `export fn schedule(principal: i32, months: i32) -> [i32]!` — Q12를 물려받는다:
   호스트가 버퍼(`ml_buf`)와 용량(`ml_cap`)을 주고 모듈이 채우며 필요한 길이(`*ml_needed`)를 돌려준다.
   **단위는 원소 개수다** — 문자열 반환의 `ml_cap`은 바이트이고 **다르다**(HOST_ABI 참고: 호스트가
-  문자열 관용구를 베끼면 `[f64]`에서 8배 넘겨 쓴다). 본문은 **`result n`으로 길이를 먼저 선언**하고
+  문자열 관용구를 베끼면 `[f64]`에서 8배 넘겨 쓴다). 본문은 만든 목록을 `return xs`로 돌려주거나(위의 목록, 내부 `fn`도 된다)
+  **`result n`으로 길이를 먼저 선언**하고
   (함수 최상위 블록 전용 — 조건 안에 두면 용량 검사를 건너뛴다) `result[i] = e`로 원소를 쓴다. 이 문장은 **`i`를 평가하고, 범위를
   검사한 뒤, `e`를 평가한다** — 둘 다 실패할 입력이면 호스트는 `i`의 status를 받는다(SPEC-generated-outputs DP-Y5).
   선언 시점에 용량이 검사되므로 **절단이면 한 바이트도 쓰이지 않는다**(실측). 쓰이지 않은 원소는
@@ -488,8 +524,8 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   배열 원소에는 그 안전망이 **닿지 않는다**(`else`가 없어 여집합을 손으로 쓰는 것과 겹치면
   조용한 오답이 된다 — 실측·근거는 `slices/SPEC-array-return.md` §2.5).
   `result`는 **쓰기 전용**이고 **키워드가 아니라** 이 반환 타입에서만 보이는 이름이라
-  `let result = 0`은 **다른 함수에서** 계속 합법이다(이 반환 타입의 함수 안에서는 지역 변수도 파라미터도 거부한다). `result` **뒤의 `fail`·`try`는 거부**된다. 본문에는 **`return`이
-  없다** — 값이 호스트의 버퍼이므로 본문이 끝나는 것이 반환이고, `return <값>`은 거부된다(SPEC-array-return)
+  `let result = 0`은 **다른 함수에서** 계속 합법이다(이 반환 타입의 함수 안에서는 지역 변수도 파라미터도 거부한다). `result` **뒤의 `fail`·`try`는 거부**된다. `result n`을 쓴 본문에는 **`return`이
+  없다** — 본문이 끝나는 것이 반환이다(SPEC-array-return)
 - **문자열 연결** `a + b` — 양변이 **둘 다 `string`**일 때만이다. `"x" + n`은 **거부**된다
   (암시적 변환 금지 규칙에 예외를 만들지 않는다 — DP-K1). 결과는 **호스트 버퍼에 직접 이어 쓰이며**
   중간 값이 없다. 그래서 쓸 수 있는 자리는 **문자열을 돌려주는 함수의 `return` 식뿐**이다 — 지역 변수에 담거나
@@ -556,7 +592,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 - **호스트 함수 import**(현재는 모듈 export 단방향), 재귀
 - 다른 정수 폭 **`i64`**, **수학 내장 함수**(`pow`·`exp`·`ln`·`sqrt`·`abs`), **`min`/`max`**,
   **배열 리터럴** `[1, 2, 3]` — 넷 다 우회는 된다(곱셈 루프 · 두 줄 내부 `fn` · `[값; 길이]`와
-  원소마다의 대입). **목록을 돌려주는 내부 함수와 `return xs`**(SPEC-module-lists LS3). `min`/`max`와 수학 함수는 키워드가 아니라 **아직 없는 내장 시그니처**다
+  원소마다의 대입). `min`/`max`와 수학 함수는 키워드가 아니라 **아직 없는 내장 시그니처**다
 - 복합 대입(`+= -= *=`) — `=`만 구현됨
 - `f64` 나머지(`%`는 i32 전용 — SPEC-i32-division DP-D4), `bool` 변환
 

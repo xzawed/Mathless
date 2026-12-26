@@ -98,7 +98,10 @@ fn a_declaration_that_cannot_work_is_refused_with_the_one_that_does() {
         &f("(a: string, b: i32)"),
         &["'a'", "string", "host's buffer"],
     );
-    says(&f("(a: i32, b: [i32])"), &["'b'", "array", "host's buffer"]);
+    says(
+        &f("(a: i32, b: [i32])"),
+        &["'b'", "array", "`fn … -> [i32]!`"],
+    );
 
     let msg = refusal("export fn f(n: i32) -> (a: i32, b: i32) { return (n, n) }");
     says(&msg, &["export", "`out`", "out b: i32", "-> i32"]);
@@ -253,7 +256,7 @@ fn the_marker_of_a_call_that_can_fail_is_checked_both_ways() {
 }
 
 #[test]
-fn a_function_that_returns_an_array_is_still_not_called() {
+fn a_function_that_returns_an_array_beside_an_out_is_still_not_called() {
     let callee = "export fn r(n: i32, out k: i32) -> [i32]! { result n k = n }\n";
     for stmt in [
         "let (a, b) = try r(n)",
@@ -264,7 +267,7 @@ fn a_function_that_returns_an_array_is_still_not_called() {
         let msg = refusal(&format!(
             "{callee}export fn f(n: i32) -> i32! {{ {stmt} return 1 }}"
         ));
-        says(&msg, &["host's buffer"]);
+        says(&msg, &["only a host can call it"]);
         // It must not send the author to a form that is refused as well.
         assert!(!msg.contains("`let "), "{stmt}: {msg}");
     }

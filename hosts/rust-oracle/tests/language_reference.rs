@@ -38,15 +38,16 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
-/// The complete modules the section shows: an array return, several results, and text functions.
-fn examples() -> [String; 3] {
+/// The complete modules the section shows: an array return, checks, several results, and text
+/// functions.
+fn examples() -> [String; 4] {
     let section = section();
     let blocks: Vec<String> = section
         .split("```mls\n")
         .skip(1)
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
-    blocks.try_into().expect("three ```mls blocks")
+    blocks.try_into().expect("four ```mls blocks")
 }
 
 /// The document's one complete array-returning function answers what its own rules say.
@@ -66,10 +67,56 @@ fn the_documented_array_example_compiles_and_answers() {
     assert_eq!(st, 1, "a window longer than the list is the declared error");
 }
 
+/// The module with functions that only check, and what the bullets under it say.
+#[test]
+fn the_documented_checks_compile_and_answer() {
+    let example = &examples()[1];
+    let (_out, m) = load("langref_checks", example);
+    let total = |price: i32, qty: i32, coupon: &core::ffi::CStr| {
+        let f: unsafe extern "C" fn(i32, i32, *const core::ffi::c_char, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(b"mlx_total\0").unwrap()) };
+        let mut v = -7;
+        let status = unsafe { f(price, qty, coupon.as_ptr(), &mut v) };
+        (status, v)
+    };
+    assert_eq!(total(1200, 3, c""), (0, 3600));
+    assert_eq!(total(1200, 3, c"WELCOME10"), (0, 3600));
+    assert_eq!(total(1200, 0, c"WELCOME10"), (1, -7));
+    assert_eq!(total(1200, 3, c"nope"), (2, -7));
+
+    let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
+    for allowed in [
+        "fn both(qty: i32, coupon: string)! { try check_qty(qty) try check_coupon(coupon) }",
+        "export fn f(xs: [i32]) -> i32! { for i in 0..len(xs) { try check_qty(xs[i]) } return 0 }",
+        "fn price(n: i32) -> i32! { try check_qty(n) return n }\n\
+         export fn f(n: i32) -> i32! { let fee = try price(n) return fee }",
+        "export fn valid(n: i32) -> bool! { try check_qty(n) return true }",
+    ] {
+        with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        "export fn f(n: i32) -> i32! { let ok = try check_qty(n) return n }",
+        "export fn f(n: i32) -> i32! { if try check_qty(n) { return n } return 0 }",
+        "export fn f(n: i32) -> i32! { return try check_qty(n) }",
+        "export fn f(n: i32) -> i32! { check_qty(n) return n }",
+        "export fn f(n: i32) -> i32 { try check_qty(n) return n }",
+        "fn price(n: i32) -> i32! { try check_qty(n) return n }\n\
+         export fn f(n: i32) -> i32! { try price(n) return n }",
+        "fn check(n: i32) { }",
+        "fn check(n: i32)! { return true }",
+        "export fn check(n: i32)! { try check_qty(n) }",
+    ] {
+        assert!(
+            with(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
+}
+
 /// The module with several results, and what the bullets under it say.
 #[test]
 fn the_documented_several_results_compile_and_answer() {
-    let example = &examples()[1];
+    let example = &examples()[2];
     let (_out, m) = load("langref_several", example);
     let call = |name: &str, prices: &[i32], island: bool| {
         let f: unsafe extern "C" fn(*const i32, i32, bool, *mut i32) -> i32 =
@@ -125,7 +172,7 @@ fn the_documented_several_results_compile_and_answer() {
 /// twice is counted in `compiler/tests/text_functions.rs`.
 #[test]
 fn the_documented_text_functions_compile_and_answer() {
-    let example = &examples()[2];
+    let example = &examples()[3];
     let more = "\nfn big(n: i32) -> string { return (n * 2) as string }\n\
                 export fn doubled(n: i32, m: i32) -> string! { return \"#\" + big(n) }\n";
     let (_out, m) = load("langref_text", &format!("{example}{more}"));
@@ -275,13 +322,6 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
     ok("error E = 1\nexport fn f(n: i32, out t: i32) -> i32! { if n < 0 { fail E } t = n return n }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, 3, 1) }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, -1, 1) }");
-    let check = "error E = 1\nfn check(a: i32) -> i32! { if a < 0 { fail E } return 0 }\n";
-    ok(&format!(
-        "{check}export fn f(a: i32) -> i32! {{ let ok = try check(a) return a }}"
-    ));
-    refused(&format!(
-        "{check}export fn f(a: i32) -> i32! {{ try check(a) return a }}"
-    ));
     refused("export fn f(n: i32) -> string! { return byte_slice(n as string, 0, 1) }");
     refused("export fn f(s: string) -> string! { return byte_slice(s + s, 0, 1) }");
 

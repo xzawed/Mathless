@@ -14,6 +14,7 @@
 //!                                                      … `const` is contextual (SPEC-constants)
 //! function  := 'export'? 'fn' ident '(' params? ')' '->' (type | results) '!'? block
 //!                                                      … '!' = fallible (D17)
+//!            | 'fn' ident '(' params? ')' '!' block    … no result (SPEC-check-functions)
 //! results   := '(' result (',' result)+ ')'            … two or more (SPEC-several-results)
 //! result    := ident ':' type
 //! params    := param (',' param)*
@@ -22,9 +23,10 @@
 //! block     := '{' stmt* '}'
 //! stmt      := 'if' expr block | 'while' expr block
 //!            | 'for' ident 'in' expr '..' expr block    … `for` and `in` are contextual
-//!            | 'return' expr
+//!            | 'return' expr?
 //!            | 'return' '(' expr (',' expr)+ ')'       … the comma is what tells it from an expr
 //!            | 'fail' ident
+//!            | try_call                                … a callee without a result
 //!            | 'let' 'mut'? ident '=' expr
 //!            | 'let' '(' ident (',' ident)+ ')' '=' (call | try_call)    … '_' is an ident
 //!            | ident '=' expr
@@ -126,9 +128,10 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                     work.push((Node::E(value), d + 1));
                 }
                 Stmt::TryCall { args, .. }
+                | Stmt::Call { args, .. }
                 | Stmt::LetMany { args, .. }
                 | Stmt::ReturnMany(args) => work.extend(args.iter().map(|a| (Node::E(a), d + 1))),
-                Stmt::Fail(_) => {}
+                Stmt::Fail(_) | Stmt::ReturnNothing => {}
             },
             Node::E(e) => match e {
                 Expr::Unary { operand, .. } | Expr::Cast { operand, .. } => {
@@ -579,12 +582,7 @@ impl Parser {
             }
         }
         self.eat(&Token::RParen, "')'")?;
-        self.eat(&Token::Arrow, "'->'")?;
-        let (ret, results) = if self.peek() == &Token::LParen {
-            (Type::Several, self.parse_results()?)
-        } else {
-            (self.parse_type()?, Vec::new())
-        };
+        let (ret, results) = self.parse_declared_result(&name, exported)?;
         // `-> T!` marks the function fallible (D17 ABI = i32 status + out-param).
         let fallible = if *self.peek() == Token::Bang {
             self.pos += 1;
@@ -604,6 +602,69 @@ impl Parser {
         })
     }
 
+    /// What a declaration says between its parameters and the `!`: `-> T`, `-> (a: T, b: T)`, or
+    /// nothing at all in an internal function that has the mark (SPEC-check-functions §2.1).
+    fn parse_declared_result(
+        &mut self,
+        name: &str,
+        exported: bool,
+    ) -> Result<(Type, Vec<NamedResult>), ParseError> {
+        // What other languages write where there is no result.
+        let spelled_nothing = match self.peek_at(1) {
+            Token::Bang => true,
+            Token::Ident(word) => matches!(word.as_str(), "void" | "unit"),
+            Token::LParen => self.peek_at(2) == &Token::RParen,
+            _ => false,
+        };
+        match self.peek() {
+            Token::Bang if self.peek_at(1) == &Token::Arrow => {
+                self.pos += 2;
+                let (ty, results) = self.parse_type_or_results()?;
+                let ty = if results.is_empty() {
+                    crate::typeck::ir_type(ty).to_string()
+                } else {
+                    let each: Vec<String> = results
+                        .iter()
+                        .map(|r| format!("{}: {}", r.name, crate::typeck::ir_type(r.ty)))
+                        .collect();
+                    format!("({})", each.join(", "))
+                };
+                self.err(format!("`!` comes after the type: `-> {ty}!`"))
+            }
+            Token::Bang if !exported => Ok((Type::Nothing, Vec::new())),
+            // Without a result in one of its other spellings, or without a word about it.
+            Token::Bang | Token::LBrace if exported => self.export_without_a_result(name),
+            Token::Arrow if spelled_nothing && exported => self.export_without_a_result(name),
+            Token::LBrace => self.err(format!(
+                "'{name}' does not say what it returns. If it only checks something, mark that \
+                 it can fail: `fn {name}(…)!`. If it returns a value, write the type, as in `-> i32`"
+            )),
+            Token::Arrow if spelled_nothing => self.err(format!(
+                "a function that returns nothing is declared without `->`, as `fn {name}(…)!`. One that \
+                 returns a value writes its type, as in `-> i32`"
+            )),
+            _ => {
+                self.eat(&Token::Arrow, "'->'")?;
+                self.parse_type_or_results()
+            }
+        }
+    }
+
+    fn export_without_a_result<T>(&self, name: &str) -> Result<T, ParseError> {
+        self.err(format!(
+            "an `export fn` gives the host a value, so '{name}' needs a result type, as in \
+             `-> i32`. One that only checks something is `-> bool!` and ends with `return true`"
+        ))
+    }
+
+    fn parse_type_or_results(&mut self) -> Result<(Type, Vec<NamedResult>), ParseError> {
+        if self.peek() == &Token::LParen {
+            Ok((Type::Several, self.parse_results()?))
+        } else {
+            Ok((self.parse_type()?, Vec::new()))
+        }
+    }
+
     /// Step over a `,` if one is next. A list that has one goes on, so `(a, b,)` is refused.
     fn skip_comma(&mut self) -> bool {
         let next = self.peek() == &Token::Comma;
@@ -619,7 +680,8 @@ impl Parser {
         let open = self.pos;
         self.pos += 1;
         let mut results: Vec<(Option<String>, Type)> = Vec::new();
-        let mut more = self.peek() != &Token::RParen;
+        // `-> ()` does not get here: `parse_declared_result` answers it.
+        let mut more = true;
         while more {
             let name = if self.peek_at(1) == &Token::Colon {
                 let name = self.ident("the name of a result")?;
@@ -633,22 +695,12 @@ impl Parser {
         }
         self.eat(&Token::RParen, "')' to close the list of results")?;
         let spelled = |ty: Type| crate::typeck::ir_type(ty).to_string();
-        match results.as_slice() {
-            [] => {
-                self.pos = open;
-                return self.err(
-                    "a function returns something — write its type, as in `-> i32`. Two or more \
-                     results are written `-> (goods: i32, ship: i32)`",
-                );
-            }
-            [(_, ty)] => {
-                self.pos = open;
-                let ty = spelled(*ty);
-                return self.err(format!(
-                    "one result is written without parentheses or a name: `-> {ty}`"
-                ));
-            }
-            _ => {}
+        if let [(_, ty)] = results.as_slice() {
+            self.pos = open;
+            let ty = spelled(*ty);
+            return self.err(format!(
+                "one result is written without parentheses or a name: `-> {ty}`"
+            ));
         }
         if results.iter().any(|(name, _)| name.is_none()) {
             let list: Vec<String> = results
@@ -888,8 +940,22 @@ impl Parser {
                 let body = self.parse_block()?;
                 Ok(Stmt::While { cond, body })
             }
+            // `try check(x)`. Whether the callee has a result is the typechecker's question.
+            Token::Try => {
+                let (callee, args) = self.parse_try_call()?;
+                Ok(Stmt::TryCall {
+                    dest: TryDest::Nothing,
+                    callee,
+                    args,
+                })
+            }
             Token::Return => {
                 self.pos += 1;
+                // Nothing separates statements, so only the end of the block says that no value
+                // follows. After any other token one was expected, as before.
+                if self.peek() == &Token::RBrace {
+                    return Ok(Stmt::ReturnNothing);
+                }
                 if self.peek() == &Token::LParen && self.list_at(self.pos).0 {
                     let open = self.pos;
                     self.pos += 1;
@@ -1022,6 +1088,20 @@ impl Parser {
                      into it. Read with `{name}[i]`; there is no assignment through an index"
                 ))
             }
+            // `check(x)` alone: read so that the typechecker can say what the line needs. Not
+            // `unless (x) {`, which is a word of another language and no call.
+            Token::Ident(_)
+                if self.peek_at(1) == &Token::LParen
+                    && self
+                        .toks
+                        .get(self.list_at(self.pos + 1).1 + 1)
+                        .is_none_or(|t| t.tok != Token::LBrace) =>
+            {
+                let callee = self.ident("function name")?;
+                self.pos += 1; // '('
+                let args = self.parse_args()?;
+                Ok(Stmt::Call { callee, args })
+            }
             // `t += a`: a known gap (LANGUAGE.md), which otherwise fell to the fallback below
             // and was reported as the identifier `t`.
             Token::Ident(name)
@@ -1061,7 +1141,7 @@ impl Parser {
                 Self::RECEIVE_THEN_ASSIGN
             )),
             other => self.err(format!(
-                "expected statement (if|while|for|return|fail|let|assignment), found {}",
+                "expected statement (if|while|for|return|fail|let|try|assignment), found {}",
                 other.shown()
             )),
         }
@@ -1145,6 +1225,7 @@ impl Parser {
                 mutable,
             },
             (value, TryDest::Assign(name)) => Stmt::Assign { name, value },
+            (_, TryDest::Nothing) => unreachable!("`try f(…)` alone is built where it is read"),
         }
     }
 
@@ -1172,6 +1253,12 @@ impl Parser {
             ));
         }
         self.pos += 1; // '('
+        let args = self.parse_args()?;
+        Ok((callee, args))
+    }
+
+    /// The arguments of a call, from after its `(` to past its `)`.
+    fn parse_args(&mut self) -> Result<Vec<Expr>, ParseError> {
         let mut args = Vec::new();
         if self.peek() != &Token::RParen {
             loop {
@@ -1183,8 +1270,8 @@ impl Parser {
                 break;
             }
         }
-        self.eat(&Token::RParen, "')'")?;
-        Ok((callee, args))
+        self.eat(&Token::RParen, "')' to close the argument list")?;
+        Ok(args)
     }
 
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
@@ -1342,18 +1429,7 @@ impl Parser {
                 // `name(` is a call; a bare `name` is a variable.
                 if self.peek() == &Token::LParen {
                     self.pos += 1;
-                    let mut args = Vec::new();
-                    if self.peek() != &Token::RParen {
-                        loop {
-                            args.push(self.parse_expr()?);
-                            if self.peek() == &Token::Comma {
-                                self.pos += 1;
-                                continue;
-                            }
-                            break;
-                        }
-                    }
-                    self.eat(&Token::RParen, "')' to close the argument list")?;
+                    let args = self.parse_args()?;
                     return Ok(Expr::Call { name: s, args });
                 }
                 // `name[i]` is an index. Only a NAME can be indexed: an array reaches a

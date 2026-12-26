@@ -205,18 +205,18 @@ fn param_types(f: &IrFunction) -> Vec<String> {
             // Spelled out rather than `_`, the rule this crate denies a wildcard for: a new
             // parameter type must say what it lowers to instead of inheriting "scalar".
             IrType::F64 | IrType::I32 | IrType::Bool => v.push(scalar_rust(&p.ty).to_string()),
-            IrType::Several => unreachable!("{NEVER_EXPORTED}"),
+            IrType::Several | IrType::Nothing => unreachable!("{NEVER_EXPORTED}"),
         }
     }
     v
 }
 
 /// Several results belong to internal functions, and this tool calls exports.
-const NEVER_EXPORTED: &str = "an export has no several results";
+const NEVER_EXPORTED: &str = "an export has one result";
 
 fn scalar_rust(t: &IrType) -> &'static str {
     match t {
-        IrType::Several => unreachable!("{NEVER_EXPORTED}"),
+        IrType::Several | IrType::Nothing => unreachable!("{NEVER_EXPORTED}"),
         IrType::F64 => "f64",
         IrType::I32 => "i32",
         IrType::Bool => "bool",
@@ -308,7 +308,7 @@ fn generate_harness(
                 let v: bool = a.parse().map_err(|_| format!("'{a}' is not a bool"))?;
                 call.push(v.to_string());
             }
-            IrType::Several => unreachable!("{NEVER_EXPORTED}"),
+            IrType::Several | IrType::Nothing => unreachable!("{NEVER_EXPORTED}"),
         }
     }
 
@@ -371,7 +371,7 @@ fn generate_harness(
                 ret_rust = "i32";
                 tail = "    if status == 0 { println!(\"  value  = {:?}\", value); }\n".to_string();
             }
-            IrType::Several => unreachable!("{NEVER_EXPORTED}"),
+            IrType::Several | IrType::Nothing => unreachable!("{NEVER_EXPORTED}"),
         }
     } else {
         ret_rust = scalar_rust(&f.ret);
@@ -449,7 +449,7 @@ fn zero_of(t: &IrType) -> &'static str {
         IrType::I32 => "0",
         IrType::Bool => "false",
         IrType::Str | IrType::Array(_) => "0",
-        IrType::Several => unreachable!("{NEVER_EXPORTED}"),
+        IrType::Several | IrType::Nothing => unreachable!("{NEVER_EXPORTED}"),
     }
 }
 

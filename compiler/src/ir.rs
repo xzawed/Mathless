@@ -21,6 +21,9 @@ pub enum IrType {
     /// Several results (SPEC-several-results). Only an internal function's [`IrFunction::ret`]
     /// is this — no expression, parameter or export — and [`IrFunction::results`] has the types.
     Several,
+    /// No result (SPEC-check-functions). Only the [`IrFunction::ret`] of an internal fallible
+    /// function: what comes back from it is its status.
+    Nothing,
 }
 
 /// What an array's elements may be — scalars, and that is a fact of the type rather than a
@@ -61,6 +64,7 @@ impl std::fmt::Display for IrType {
             IrType::Array(IrArrayElem::I32) => "[i32]",
             // A diagnostic about such a function writes its results out (`typeck::spelled`).
             IrType::Several => "several results",
+            IrType::Nothing => "nothing",
         })
     }
 }
@@ -186,6 +190,8 @@ pub enum IrStmt {
     /// `return (<e>, <e>, …)` — evaluated left to right; the first one that fails leaves the
     /// function, and those after it are not computed (SPEC-several-results §2.4).
     ReturnMany(Vec<IrExpr>),
+    /// `return` alone, in a function whose [`IrFunction::ret`] is [`IrType::Nothing`].
+    ReturnNothing,
     /// `let (…) = [try] <callee>(<args>)`, or `return [try] <callee>(<args>)` handing every
     /// result on. Unlike [`IrStmt::TryCall`] this also calls INFALLIBLE functions, because
     /// several results are not a value an expression could carry.
@@ -223,7 +229,9 @@ impl IrStmt {
     /// here, and one answer serves both callers so the lists cannot drift apart again.
     pub fn is_terminator(&self) -> bool {
         match self {
-            IrStmt::Return(_) | IrStmt::ReturnMany(_) | IrStmt::Fail(_) => true,
+            IrStmt::Return(_) | IrStmt::ReturnMany(_) | IrStmt::ReturnNothing | IrStmt::Fail(_) => {
+                true
+            }
             IrStmt::CallMany { dest, .. } => match dest {
                 IrManyDest::Return => true,
                 IrManyDest::Let(_) => false,
@@ -233,7 +241,10 @@ impl IrStmt {
             // `return` does. The other destinations bind or assign and fall through.
             IrStmt::TryCall { dest, .. } => match dest {
                 IrTryDest::Return => true,
-                IrTryDest::Let { .. } | IrTryDest::Assign(_) | IrTryDest::AssignOut(_) => false,
+                IrTryDest::Let { .. }
+                | IrTryDest::Assign(_)
+                | IrTryDest::AssignOut(_)
+                | IrTryDest::Nothing => false,
             },
             // Neither `result n` nor `result[i] = v` ends a block: the first declares the
             // length and falls through to the writes, and the second is an assignment. The
@@ -263,6 +274,8 @@ pub enum IrTryDest {
     /// An `out` parameter — a write THROUGH a pointer, like [`IrStmt::AssignOut`].
     AssignOut(String),
     Return,
+    /// The callee has no result; only its failure goes anywhere.
+    Nothing,
 }
 
 /// A type-annotated expression.
@@ -468,7 +481,7 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().find_map(in_expr)
         }
-        IrStmt::Fail(_) => None,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing => None,
     })
 }
 
@@ -575,7 +588,7 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().find_map(|a| in_expr(a, false))
         }
-        IrStmt::Fail(_) => None,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing => None,
     })
 }
 
@@ -647,7 +660,7 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
-        IrStmt::Fail(_) => false,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
     })
 }
 
@@ -740,7 +753,7 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
-        IrStmt::Fail(_) => false,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
     })
 }
 
@@ -822,7 +835,7 @@ pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
                     }
                     args.iter().for_each(|a| in_expr(a, out));
                 }
-                IrStmt::Fail(_) => {}
+                IrStmt::Fail(_) | IrStmt::ReturnNothing => {}
             }
         }
     }
@@ -933,7 +946,8 @@ pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
             | IrStmt::TryCall { .. }
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
-            | IrStmt::Fail(_) => false,
+            | IrStmt::Fail(_)
+            | IrStmt::ReturnNothing => false,
         })
     }
     let names: BTreeSet<&str> = module.functions.iter().map(|f| f.name.as_str()).collect();
@@ -1047,7 +1061,7 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(|a| in_expr(a, false)),
-            IrStmt::Fail(_) => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -1101,7 +1115,7 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
-        IrStmt::Fail(_) => false,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
     })
 }
 
@@ -1122,7 +1136,8 @@ fn returned(body: &[IrStmt]) -> Vec<&IrExpr> {
             | IrStmt::TryCall { .. }
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
-            | IrStmt::Fail(_) => {}
+            | IrStmt::Fail(_)
+            | IrStmt::ReturnNothing => {}
         }
     }
     out
@@ -1236,6 +1251,7 @@ mod tests {
             IrStmt::Return(expr()),
             IrStmt::Fail(1),
             try_call(IrTryDest::Return),
+            IrStmt::ReturnNothing,
             IrStmt::ReturnMany(vec![expr(), expr()]),
             call_many(IrManyDest::Return),
         ];
@@ -1272,6 +1288,7 @@ mod tests {
             }),
             try_call(IrTryDest::Assign("x".into())),
             try_call(IrTryDest::AssignOut("o".into())),
+            try_call(IrTryDest::Nothing),
             call_many(IrManyDest::Let(vec![Some("x".into()), None])),
             IrStmt::For {
                 var: "i".into(),

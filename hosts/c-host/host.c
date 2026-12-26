@@ -65,6 +65,7 @@
 #include "receipt.h"
 #include "cart.h"
 #include "parcel.h"
+#include "voucher.h"
 #include "basket.h"
 #include "schedule.h"
 #include "allocate.h"
@@ -168,6 +169,11 @@ typedef int32_t (*cart_parts_fn)(int32_t, int32_t, int32_t *, int32_t *);
    (SPEC-text-functions 2.6); window and receipt have cart_label's shape. */
 typedef int32_t (*parcel_notice_fn)(const char *, int32_t, int32_t, int32_t, char *, int32_t,
                                     int32_t *);
+/* voucher.mls: the functions that only check do not reach this file (SPEC-check-functions);
+   what they refuse arrives as the status of the export. */
+typedef int32_t (*voucher_price_fn)(int32_t, int32_t, const char *, int32_t, int32_t *);
+typedef int32_t (*voucher_note_fn)(int32_t, int32_t, const char *, int32_t, char *, int32_t,
+                                   int32_t *);
 /* shapes.mls: the nine export shapes a wrong adapter reproduces without complaint. Their
    header was included here from N1 onward and none of them was ever CALLED by a C host - the
    values lived only behind hand-written transmutes in the Rust oracle, which is the emitter's
@@ -314,6 +320,10 @@ _Static_assert(_Generic(&mlx_parcel_receipt, cart_label_fn: 1, default: 0),
                "generated mlx_parcel_receipt signature changed");
 _Static_assert(_Generic(&mlx_parcel_notice, parcel_notice_fn: 1, default: 0),
                "generated mlx_parcel_notice signature changed");
+_Static_assert(_Generic(&mlx_voucher_price, voucher_price_fn: 1, default: 0),
+               "generated mlx_voucher_price signature changed");
+_Static_assert(_Generic(&mlx_voucher_note, voucher_note_fn: 1, default: 0),
+               "generated mlx_voucher_note signature changed");
 
 static int failures = 0;
 
@@ -1229,6 +1239,58 @@ int main(int argc, char **argv) {
         }
     }
     FreeLibrary(pa);
+
+    /* --- voucher.dll: functions without a result (SPEC-check-functions) ---
+     * Two exports share one check, two calls deep. Each refusal is asked of both. */
+    HMODULE vo = load(dir, "voucher.dll", expected_abi, ML_VOUCHER_IFACE_HASH);
+    if (vo == NULL) {
+        return 1;
+    }
+    {
+        voucher_price_fn price = (voucher_price_fn)sym(vo, "mlx_voucher_price");
+        voucher_note_fn note = (voucher_note_fn)sym(vo, "mlx_voucher_note");
+        if (price && note) {
+            int32_t v = -7;
+            char b[48];
+            int32_t need = -7;
+            check(price(1200, 3, "V-2026", 1231, &v) == 0 && v == 3240,
+                  "voucher_price passes both checks and answers");
+            check(price(1200, 3, "", 9999, &v) == 0 && v == 3600,
+                  "a check that returns early lets the caller go on");
+
+            static const struct {
+                int32_t qty;
+                const char *code;
+                int32_t day;
+                int32_t status;
+            } refused[] = {
+                {0, "V-2026", 1231, ML_VOUCHER_ERR_E_BAD_QTY},
+                {100, "nope", 9999, ML_VOUCHER_ERR_E_BAD_QTY},
+                {1, "V-20260", 1231, ML_VOUCHER_ERR_E_BAD_CODE},
+                {1, "X-2026", 1231, ML_VOUCHER_ERR_E_BAD_CODE},
+                {1, "V-2026", 1232, ML_VOUCHER_ERR_E_TOO_LATE},
+            };
+            int same = 1;
+            for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+                v = -7;
+                need = -7;
+                memset(b, 'Z', sizeof b);
+                int32_t p = price(1200, refused[i].qty, refused[i].code, refused[i].day, &v);
+                int32_t n = note(1200, refused[i].qty, refused[i].code, refused[i].day, b,
+                                 (int32_t)sizeof b, &need);
+                same = same && p == refused[i].status && n == refused[i].status && v == -7 &&
+                       need == -7 && b[0] == 'Z';
+            }
+            check(same, "both exports refuse with the same code and write nothing");
+            check(note(1200, 3, "V-2026", 1231, b, (int32_t)sizeof b, &need) == 0 &&
+                      strcmp(b, "3 x 1200 -10% (V-2026)") == 0,
+                  "voucher_note answers");
+            v = -7;
+            check(price(1073741824, 2, "", 0, &v) == ML_ST_OVERFLOW && v == -7,
+                  "what follows the checks still overflows as before");
+        }
+    }
+    FreeLibrary(vo);
 
     /* --- shapes.dll: the nine export shapes a wrong adapter gets wrong QUIETLY ---
      *

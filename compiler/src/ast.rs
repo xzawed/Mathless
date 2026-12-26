@@ -100,6 +100,10 @@ pub enum Type {
     /// variant rather than "`results` is not empty", so that code asking what a function returns
     /// cannot read a scalar where there is none.
     Several,
+    /// No result: `fn check(x: i32)! { … }` (SPEC-check-functions). Only ever the
+    /// [`Function::ret`] of an internal function that has the `!` — the parser refuses the rest,
+    /// so nothing after it has to ask.
+    Nothing,
 }
 
 /// What an array's elements may be. Deliberately smaller than [`Type`]: no strings (variable
@@ -138,6 +142,8 @@ pub enum Stmt {
     },
     /// `return <expr>`.
     Return(Expr),
+    /// `return` alone — leaves a function that has no result, with success.
+    ReturnNothing,
     /// `fail <CODE>` — fail with a declared error code (only in a fallible function).
     Fail(String),
     /// `let <NAME> = <EXPR>` / `let mut <NAME> = <EXPR>` — a block-scoped local binding.
@@ -179,6 +185,9 @@ pub enum Stmt {
         callee: String,
         args: Vec<Expr>,
     },
+    /// `<callee>(<args>)` alone. Never legal: it is parsed so that the typechecker, which knows
+    /// the callee, can say which form the line needs.
+    Call { callee: String, args: Vec<Expr> },
     /// `let (<NAME>, _, …) = [try] <callee>(<args>)` — receive every result of one call
     /// (SPEC-several-results §2.2). `None` is `_`. Always immutable, always new names.
     ///
@@ -194,13 +203,18 @@ pub enum Stmt {
     ReturnMany(Vec<Expr>),
 }
 
-/// Where a [`Stmt::TryCall`] puts the value it received. One of the three statement positions
-/// `try` is allowed in (DP-F2).
+/// Where a [`Stmt::TryCall`] puts the value it received. The three statement positions `try` is
+/// allowed in (DP-F2), and a statement of its own, which receives nothing.
 #[derive(Debug, PartialEq, Clone)]
 pub enum TryDest {
-    Let { name: String, mutable: bool },
+    Let {
+        name: String,
+        mutable: bool,
+    },
     Assign(String),
     Return,
+    /// `try check(x)` — only a function without a result (SPEC-check-functions DP-AB1).
+    Nothing,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

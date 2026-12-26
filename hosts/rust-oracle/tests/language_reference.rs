@@ -535,6 +535,19 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
         fn g(n: i32) -> i32 { return n }\nerror E = 1",
     );
     ok("error E = 1\nexport fn f(n: i32, out t: i32) -> i32! { if n < 0 { fail E } t = n return n }");
+    refused("export fn f(x: f64) -> bool { return x > 2e-13 }");
+    ok("export fn f(n: i32) -> i32 { let mut s = 0 for i in 0..n { let d = i s = s + d } let d = s return d }");
+    let halves = |body: &str| {
+        format!(
+            "fn half(n: i32) -> i32! {{ if n < 0 {{ fail E }} return n / 2 }}\nerror E = 1\n\
+             export fn f(n: i32) -> i32! {{ let mut xs = [0; 3] {body} return xs[0] }}"
+        )
+    };
+    refused(&halves("xs[0] = try half(n)"));
+    refused(&halves("if try half(n) > 0 { return 1 }"));
+    ok(&halves("let y = try half(n) xs[0] = y"));
+    ok("export fn f(s: string, n: i32) -> string! { return if n > 0 { s } else { \"none\" } }");
+    refused("export fn f(n: i32) -> string! { return if n > 0 { n as string } else { \"none\" } }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, 3, 1) }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, -1, 1) }");
     refused("export fn f(n: i32) -> string! { return byte_slice(n as string, 0, 1) }");
@@ -555,7 +568,7 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
             .collect();
         digits.parse().unwrap()
     };
-    let budget = price("`+` 사슬 하나는 ");
+    let budget = price("한도는 ");
     let plain = price("이름이나 리터럴 조각이 ");
     let cast = price("`이름 as string` 조각이 ");
     let level = price("감싼 `if` 한 겹이 ");
@@ -626,6 +639,40 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
     }
     let half = joined("n as string", budget / cast);
     ok(&nested(0, &format!("({half}) + ({half})")));
+}
+
+/// Five new authors found the rule for intermediate values hard to find or to read, or guessed it
+/// (2026-12-27): where a product may leave i32, and where a value becomes one.
+#[test]
+fn a_product_that_is_divided_is_written_as_one_expression() {
+    let whole = "amount * rate / 1000";
+    let running = "total = total + x";
+    for said in [whole, running] {
+        assert!(section().contains(&format!("`{said}`")), "{said}");
+    }
+    let (_out, m) = load(
+        "langref_one_expression",
+        &format!(
+            "export fn whole(amount: i32, rate: i32) -> i32! {{ return {whole} }}\n\
+             export fn split(amount: i32, rate: i32) -> i32! {{ let p = amount * rate return p / 1000 }}\n\
+             export fn summed(x: i32, n: i32) -> i32! {{\n\
+               let mut total = 0 for i in 0..n {{ {running} }} return total / n }}\n"
+        ),
+    );
+    let call = |name: &[u8], a: i32, b: i32| {
+        let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(name).unwrap()) };
+        let mut v = 7;
+        match unsafe { f(a, b, &mut v) } {
+            0 => Ok(v),
+            status => Err(status),
+        }
+    };
+    assert_eq!(call(b"mlx_whole\0", 3_000_000, 45_000), Ok(135_000_000));
+    assert_eq!(call(b"mlx_split\0", 3_000_000, 45_000), Err(-3));
+    assert_eq!(call(b"mlx_split\0", 3_000, 45_000), Ok(135_000));
+    assert_eq!(call(b"mlx_summed\0", 1_500_000_000, 1), Ok(1_500_000_000));
+    assert_eq!(call(b"mlx_summed\0", 1_500_000_000, 2), Err(-3));
 }
 
 /// Three authors of large modules asked whether a helper without `!` computes exactly when a

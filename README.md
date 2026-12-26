@@ -388,8 +388,9 @@ Neither helper reaches the export table.
 | **Control flow** | `if`, `while`, `for i in a..b` (`b` is not visited), `return`. There is no `else`, `break` or `continue` yet. |
 | **Operators** | `+ - * /`, `%` on `i32`, comparisons, unary `-` and `!`, short-circuit `&&` and `\|\|` |
 | **Conversions** | Explicit `as` between the numeric types; `i32 as string` renders a number |
-| **Strings** | Parameters and `-> string!` returns. An internal function may return text too, `-> string`, and the caller joins it in its own `return`. `==` and `!=` compare bytes. `+` concatenates and `byte_slice` cuts, but neither result can be named, since the module has no allocator: a concatenation can only be returned, and a slice returned or compared. |
+| **Strings** | Parameters and `-> string!` returns. An internal function may return text too, `-> string`, and the caller joins it in its own `return`. `==` and `!=` compare bytes. `+` concatenates and `byte_slice` cuts, but neither result can be named: a concatenation can only be returned, and a slice returned or compared. |
 | **Arrays** | Read-only borrowed parameters; `len(xs)`; bounds-checked `xs[i]`, so a function that indexes must be `-> T!`. Returned by declaring the length first, `result n`, then writing `result[i] = e`; the function has no `return`. |
+| **Lists** | `let mut xs = [0; n]` makes one of `i32`, `f64` or `bool`, `xs[i] = v` writes an element, and `let mut left = stock` copies an array. The memory is given back when the block that made it ends. The function must be `-> T!`, because there may be no memory. |
 | **Errors** | `-> T!`, `error NAME = N`, `fail NAME`; `try f(x)` passes a callee's failure straight up. An internal function that only checks has no result, `fn check(x: i32)!`, and is called as `try check(x)` |
 | **Several results** | `out` parameters on exported functions; `-> (a: i32, b: i32)` on internal ones, received with `let (a, b) = …` |
 | **Constants** | `const N = 8` takes no type, the value decides it; `const` stays inside the module; `export const` is an `i32` the header names `ML_<MODULE>_CONST_<NAME>`, and the fingerprint covers it |

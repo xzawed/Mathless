@@ -462,7 +462,7 @@ fn byte_slice_refuses_the_wrong_shapes() {
     let err = compile_to_rust(
         "export fn f(s: string) -> string! { let t = byte_slice(s, 0, 3) return t }",
     )
-    .expect_err("a `string` local has nowhere to live: the module has no allocator")
+    .expect_err("a `string` local has no owner")
     .to_string();
     assert!(err.contains("local"), "{err}");
 }

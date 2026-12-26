@@ -456,7 +456,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   정규화하지 않으며 인코딩을 해석하지 않는다(DP-S2, 호스트와 소스가 같은 인코딩을 쓰는 것은
   호스트 계약). 비교는 **CRT를 부르지 않는다** — import 집합이 문자열 없는 모듈과 동일함을 측정했다
 - **문자열 반환** `export fn f(code: string) -> string!` — **`!` 필수**(절단이 언제나 가능하므로
-  항상 i32 status를 반환한다). 호스트가 버퍼와 용량을 주고 모듈이 채운다(Q12, 무할당).
+  항상 i32 status를 반환한다). 호스트가 버퍼와 용량을 주고 모듈이 채운다(Q12).
   C는 `int32_t mlx_f(…, char* ml_buf, int32_t ml_cap, int32_t* ml_needed)`, Delphi는 `ml_buf: PByte`.
   `ml_cap`·`*ml_needed`는 **NUL 포함 총 바이트**이고, **절단은 성공이 아니라 실패**(음수 status)이며
   그때 버퍼는 **한 바이트도 쓰이지 않는다**. 길이를 모르면 `ml_cap = 0`(버퍼는 NULL 가능)으로

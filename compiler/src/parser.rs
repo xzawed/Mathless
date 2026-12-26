@@ -882,8 +882,7 @@ impl Parser {
                     Token::Ident(s) if s == "string" => {
                         return self.err(
                             "an array of `string` is not in Mathless — array elements are \
-                             scalars (f64|bool|i32). A string is itself variable length, and \
-                             the module has no allocator to put one inside another \
+                             scalars (f64|bool|i32). A string is itself variable length \
                              (SPEC-array-input 2.1)"
                                 .to_string(),
                         );

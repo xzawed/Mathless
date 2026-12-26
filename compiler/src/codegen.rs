@@ -522,7 +522,7 @@ fn emit_function(
         return Ok(());
     }
     if f.ret == IrType::Str {
-        // Q12: the module never allocates. The body already speaks the buffer protocol
+        // Q12: a text is never allocated. The body already speaks the buffer protocol
         // (RetAbi::StringOut), so this adapter has nothing to convert — it forwards. That is
         // the point of the split: the C ABI is spoken in exactly one place, and here it is
         // identical to what it was before this slice (asserted byte-for-byte in the golden).
@@ -723,7 +723,7 @@ enum RetAbi {
     /// `-> string!`: the body itself takes the Q12 buffer triple and returns the status.
     ///
     /// It has to. A built string (SPEC-string-concat) has no representation to hand back —
-    /// the module has no allocator, so the bytes exist only once they are in the caller's
+    /// no text is allocated (Q12), so the bytes exist only once they are in the caller's
     /// buffer. Giving the BODY the buffer is what lets `return a + b` mean "append, then
     /// report", and it makes the adapter a pure forward with no logic at all.
     StringOut,
@@ -1861,7 +1861,7 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
 /// next to the code that keeps it:
 ///
 /// - **Two passes.** The length is counted BEFORE anything is copied, because Q12 says a
-///   truncated call leaves `buf` untouched — and with no allocator there is nowhere to stage
+///   truncated call leaves `buf` untouched — and no text is allocated, so there is nowhere to stage
 ///   a partial result. DP-T2 confirmed that table unchanged, so this is load-bearing, not a
 ///   convenience.
 /// - **One unit everywhere.** `cap` and `*needed` are total bytes INCLUDING the NUL, on every
@@ -2170,8 +2170,8 @@ fn longer(count: &str, len: &str) -> String {
 ///    `*ml_needed` — the host's `cap = *needed` retry depends on it being exact even when the
 ///    call fails.
 /// 2. `cap < __n` returns `-1` having written **nothing**. Q12 says a truncated call leaves
-///    the buffer untouched, DP-T2 confirmed that table unchanged, and with no allocator there
-///    is nowhere to stage a partial result anyway.
+///    the buffer untouched, DP-T2 confirmed that table unchanged, and there is nowhere to
+///    stage a partial result anyway.
 /// 3. Only then append, in source order, and terminate.
 ///
 /// `ml_ilen` and `ml_wint` must agree to the byte or pass 2 walks off the end of the host's

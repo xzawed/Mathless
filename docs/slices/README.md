@@ -73,6 +73,7 @@ TDD 구현 → Grok 검증 → PR** 순서를 따른다(`CLAUDE.md` "개발 방�
 | [문자열을 돌려주는 내부 함수](SPEC-text-functions.md) | ✅ **구현 완료** (2026-12-26) | `return name + " " + try clock(opens)` — 호출은 돌려주는 문자열의 조각이고, 다른 자리에는 서지 않는다 | #392 / #393 · §9-91 |
 | [결과가 없는 검사 함수와 `try check(x)`](SPEC-check-functions.md) | ✅ **구현 완료** (2026-12-26) | `fn check(x: i32)! { … }`와 문장 `try check(x)` — 뜻 없는 `return true`와 그것을 읽는 죽은 조건을 없앤다 | #396 / #397 · §9-92 |
 | [모듈 안의 목록](SPEC-module-lists.md) | ✅ **구현 완료** (2026-12-26) | `let mut xs = [0; n]` · `xs[i] = v` · 목록을 돌려주는 내부 함수와 `return xs`. 넓은 곱 안의 배열 읽기도 정확히 계산한다 | #400 / #401 · #402 · #403 |
+| [`else` · 값을 고르는 `if` · `min`/`max`](SPEC-else-min-max.md) | ⏳ **확인 대기** (2026-12-26) | `let x = if c { a } else { b }`와 `min(a, b)` — 값 하나를 고르는 데 `let mut`과 기본값이 필요 없다. `!` 함수에서는 정확히 계산한다 | (이 PR) |
 
 > **2026-09-25에 행을 한 줄로 접었다.** 접기 전의 서술은 [`../history/slices-index.md`](../history/slices-index.md)에
 > 바이트 그대로 있다. **새 행도 한 줄로 쓴다** — 행당 400 B(`every_slice_index_row_is_one_line`)이고, 경위는 그

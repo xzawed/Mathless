@@ -1134,6 +1134,8 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 // handed to `ml_strout` as if it were an address.
                 IrExprKind::ConstStr(_)
                 | IrExprKind::Var(_)
+                // One of two pointers: typeck lets no built string into a branch.
+                | IrExprKind::If { .. }
                 | IrExprKind::Call { .. }
                 | IrExprKind::Cast { .. }
                 | IrExprKind::ConstF64(_)
@@ -1303,10 +1305,16 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             // a branch result is collected.
             let _ = writeln!(out, "{pad}{name} = {};", emit_expr(value, cx));
         }
-        IrStmt::If { cond, body } => {
+        IrStmt::If { cond, body, other } => {
             let _ = writeln!(out, "{pad}if {} {{", emit_expr(cond, cx));
             for st in body {
                 emit_stmt(st, indent + 1, cx, out);
+            }
+            if !other.is_empty() {
+                let _ = writeln!(out, "{pad}}} else {{");
+                for st in other {
+                    emit_stmt(st, indent + 1, cx, out);
+                }
             }
             let _ = writeln!(out, "{pad}}}");
         }
@@ -1390,6 +1398,8 @@ fn is_i32_arith(e: &IrExpr) -> bool {
                     IrUnOp::Not => false,
                 }
         }
+        // It chooses and computes nothing. [`computes`] asks about its branches.
+        IrExprKind::If { .. } => false,
         IrExprKind::Index { .. }
         | IrExprKind::Len { .. }
         | IrExprKind::ByteLen(_)
@@ -1407,9 +1417,57 @@ fn is_i32_arith(e: &IrExpr) -> bool {
     }
 }
 
+/// Can the exact value of this part of a pure tree lie outside i32? A leaf's cannot.
+fn computes(e: &IrExpr) -> bool {
+    if let IrExprKind::If { then, other, .. } = &e.kind {
+        return e.ty == IrType::I32 && (computes(then) || computes(other));
+    }
+    is_i32_arith(e)
+}
+
+/// Does this condition end soon whatever the host passes (`SPEC-else-min-max` §2.4)? Then an `if`
+/// that gives an i32 may be a node of a pure tree: nothing in the condition can run for long while
+/// an overflow to its left waits to be reported.
+///
+/// What may not: a call to a function with a loop or with a string for an argument, `byte_len`,
+/// `byte_slice`, which walks to its end offset, and a comparison of two strings neither of which
+/// is a literal. Against a literal the walk ends with the literal.
+fn ends_soon(e: &IrExpr, cx: Cx<'_>) -> bool {
+    match &e.kind {
+        IrExprKind::Var(_)
+        | IrExprKind::ConstF64(_)
+        | IrExprKind::ConstStr(_)
+        | IrExprKind::ConstI32(_)
+        | IrExprKind::ConstBool(_)
+        | IrExprKind::Len { .. } => true,
+        IrExprKind::Index { index: operand, .. }
+        | IrExprKind::Unary { operand, .. }
+        | IrExprKind::Cast { operand, .. } => ends_soon(operand, cx),
+        IrExprKind::Binary { lhs, rhs, .. } => {
+            let known = |side: &IrExpr| matches!(side.kind, IrExprKind::ConstStr(_));
+            (lhs.ty != IrType::Str || known(lhs) || known(rhs))
+                && ends_soon(lhs, cx)
+                && ends_soon(rhs, cx)
+        }
+        IrExprKind::If { cond, then, other } => {
+            ends_soon(cond, cx) && ends_soon(then, cx) && ends_soon(other, cx)
+        }
+        IrExprKind::Call { name, args } => {
+            (cx.loop_free.contains(name) || crate::typeck::Rounder::from_name(name).is_some())
+                && args.iter().all(|a| a.ty != IrType::Str && ends_soon(a, cx))
+        }
+        IrExprKind::ByteLen(_)
+        | IrExprKind::ByteSlice { .. }
+        | IrExprKind::Fixed { .. }
+        | IrExprKind::TextCall { .. }
+        | IrExprKind::Concat(_) => false,
+    }
+}
+
 /// May this i32 expression be part of a PURE arithmetic tree (`SPEC-wide-intermediates` §2.1)?
 ///
-/// An arithmetic node over pure children, or a leaf that cannot run forever: a variable, an i32
+/// An arithmetic node over pure children, an `if` whose condition [`ends_soon`] and whose two
+/// branches are pure, or a leaf that cannot run forever: a variable, an i32
 /// constant, `len(xs)`, a call to a loop-free infallible function whose arguments are leaves too
 /// and carry no string (DP-W2), or `xs[i]` with a pure index (`SPEC-module-lists` §2.5). With
 /// such leaves, computing the tree exactly and checking once at its root changes no status a
@@ -1426,7 +1484,8 @@ fn is_pure(e: &IrExpr, cx: Cx<'_>) -> bool {
         return match &e.kind {
             IrExprKind::Binary { lhs, rhs, .. } => is_pure(lhs, cx) && is_pure(rhs, cx),
             IrExprKind::Unary { operand, .. } => is_pure(operand, cx),
-            IrExprKind::Index { .. }
+            IrExprKind::If { .. }
+            | IrExprKind::Index { .. }
             | IrExprKind::Len { .. }
             | IrExprKind::ByteLen(_)
             | IrExprKind::ByteSlice { .. }
@@ -1445,6 +1504,9 @@ fn is_pure(e: &IrExpr, cx: Cx<'_>) -> bool {
     match &e.kind {
         IrExprKind::Var(_) | IrExprKind::ConstI32(_) | IrExprKind::Len { .. } => true,
         IrExprKind::Index { index, .. } => is_pure(index, cx),
+        IrExprKind::If { cond, then, other } => {
+            e.ty == IrType::I32 && ends_soon(cond, cx) && is_pure(then, cx) && is_pure(other, cx)
+        }
         IrExprKind::Call { name, args } => {
             cx.loop_free.contains(name) && args.iter().all(|a| is_leaf_argument(a, cx))
         }
@@ -1472,7 +1534,8 @@ fn is_leaf_argument(a: &IrExpr, cx: Cx<'_>) -> bool {
         | IrExprKind::ConstI32(_)
         | IrExprKind::ConstF64(_)
         | IrExprKind::ConstBool(_) => true,
-        IrExprKind::Index { .. }
+        IrExprKind::If { .. }
+        | IrExprKind::Index { .. }
         | IrExprKind::Len { .. }
         | IrExprKind::ByteLen(_)
         | IrExprKind::ByteSlice { .. }
@@ -1492,6 +1555,16 @@ fn is_leaf_argument(a: &IrExpr, cx: Cx<'_>) -> bool {
 /// (DP-W5), a zero divisor gives `0` (DP-N4) and `%` is the true remainder (DP-O5). `bail` is
 /// the fallible context's `overflow_bail`, which [`emit_wide`] has already found.
 fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
+    // The condition is an expression of its own. What waits on the left still waits for the reads
+    // in it (`cx`), and nothing computed in it waits for the branches.
+    if let IrExprKind::If { cond, then, other } = &e.kind {
+        return format!(
+            "(if {} {{ {} }} else {{ {} }})",
+            emit_expr(cond, cx),
+            emit_exact(then, cx, bail),
+            emit_exact(other, cx, bail)
+        );
+    }
     if !is_i32_arith(e) {
         return format!("(({}) as i64)", emit_expr(e, cx));
     }
@@ -1528,7 +1601,8 @@ fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
             "(match ({}).checked_neg() {{ Some(__o) => __o, None => {{ {bail} }} }})",
             emit_exact(operand, cx, bail)
         ),
-        IrExprKind::Index { .. }
+        IrExprKind::If { .. }
+        | IrExprKind::Index { .. }
         | IrExprKind::Len { .. }
         | IrExprKind::ByteLen(_)
         | IrExprKind::ByteSlice { .. }
@@ -1549,7 +1623,7 @@ fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
 /// one in reach of the array reads inside it. `__wl` itself is not: a nested operator shadows it.
 /// Only a computed value can leave i32, and only a read asks, so any other tree is unchanged.
 fn emit_right(lhs: &IrExpr, rhs: &IrExpr, cx: Cx<'_>, bail: &str) -> (String, String) {
-    if !is_i32_arith(lhs) || first_index_in(rhs).is_none() {
+    if !computes(lhs) || first_index_in(rhs).is_none() {
         return (String::new(), emit_exact(rhs, cx, bail));
     }
     let inside = Cx {
@@ -1623,7 +1697,7 @@ fn emit_wide(e: &IrExpr, cx: Cx<'_>) -> Option<String> {
     // Typeck gives both sides of a comparison one type, so `lhs` answers for `rhs` too.
     if comparison
         && lhs.ty == IrType::I32
-        && (is_i32_arith(lhs) || is_i32_arith(rhs))
+        && (computes(lhs) || computes(rhs))
         && is_pure(lhs, cx)
         && is_pure(rhs, cx)
     {
@@ -1714,6 +1788,13 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
         IrExprKind::ConstI32(n) => format!("{n}i32"),
         IrExprKind::ConstBool(b) => b.to_string(),
         IrExprKind::Var(name) => name.clone(),
+        // Each branch is a tree of its own here. Inside a tree, [`emit_exact`] has it.
+        IrExprKind::If { cond, then, other } => format!(
+            "(if {} {{ {} }} else {{ {} }})",
+            emit_expr(cond, cx),
+            emit_expr(then, cx),
+            emit_expr(other, cx)
+        ),
         IrExprKind::Call { name, args } => {
             let args = emit_call_args(args, cx);
             // A built-in rounder lowers to its `ml_`-prefixed helper (emitted above). That is
@@ -2122,6 +2203,7 @@ fn piece_kind(p: &IrExpr) -> PieceKind<'_> {
         // variant has to say which it is instead of being assumed to be an address.
         IrExprKind::ConstStr(_)
         | IrExprKind::Var(_)
+        | IrExprKind::If { .. }
         | IrExprKind::Call { .. }
         | IrExprKind::Concat(_)
         | IrExprKind::ConstF64(_)
@@ -2399,6 +2481,9 @@ fn uses_byte_len(module: &IrModule) -> bool {
             IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
                 in_expr(operand)
             }
@@ -2415,9 +2500,8 @@ fn uses_byte_len(module: &IrModule) -> bool {
     }
     fn in_stmts(stmts: &[IrStmt]) -> bool {
         stmts.iter().any(|s| match s {
-            IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-                in_expr(cond) || in_stmts(body)
-            }
+            IrStmt::If { cond, body, other } => in_expr(cond) || in_stmts(body) || in_stmts(other),
+            IrStmt::While { cond, body } => in_expr(cond) || in_stmts(body),
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
@@ -2459,6 +2543,9 @@ fn builds_strings(module: &IrModule) -> bool {
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Len { .. } => false,
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
                 in_expr(operand)
             }
@@ -2472,9 +2559,8 @@ fn builds_strings(module: &IrModule) -> bool {
     }
     fn in_stmts(stmts: &[IrStmt]) -> bool {
         stmts.iter().any(|s| match s {
-            IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-                in_expr(cond) || in_stmts(body)
-            }
+            IrStmt::If { cond, body, other } => in_expr(cond) || in_stmts(body) || in_stmts(other),
+            IrStmt::While { cond, body } => in_expr(cond) || in_stmts(body),
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
@@ -2639,6 +2725,9 @@ fn compares_strings(module: &IrModule) -> bool {
                     || in_expr(lhs)
                     || in_expr(rhs)
             }
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::Unary { operand, .. } | IrExprKind::Cast { operand, .. } => {
                 in_expr(operand)
             }
@@ -2655,9 +2744,8 @@ fn compares_strings(module: &IrModule) -> bool {
     }
     fn in_stmts(body: &[IrStmt]) -> bool {
         body.iter().any(|s| match s {
-            IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-                in_expr(cond) || in_stmts(body)
-            }
+            IrStmt::If { cond, body, other } => in_expr(cond) || in_stmts(body) || in_stmts(other),
+            IrStmt::While { cond, body } => in_expr(cond) || in_stmts(body),
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
@@ -2717,6 +2805,9 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             IrExprKind::Fixed { x, places, .. } => in_expr(x) || in_expr(places),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::Unary { operand, .. }
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand),
@@ -2733,9 +2824,8 @@ fn uses_byte_slice(module: &IrModule) -> bool {
     }
     fn in_stmts(stmts: &[IrStmt]) -> bool {
         stmts.iter().any(|s| match s {
-            IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-                in_expr(cond) || in_stmts(body)
-            }
+            IrStmt::If { cond, body, other } => in_expr(cond) || in_stmts(body) || in_stmts(other),
+            IrStmt::While { cond, body } => in_expr(cond) || in_stmts(body),
             IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || in_stmts(body),
             IrStmt::ResultLen(e) => in_expr(e),
             IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
@@ -2819,9 +2909,8 @@ fn returns_a_span(module: &IrModule) -> bool {
         // Every statement is listed: this was an `if let`, which a new block statement would
         // have walked straight past without a compile error (SPEC-for-range §6).
         stmts.iter().any(|s| match s {
-            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
-                in_stmts(body)
-            }
+            IrStmt::If { body, other, .. } => in_stmts(body) || in_stmts(other),
+            IrStmt::While { body, .. } | IrStmt::For { body, .. } => in_stmts(body),
             IrStmt::Return(e) => is_span_piece(e),
             IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
@@ -2920,6 +3009,11 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
                 walk_expr(lhs, found);
                 walk_expr(rhs, found);
             }
+            IrExprKind::If { cond, then, other } => {
+                for part in [cond, then, other] {
+                    walk_expr(part, found);
+                }
+            }
             // A rounder can sit inside a piece: `"total " + (round(x) as i32 as string)`.
             IrExprKind::Concat(pieces) => {
                 for p in pieces {
@@ -2936,7 +3030,12 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
     fn walk_stmts(body: &[IrStmt], found: &mut Vec<crate::typeck::Rounder>) {
         for s in body {
             match s {
-                IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
+                IrStmt::If { cond, body, other } => {
+                    walk_expr(cond, found);
+                    walk_stmts(body, found);
+                    walk_stmts(other, found);
+                }
+                IrStmt::While { cond, body } => {
                     walk_expr(cond, found);
                     walk_stmts(body, found);
                 }
@@ -3074,6 +3173,9 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
             IrExprKind::ByteSlice { s, from, to } => in_expr(s) || in_expr(from) || in_expr(to),
             IrExprKind::Index { index, .. } => in_expr(index),
             IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs) || in_expr(rhs),
+            IrExprKind::If { cond, then, other } => {
+                in_expr(cond) || in_expr(then) || in_expr(other)
+            }
             IrExprKind::Unary { operand, .. }
             | IrExprKind::Cast { operand, .. }
             | IrExprKind::ByteLen(operand) => in_expr(operand),
@@ -3091,9 +3193,10 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
     fn in_stmts(stmts: &[IrStmt], only_grouped: bool) -> bool {
         let in_expr = |e: &IrExpr| in_expr(e, only_grouped);
         stmts.iter().any(|s| match s {
-            IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-                in_expr(cond) || in_stmts(body, only_grouped)
+            IrStmt::If { cond, body, other } => {
+                in_expr(cond) || in_stmts(body, only_grouped) || in_stmts(other, only_grouped)
             }
+            IrStmt::While { cond, body } => in_expr(cond) || in_stmts(body, only_grouped),
             IrStmt::For { from, to, body, .. } => {
                 in_expr(from) || in_expr(to) || in_stmts(body, only_grouped)
             }
@@ -3486,6 +3589,7 @@ mod tests {
                         ty: IrType::F64,
                         kind: IrExprKind::ConstF64(1.0),
                     })],
+                    other: vec![],
                 }],
             }],
         };

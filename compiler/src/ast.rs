@@ -126,8 +126,13 @@ impl ArrayElem {
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Stmt {
-    /// `if <cond> { <body> }` (no `else` in the MVP subset).
-    If { cond: Expr, body: Vec<Stmt> },
+    /// `if <cond> { <body> } else { <other> }` (SPEC-else-min-max §2.1). Without an `else`,
+    /// `other` is empty; `else if` is another `If`, alone in it.
+    If {
+        cond: Expr,
+        body: Vec<Stmt>,
+        other: Vec<Stmt>,
+    },
     /// `while <cond> { <body> }`. Not a terminator — the body may run zero times.
     While { cond: Expr, body: Vec<Stmt> },
     /// `for <var> in <from>..<to> { <body> }` — `to` is not visited (SPEC-for-range). Not a
@@ -264,6 +269,13 @@ pub enum Expr {
         op: BinOp,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
+    },
+    /// `if <cond> { <then> } else { <other> }` where a value stands (SPEC-else-min-max §2.2).
+    /// `else if` is another `If` in `other`.
+    If {
+        cond: Box<Expr>,
+        then: Box<Expr>,
+        other: Box<Expr>,
     },
     /// `NAME[index]` — read one element of an array.
     ///

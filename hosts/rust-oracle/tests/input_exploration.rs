@@ -2,8 +2,9 @@
 //! (SPEC-input-exploration §2.1–2.4, §2.6; SPEC-generated-outputs §2).
 //!
 //! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
-//! writes 400 functions per seed — `let`, assignment, `if`, bounded `while`, `for`, `return`, `fail`,
-//! i32 arithmetic, `len`, `xs[i]`, conditions, `out` parameters, `result n`, `result[i] = e`, and
+//! writes 400 functions per seed — `let`, assignment, `if` and `else`, bounded `while`, `for`,
+//! `return`, `fail`, i32 arithmetic, an `if` that gives a value inside it, `len`, `xs[i]`,
+//! conditions, `out` parameters, `result n`, `result[i] = e`, and
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
 //! helpers without a result, called by `try` as a statement, and lists of i32, made, copied,
@@ -73,6 +74,8 @@ const LITERALS: [i32; 13] = [
     -i32::MAX,
 ];
 
+const COMPARISONS: [&str; 6] = ["<", ">", "<=", ">=", "==", "!="];
+
 // ---- the model: what a generated function is ----
 
 /// Variables are numbers here; names are chosen when the source is written.
@@ -93,6 +96,8 @@ enum Num {
     At(usize, Box<Num>),
     Neg(Box<Num>),
     Bin(char, Box<Num>, Box<Num>),
+    /// `if c { a } else { b }`
+    Choose(Box<Cond>, Box<Num>, Box<Num>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,7 +112,9 @@ enum Cond {
 enum Stmt {
     Let(usize, bool, Num),
     Set(usize, Num),
-    If(Cond, Vec<Stmt>),
+    /// With an `else` when the second block is not empty. At most one of the two leaves the
+    /// function, unless this ends the body: what follows would be dead code, and is refused.
+    If(Cond, Vec<Stmt>, Vec<Stmt>),
     /// `let mut c = 0`, then `while c < limit && extra { body; c = c + 1 }`. The body never
     /// assigns `c`, so every generated loop ends.
     While(usize, Num, Option<Cond>, Vec<Stmt>),
@@ -354,7 +361,8 @@ fn generate(rng: &mut Rng) -> Function {
 fn lists_of(body: &[Stmt]) -> Vec<usize> {
     let each = body.iter().flat_map(|s| match s {
         Stmt::List(v, ..) => vec![*v],
-        Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => lists_of(body),
+        Stmt::If(_, body, other) => [lists_of(body), lists_of(other)].concat(),
+        Stmt::While(.., body) | Stmt::For(.., body) => lists_of(body),
         _ => Vec::new(),
     });
     each.collect()
@@ -372,8 +380,13 @@ fn checking_helpers(rng: &mut Rng, helpers: &mut Vec<Helper>, vars: &mut usize) 
             2 => {
                 // The success, if there is one, is a `return` in the middle.
                 let cond = g.cond(1);
-                body.push(Stmt::If(cond, vec![Stmt::Leave]));
-                body.push(Stmt::Fail(1 + g.rng.below(2) as i32));
+                let fail = Stmt::Fail(1 + g.rng.below(2) as i32);
+                if g.chance(2) {
+                    body.push(Stmt::If(cond, vec![Stmt::Leave], vec![fail]));
+                } else {
+                    body.push(Stmt::If(cond, vec![Stmt::Leave], Vec::new()));
+                    body.push(fail);
+                }
             }
             3 => body.extend(g.check()),
             _ => {}
@@ -562,6 +575,15 @@ impl<'a> Gen<'a> {
         if self.checks {
             return Stmt::Leave;
         }
+        if depth > 1 && self.chance(5) {
+            let cond = self.cond(1);
+            let [body, other] = [(); 2].map(|()| {
+                let mut branch = self.block(depth - 1);
+                branch.push(self.leaves(depth - 1));
+                branch
+            });
+            return Stmt::If(cond, body, other);
+        }
         if self.text.is_some() {
             let count = 1 + self.rng.below(4);
             return Stmt::ReturnText((0..count).map(|_| self.piece(depth - 1)).collect());
@@ -718,7 +740,21 @@ impl<'a> Gen<'a> {
                     }
                     _ => {}
                 }
-                Stmt::If(cond, body)
+                let mut other = Vec::new();
+                if self.chance(2) {
+                    other = self.block(depth - 1);
+                    if self.chance(2) {
+                        std::mem::swap(&mut body, &mut other);
+                    }
+                }
+                let chosen = Stmt::If(cond, body, other);
+                if self.outs {
+                    // What both branches assigned is assigned from here on.
+                    self.assigned = assigned_after(std::slice::from_ref(&chosen), self.assigned)
+                        .expect("a branch that returns has assigned every `out`")
+                        .expect("one of the two branches goes on");
+                }
+                chosen
             }
             5 if self.declared => {
                 self.reads = self.chance(3);
@@ -824,6 +860,12 @@ impl<'a> Gen<'a> {
                 other => Num::Neg(Box::new(other)),
             },
             1 if self.reads => self.at(depth - 1),
+            2 => {
+                let op = *self.rng.pick(&COMPARISONS);
+                let cond = Cond::Cmp(op, self.num(depth - 1), self.num(depth - 1));
+                let [then, other] = [(); 2].map(|()| Box::new(self.num(depth - 1)));
+                Num::Choose(Box::new(cond), then, other)
+            }
             _ => {
                 let op = *self.rng.pick(&['+', '-', '*', '/', '%']);
                 let lhs = self.num(depth - 1);
@@ -875,7 +917,7 @@ impl<'a> Gen<'a> {
                 _ => {}
             }
         }
-        let op = *self.rng.pick(&["<", ">", "<=", ">=", "==", "!="]);
+        let op = *self.rng.pick(&COMPARISONS);
         Cond::Cmp(op, self.expr(1), self.expr(1))
     }
 }
@@ -888,7 +930,8 @@ fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
         body.iter()
             .map(|s| match s {
                 Stmt::SetOut(..) => 1,
-                Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => count(body),
+                Stmt::If(_, body, other) => count(body) + count(other),
+                Stmt::While(.., body) | Stmt::For(.., body) => count(body),
                 _ => 0,
             })
             .sum()
@@ -900,7 +943,12 @@ fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
                 *nth = nth.wrapping_sub(1);
                 keep
             }
-            Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => {
+            Stmt::If(_, body, other) => {
+                remove(body, nth);
+                remove(other, nth);
+                true
+            }
+            Stmt::While(.., body) | Stmt::For(.., body) => {
                 remove(body, nth);
                 true
             }
@@ -916,27 +964,44 @@ fn without_one_assignment(rng: &mut Rng, f: &Function) -> Option<Function> {
     Some(f)
 }
 
-/// The rule (SPEC-out-params DP-O2): every path that returns has assigned every `out`, and
-/// what an `if`, a `while` or a `for` assigned does not count after it. The end of a body with
-/// `result n` is a return.
+/// The rule (SPEC-out-params DP-O2): every path that returns has assigned every `out`. What a
+/// `while` or a `for` assigned does not count after it. After an `if`, what each branch that
+/// goes on assigned counts, and one that was not written assigned nothing (SPEC-else-min-max
+/// §2.1). The end of a body with `result n` is a return.
 fn assigns_every_out(f: &Function) -> bool {
-    fn walk(body: &[Stmt], assigned: &mut [bool; OUTS]) -> bool {
-        body.iter().all(|s| match s {
-            Stmt::SetOut(k, _) => {
-                assigned[*k] = true;
-                true
-            }
+    let end = assigned_after(&f.body, [!f.outs; OUTS]);
+    // Only a body with `result n` has an end that is reached.
+    end.is_some_and(|end| end.is_none_or(|assigned| assigned == [true; OUTS]))
+}
+
+/// What is assigned where `body` ends: `Some(None)` when every path leaves before that, and
+/// `None` when one returns too early.
+fn assigned_after(body: &[Stmt], mut assigned: [bool; OUTS]) -> Option<Option<[bool; OUTS]>> {
+    for s in body {
+        match s {
+            Stmt::SetOut(k, _) => assigned[*k] = true,
             Stmt::Return(_) | Stmt::ReturnText(_) | Stmt::ReturnArray(_) | Stmt::HandOn(_) => {
-                assigned.iter().all(|a| *a)
+                return (assigned == [true; OUTS]).then_some(None);
             }
-            Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => {
-                walk(body, &mut assigned.clone())
+            Stmt::Fail(_) => return Some(None),
+            Stmt::If(_, body, other) => {
+                let ends = [
+                    assigned_after(body, assigned)?,
+                    assigned_after(other, assigned)?,
+                ];
+                assigned = match ends {
+                    [Some(a), Some(b)] => std::array::from_fn(|k| a[k] && b[k]),
+                    [Some(one), None] | [None, Some(one)] => one,
+                    [None, None] => return Some(None),
+                };
             }
-            _ => true,
-        })
+            Stmt::While(.., body) | Stmt::For(.., body) => {
+                assigned_after(body, assigned)?;
+            }
+            _ => {}
+        }
     }
-    let mut assigned = [!f.outs; OUTS];
-    walk(&f.body, &mut assigned) && (f.returns != Returns::Array || assigned.iter().all(|a| *a))
+    Some(Some(assigned))
 }
 
 // ---- writing a function as source ----
@@ -974,6 +1039,14 @@ impl Writer<'_> {
                 // Left-associative: the right side needs parentheses at equal precedence.
                 let text = format!("{} {op} {}", self.num(l, p), self.num(r, p + 1));
                 (text, p)
+            }
+            Num::Choose(c, then, other) => {
+                let last = match **other {
+                    Num::Choose(..) => self.num(other, 0),
+                    _ => format!("{{ {} }}", self.num(other, 0)),
+                };
+                let (c, then) = (self.cond(c, 0), self.num(then, 0));
+                (format!("if {c} {{ {then} }} else {last}"), 7)
             }
         };
         if own < min {
@@ -1062,9 +1135,19 @@ impl Writer<'_> {
                 Stmt::Set(v, e) => {
                     let _ = writeln!(out, "{pad}{} = {}", self.names[*v], self.num(e, 0));
                 }
-                Stmt::If(c, body) => {
+                Stmt::If(c, body, other) => {
                     let _ = writeln!(out, "{pad}if {} {{", self.cond(c, 0));
                     self.block(body, indent + 1, out);
+                    let mut other = other;
+                    while let [Stmt::If(c, body, rest)] = other.as_slice() {
+                        let _ = writeln!(out, "{pad}}} else if {} {{", self.cond(c, 0));
+                        self.block(body, indent + 1, out);
+                        other = rest;
+                    }
+                    if !other.is_empty() {
+                        let _ = writeln!(out, "{pad}}} else {{");
+                        self.block(other, indent + 1, out);
+                    }
                     let _ = writeln!(out, "{pad}}}");
                 }
                 Stmt::While(v, limit, extra, body) => {
@@ -1559,8 +1642,10 @@ impl Eval<'_> {
                     self.vars[*v] = i128::from(self.narrow(e)?);
                     None
                 }
-                Stmt::If(c, body) if self.cond(c)? => self.block(body)?,
-                Stmt::If(..) => None,
+                Stmt::If(c, body, other) => {
+                    let chosen = if self.cond(c)? { body } else { other };
+                    self.block(chosen)?
+                }
                 Stmt::While(v, limit, extra, body) => self.repeat(*v, limit, extra, body)?,
                 Stmt::For(v, from, to, body) => {
                     // Both ends once, in order, before the first pass; the step is not
@@ -1693,6 +1778,11 @@ impl Eval<'_> {
                 Some(i128::from(found.ok_or(OUT_OF_RANGE)?))
             }
             Num::Neg(x) => self.num(x)?.checked_neg(),
+            // The other branch is not computed: it can neither fail nor leave i32.
+            Num::Choose(c, then, other) => {
+                let chosen = if self.cond(c)? { then } else { other };
+                Some(self.num(chosen)?)
+            }
             Num::Bin(op, l, r) => {
                 let (l, r) = (self.num(l)?, self.num(r)?);
                 match op {
@@ -2211,12 +2301,31 @@ fn explore(seed: u64) {
         match h.body.last() {
             Some(Stmt::HandOn(_)) => handed_on += 1,
             Some(Stmt::ReturnArray(_)) => returns += 1,
-            _ => fills += 1,
+            _ if h.body.iter().any(|s| matches!(s, Stmt::Length(_))) => fills += 1,
+            _ => {}
         }
     }
     assert!(
         shapes.iter().all(|n| *n > 0) && fills * returns * handed_on > 0,
         "a shape is missing: {shapes:?}, {fills} {returns} {handed_on}"
+    );
+    // And with an `else`, of a statement and of a value.
+    let ends = |f: &&Function| matches!(f.body.last(), Some(Stmt::If(..)));
+    let shapes = [
+        lines(|l| l == "} else {"),
+        lines(|l| l.starts_with("} else if ")),
+        lines(|l| l.contains(" } else { ")),
+        lines(|l| l.contains(" } else if ")),
+        lines(|l| l.contains("* if ") || l.contains("+ if ") || l.contains("- if ")),
+        functions.iter().filter(ends).count(),
+    ];
+    println!(
+        "  seed {seed:#x}, `else`, `else if`, in a value, in arithmetic, at the end of a body: \
+         {shapes:?}"
+    );
+    assert!(
+        shapes.iter().all(|n| *n > 0),
+        "a shape is missing: {shapes:?}"
     );
     let tally = compare(&functions, &plain, &calls, &dir, seed);
     println!("  seed {seed:#x}, plain names: {tally:?}");

@@ -496,9 +496,11 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
                         callees.push(callee.as_str());
                     }
                 }
-                IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
-                    scan(body, codes, callees)
+                IrStmt::If { body, other, .. } => {
+                    scan(body, codes, callees);
+                    scan(other, codes, callees);
                 }
+                IrStmt::While { body, .. } | IrStmt::For { body, .. } => scan(body, codes, callees),
                 // Neither can fail or call: SPEC-array-return §2.4b refuses `fail` and `try`
                 // after `result`, and the index bound is checked by generated code rather than
                 // by a Mathless call. So they contribute no error code and no callee -- but

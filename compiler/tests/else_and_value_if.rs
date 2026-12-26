@@ -441,7 +441,7 @@ fn a_branch_is_a_block_like_the_body_of_an_if() {
         ),
         (
             "if a > 0 { let q = 1 } else { let result = 1 } return xs",
-            ["`result`", "taken"],
+            ["local 'result'", "taken"],
         ),
     ] {
         says(&refusal(&body("[i32]!", stmts)), &parts);

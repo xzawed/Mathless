@@ -454,3 +454,122 @@ fn an_out_and_the_other_element_types() {
     assert_eq!((status, needed, buf), (0, 3, [0, 1, 0, 0xAA]));
     drop(m);
 }
+
+// ---- N. the example, against a model written on its own ----
+
+type Orders<T> = extern "C" fn(
+    *const i32,
+    i32,
+    *const i32,
+    i32,
+    *const i32,
+    i32,
+    *const i32,
+    i32,
+    *mut T,
+    i32,
+    *mut i32,
+) -> i32;
+
+/// Which orders are filled, by sorting; the module selects the largest again and again.
+fn model_of_picking(
+    stock: &[i32],
+    items: &[i32],
+    wanted: &[i32],
+    urgency: &[i32],
+) -> (Vec<bool>, Vec<i32>) {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&at| std::cmp::Reverse(urgency[at]));
+    let (mut done, mut left) = (vec![false; items.len()], stock.to_vec());
+    for at in order {
+        let there = &mut left[items[at] as usize];
+        if *there >= wanted[at] {
+            *there -= wanted[at];
+            done[at] = true;
+        }
+    }
+    (done, left)
+}
+
+#[test]
+fn the_picking_example_answers_as_a_model_written_on_its_own() {
+    let (_out, m) = load(include_str!("../../../examples/picking.mls"), "picking");
+    let picked: Orders<u8> = unsafe { std::mem::transmute(m.symbol(b"mlx_picked\0").unwrap()) };
+    let stock_left: Orders<i32> =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_stock_left\0").unwrap()) };
+    let ask = |stock: &[i32], items: &[i32], wanted: &[i32], urgency: &[i32]| {
+        let len = |xs: &[i32]| xs.len() as i32;
+        let (mut done, mut left) = (vec![9u8; items.len()], vec![-5; stock.len()]);
+        let (mut many, mut kinds) = (-777, -777);
+        let first = picked(
+            stock.as_ptr(),
+            len(stock),
+            items.as_ptr(),
+            len(items),
+            wanted.as_ptr(),
+            len(wanted),
+            urgency.as_ptr(),
+            len(urgency),
+            done.as_mut_ptr(),
+            len(items),
+            &mut many,
+        );
+        let second = stock_left(
+            stock.as_ptr(),
+            len(stock),
+            items.as_ptr(),
+            len(items),
+            wanted.as_ptr(),
+            len(wanted),
+            urgency.as_ptr(),
+            len(urgency),
+            left.as_mut_ptr(),
+            len(stock),
+            &mut kinds,
+        );
+        assert_eq!(first, second, "both ask the same function");
+        if first == 0 {
+            assert_eq!((many, kinds), (len(items), len(stock)));
+            assert!(done.iter().all(|b| *b < 2), "{done:?}");
+            Ok((done.iter().map(|b| *b == 1).collect::<Vec<_>>(), left))
+        } else {
+            assert_eq!((many, kinds), (-777, -777));
+            assert!(done.iter().all(|b| *b == 9) && left.iter().all(|v| *v == -5));
+            Err(first)
+        }
+    };
+
+    // A fixed sequence, so that a failure can be repeated: 300 stocks of up to 4 items and up to
+    // 12 orders, with few urgencies, so that equal ones are common.
+    let mut state = 20_261_226u64;
+    let mut below = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        ((state >> 33) % n) as i32
+    };
+    let (mut filled, mut refused) = (0, 0);
+    for _ in 0..300 {
+        let stock: Vec<i32> = (0..1 + below(4)).map(|_| below(12)).collect();
+        let n = below(13);
+        let items: Vec<i32> = (0..n).map(|_| below(stock.len() as u64)).collect();
+        let wanted: Vec<i32> = (0..n).map(|_| 1 + below(5)).collect();
+        let urgency: Vec<i32> = (0..n).map(|_| below(4) - 1).collect();
+        let want = model_of_picking(&stock, &items, &wanted, &urgency);
+        filled += want.0.iter().filter(|d| **d).count();
+        refused += want.0.iter().filter(|d| !**d).count();
+        assert_eq!(
+            ask(&stock, &items, &wanted, &urgency),
+            Ok(want),
+            "{stock:?} {items:?} {wanted:?} {urgency:?}"
+        );
+    }
+    println!("300 stocks: {filled} orders filled, {refused} not");
+    assert!(filled > 100 && refused > 100, "{filled} {refused}");
+
+    assert_eq!(ask(&[5], &[0], &[1, 1], &[1]), Err(1), "lengths");
+    assert_eq!(ask(&[5], &[1], &[1], &[1]), Err(2), "no such item");
+    assert_eq!(ask(&[5], &[-1], &[1], &[1]), Err(2), "no such item");
+    assert_eq!(ask(&[5], &[0], &[0], &[1]), Err(3), "nothing wanted");
+    drop(m);
+}

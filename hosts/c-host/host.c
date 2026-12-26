@@ -69,6 +69,7 @@
 #include "basket.h"
 #include "schedule.h"
 #include "allocate.h"
+#include "picking.h"
 #include "order.h"
 /* Included for the header alone (N1): these are exercised by the Rust oracle, but
  * until now no C compiler had read the headers that ship beside them. `shapes.h` is the
@@ -108,6 +109,17 @@ _Static_assert(_Generic(&mlx_one_payment, one_payment_fn: 1, default: 0),
 typedef int32_t (*allocate_fn)(const int32_t *, int32_t, int32_t, int32_t *, int32_t,
                                int32_t *);
 typedef int32_t (*in_stock_fn)(const int32_t *, int32_t, bool *, int32_t, int32_t *);
+/* picking.mls: the lists it works with and the functions that return them do not reach this
+   file (SPEC-module-lists). A host sees an array return like the two above. */
+typedef int32_t (*picked_fn)(const int32_t *, int32_t, const int32_t *, int32_t, const int32_t *,
+                             int32_t, const int32_t *, int32_t, bool *, int32_t, int32_t *);
+typedef int32_t (*stock_left_fn)(const int32_t *, int32_t, const int32_t *, int32_t,
+                                 const int32_t *, int32_t, const int32_t *, int32_t, int32_t *,
+                                 int32_t, int32_t *);
+_Static_assert(_Generic(&mlx_picked, picked_fn: 1, default: 0),
+               "generated mlx_picked signature changed");
+_Static_assert(_Generic(&mlx_stock_left, stock_left_fn: 1, default: 0),
+               "generated mlx_stock_left signature changed");
 
 /* basket.mls: array INPUT. One surface parameter is TWO C parameters -- the pointer and the
  * length the compiler appends -- so a host that forgets the second one does not compile,
@@ -1731,6 +1743,53 @@ int main(int argc, char **argv) {
         check(raw[0] == 1 && raw[1] == 1 && raw[2] == 1,
               "one byte per element, in order");
         check(raw[3] == 0xAA, "and it does not write past the elements it declared");
+    }
+
+    /* --- picking.dll: lists inside the module, and functions that return them ---
+     * (SPEC-module-lists). The module takes memory for its lists and gives all of it back
+     * before the call ends; this host allocates what it receives, as for allocate.dll. */
+    HMODULE pi = load(dir, "picking.dll", expected_abi, ML_PICKING_IFACE_HASH);
+    if (pi == NULL) {
+        return 1;
+    }
+    picked_fn picked = (picked_fn)sym(pi, "mlx_picked");
+    stock_left_fn stock_left = (stock_left_fn)sym(pi, "mlx_stock_left");
+    if (picked && stock_left) {
+        const int32_t stock[2] = {5, 3};
+        const int32_t items[4] = {0, 0, 1, 0};
+        const int32_t wanted[4] = {4, 3, 3, 1};
+        const int32_t urgency[4] = {1, 9, 5, 2};
+        /* The second order goes first and takes 3 of 5; the last takes 1; the first wants 4
+           of the 1 that is left. */
+        unsigned char raw[6];
+        int32_t needed = -999;
+        memset(raw, 0xAA, sizeof raw);
+        check(picked(stock, 2, items, 4, wanted, 4, urgency, 4, (bool *)raw, 6, &needed) == 0 &&
+                  needed == 4,
+              "picked answers for four orders in ONE call");
+        check(raw[0] == 0 && raw[1] == 1 && raw[2] == 1 && raw[3] == 1 && raw[4] == 0xAA,
+              "the most urgent orders are filled first, one byte per element");
+
+        needed = -999;
+        check(stock_left(stock, 2, items, 4, wanted, 4, urgency, 4, NULL, 0, &needed) ==
+                      ML_ST_INSUFFICIENT_BUFFER &&
+                  needed == 2,
+              "a list the module made is probed like any array return");
+        int32_t left[2] = {-7, -7};
+        check(stock_left(stock, 2, items, 4, wanted, 4, urgency, 4, left, 1, &needed) ==
+                      ML_ST_INSUFFICIENT_BUFFER &&
+                  left[0] == -7 && left[1] == -7,
+              "and one that does not fit writes nothing");
+        check(stock_left(stock, 2, items, 4, wanted, 4, urgency, 4, left, 2, &needed) == 0 &&
+                  needed == 2 && left[0] == 1 && left[1] == 0,
+              "stock_left answers from what `picked` decided");
+        check(stock[0] == 5 && stock[1] == 3, "and the host's own array is as it was");
+
+        needed = -999;
+        check(picked(stock, 2, items, 4, wanted, 3, urgency, 4, (bool *)raw, 6, &needed) ==
+                      ML_PICKING_ERR_E_LENGTHS &&
+                  needed == -999,
+              "a failure three calls down arrives as its own code, and nothing is written");
     }
 
 

@@ -1,6 +1,6 @@
 # SPEC — 모듈 안의 목록
 
-> **상태: SPEC 확정, LS1 · LS2 구현 완료 · LS3 · LS4 전**(2026-12-26) — DP-AC1~AC8 사용자 확인(권고안 그대로, AC1 · AC2 · AC3 · AC4는 따로 물어 확인).
+> **상태: SPEC 확정, LS1 · LS2 · LS3 구현 완료 · LS4 전**(2026-12-26) — DP-AC1~AC8 사용자 확인(권고안 그대로, AC1 · AC2 · AC3 · AC4는 따로 물어 확인).
 > **근거 수준:** E2 — 여덟 벌의 새 작성자 측정(§9-93)과, 이 SPEC을 쓰며 넓힌 시제품(§0). 시제품은 버리는 코드다.
 
 - 선행: `SPEC-array-input.md`(DP-A2 · A3), `SPEC-array-return.md`(DP-R1 · R9), `SPEC-fallible-calls.md`, `SPEC-wide-intermediates.md`(**DP-W2를 넓힌다**).

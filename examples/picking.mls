@@ -1,0 +1,66 @@
+// module-lists slice: an answer that needs lists of its own, worked out once and used twice.
+//
+// Orders are filled from one stock, the most urgent first, each whole or not at all. Whether
+// one is filled depends on all that went before it, so the module has to remember what is left
+// and which positions are done. A host sees none of those lists: it gives arrays and receives
+// arrays, in memory of its own.
+
+error E_LENGTHS = 1
+error E_NO_ITEM = 2
+error E_BAD_COUNT = 3
+
+const NOBODY = -1
+
+// The positions of the values, the largest first. Of two equal ones the first comes first.
+fn largest_first(values: [i32]) -> [i32]! {
+  let n = len(values)
+  let mut used = [false; n]
+  let mut order = [0; n]
+  for place in 0..n {
+    let mut best = NOBODY
+    for i in 0..n {
+      if !used[i] && (best == NOBODY || values[i] > values[best]) { best = i }
+    }
+    used[best] = true
+    order[place] = best
+  }
+  return order
+}
+
+fn check_orders(stock: [i32], items: [i32], wanted: [i32], urgency: [i32])! {
+  if len(wanted) != len(items) || len(urgency) != len(items) { fail E_LENGTHS }
+  for i in 0..len(items) {
+    if items[i] < 0 || items[i] >= len(stock) { fail E_NO_ITEM }
+    if wanted[i] < 1 { fail E_BAD_COUNT }
+  }
+}
+
+// `let mut left = stock` is a copy. The host's array is borrowed, and stays what it was.
+fn filled(stock: [i32], items: [i32], wanted: [i32], urgency: [i32]) -> [bool]! {
+  try check_orders(stock, items, wanted, urgency)
+  let order = try largest_first(urgency)
+  let mut left = stock
+  let mut done = [false; len(items)]
+  for place in 0..len(order) {
+    let at = order[place]
+    let item = items[at]
+    if left[item] >= wanted[at] {
+      left[item] = left[item] - wanted[at]
+      done[at] = true
+    }
+  }
+  return done
+}
+
+export fn picked(stock: [i32], items: [i32], wanted: [i32], urgency: [i32]) -> [bool]! {
+  return try filled(stock, items, wanted, urgency)
+}
+
+export fn stock_left(stock: [i32], items: [i32], wanted: [i32], urgency: [i32]) -> [i32]! {
+  let done = try filled(stock, items, wanted, urgency)
+  let mut left = stock
+  for i in 0..len(done) {
+    if done[i] { left[items[i]] = left[items[i]] - wanted[i] }
+  }
+  return left
+}

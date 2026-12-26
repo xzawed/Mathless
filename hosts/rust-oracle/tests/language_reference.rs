@@ -40,14 +40,14 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
 
 /// The complete modules the section shows: an array return, lists, checks, several results, and
 /// text functions.
-fn examples() -> [String; 5] {
+fn examples() -> [String; 6] {
     let section = section();
     let blocks: Vec<String> = section
         .split("```mls\n")
         .skip(1)
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
-    blocks.try_into().expect("five ```mls blocks")
+    blocks.try_into().expect("six ```mls blocks")
 }
 
 /// The document's one complete array-returning function answers what its own rules say.
@@ -138,7 +138,57 @@ fn the_documented_lists_compile_and_answer() {
         "export fn f(xs: [i32]) -> i32! { xs[0] = 1 return 0 }",
         "export fn f(n: i32) -> i32 { let xs = [0; n] return n }",
         "export fn f(xs: [i32]) -> i32 { let ys = xs return 0 }",
-        "export fn f(n: i32) -> [i32]! { let xs = [0; n] return xs }",
+    ] {
+        assert!(
+            with(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
+}
+
+/// The module whose functions return lists, and what the bullets under it say.
+#[test]
+fn the_documented_returned_lists_compile_and_answer() {
+    let example = &examples()[2];
+    let (_out, m) = load("langref_returned", example);
+    type Ranking = unsafe extern "C" fn(*const i32, i32, *mut i32, i32, *mut i32) -> i32;
+    type Top = unsafe extern "C" fn(*const i32, i32, i32, *mut i32) -> i32;
+    let ranking: Ranking = unsafe { std::mem::transmute(m.symbol(b"mlx_ranking\0").unwrap()) };
+    let top: Top = unsafe { std::mem::transmute(m.symbol(b"mlx_sum_of_top\0").unwrap()) };
+    let values = [3, 9, -2, 9];
+    let (mut buf, mut needed) = ([-1; 5], -1);
+    let status = unsafe { ranking(values.as_ptr(), 4, buf.as_mut_ptr(), 5, &mut needed) };
+    assert_eq!((status, needed, buf), (0, 4, [1, 3, 0, 2, -1]));
+    let sum_of_top = |count: i32| {
+        let mut v = -7;
+        let status = unsafe { top(values.as_ptr(), 4, count, &mut v) };
+        (status, v)
+    };
+    assert_eq!(sum_of_top(3), (0, 21));
+    assert_eq!(sum_of_top(5), (-2, -7));
+
+    let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
+    for allowed in [
+        "export fn f(xs: [i32]) -> [i32]! { let mut ys = try largest_first(xs) ys[0] = 1 \
+         ys = try largest_first(ys) return ys }",
+        "export fn f(xs: [i32]) -> [i32]! { return xs }",
+        "export fn f(xs: [i32]) -> i32! { let ys = try ranking(xs) return len(ys) }",
+        "fn counted(n: i32) -> [i32]! { result n }\n\
+         export fn f(n: i32) -> i32! { let ys = try counted(n) return len(ys) }",
+    ] {
+        with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        "export fn f(xs: [i32]) -> [i32] { return xs }",
+        "fn f(xs: [i32]) -> [i32] { return xs }",
+        "export fn f(xs: [i32]) -> i32! { return len(try largest_first(xs)) }",
+        "export fn f(xs: [i32]) -> i32! { return (try largest_first(xs))[0] }",
+        "export fn f(xs: [i32]) -> [i32]! { return try largest_first(try largest_first(xs)) }",
+        "export fn f(xs: [i32]) -> i32! { let ys = try largest_first(xs) ys[0] = 1 return 0 }",
+        "fn f(xs: [i32]) -> (order: [i32], sum: i32)! { return (xs, 1) }",
+        "export fn f(s: string) -> [string]! { result 1 }",
+        "export fn f(xs: [i32]) -> [i32]! { if len(xs) == 0 { return xs } result 1 }",
+        "export fn f(xs: [i32]) -> [i32]! { result 1 return xs }",
     ] {
         assert!(
             with(refused).is_err(),
@@ -150,7 +200,7 @@ fn the_documented_lists_compile_and_answer() {
 /// The module with functions that only check, and what the bullets under it say.
 #[test]
 fn the_documented_checks_compile_and_answer() {
-    let example = &examples()[2];
+    let example = &examples()[3];
     let (_out, m) = load("langref_checks", example);
     let total = |price: i32, qty: i32, coupon: &core::ffi::CStr| {
         let f: unsafe extern "C" fn(i32, i32, *const core::ffi::c_char, *mut i32) -> i32 =
@@ -196,7 +246,7 @@ fn the_documented_checks_compile_and_answer() {
 /// The module with several results, and what the bullets under it say.
 #[test]
 fn the_documented_several_results_compile_and_answer() {
-    let example = &examples()[3];
+    let example = &examples()[4];
     let (_out, m) = load("langref_several", example);
     let call = |name: &str, prices: &[i32], island: bool| {
         let f: unsafe extern "C" fn(*const i32, i32, bool, *mut i32) -> i32 =
@@ -252,7 +302,7 @@ fn the_documented_several_results_compile_and_answer() {
 /// twice is counted in `compiler/tests/text_functions.rs`.
 #[test]
 fn the_documented_text_functions_compile_and_answer() {
-    let example = &examples()[4];
+    let example = &examples()[5];
     let more = "\nfn big(n: i32) -> string { return (n * 2) as string }\n\
                 export fn doubled(n: i32, m: i32) -> string! { return \"#\" + big(n) }\n";
     let (_out, m) = load("langref_text", &format!("{example}{more}"));

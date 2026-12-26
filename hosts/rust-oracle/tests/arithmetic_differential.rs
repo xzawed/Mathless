@@ -12,6 +12,10 @@
 //!   checked once at the `return` — a value outside i32 is `ML_ST_OVERFLOW` and the out-param
 //!   is not written (SPEC-wide-intermediates).
 //!
+//! A second sweep puts array reads in the `-> i32!` trees and compares two of them
+//! (SPEC-module-lists §2.5): a read is a leaf too, and one out of range answers -2 unless a
+//! value computed before it already left i32 — then the overflow came first and answers -3.
+//!
 //! The generator is seeded and deterministic: a failure names the expression and the inputs.
 #![cfg(windows)]
 
@@ -21,6 +25,7 @@ use mlc::emit::emit_artifacts;
 mod common;
 
 const OVERFLOW: i32 = mlc::abi::ML_ST_OVERFLOW;
+const OUT_OF_RANGE: i32 = mlc::abi::ML_ST_INDEX_OUT_OF_RANGE;
 
 /// How many expressions, and how deep. One module holds all of them: one cargo build.
 const EXPRS: usize = 80;
@@ -36,6 +41,8 @@ const CONSTS: [i32; 8] = [1, 2, 3, 7, 100, 46341, 65536, i32::MAX];
 enum E {
     Var(usize),
     Const(i32),
+    /// `xs[<e>]`.
+    Read(Box<E>),
     Neg(Box<E>),
     Bin(char, Box<E>, Box<E>),
 }
@@ -77,6 +84,7 @@ fn render(e: &E) -> String {
     match e {
         E::Var(i) => ["a", "b", "c"][*i].to_string(),
         E::Const(k) => k.to_string(),
+        E::Read(i) => format!("xs[{}]", render(i)),
         E::Neg(x) => format!("(-{})", render(x)),
         E::Bin(op, l, r) => format!("({} {op} {})", render(l), render(r)),
     }
@@ -87,6 +95,7 @@ fn wrapping(e: &E, v: [i32; 3]) -> i32 {
     match e {
         E::Var(i) => v[*i],
         E::Const(k) => *k,
+        E::Read(_) => unreachable!("an infallible function cannot read an array"),
         E::Neg(x) => wrapping(x, v).wrapping_neg(),
         E::Bin(op, l, r) => {
             let (l, r) = (wrapping(l, v), wrapping(r, v));
@@ -104,20 +113,42 @@ fn wrapping(e: &E, v: [i32; 3]) -> i32 {
     }
 }
 
-/// `-> i32!`: the exact value, or `None` once even an i64 cannot hold it.
-fn exact(e: &E, v: [i32; 3]) -> Option<i64> {
-    Some(match e {
+fn fits(x: i64) -> bool {
+    i32::try_from(x).is_ok()
+}
+
+/// `-> i32!`: the exact value, or the status — -3 once even an i64 cannot hold it, and what the
+/// module header says for a read out of range. `before` holds the left operands already
+/// computed whose operator is still waiting for its right one.
+fn exact(e: &E, v: [i32; 3], xs: &[i32], before: &mut Vec<i64>) -> Result<i64, i32> {
+    Ok(match e {
         E::Var(i) => i64::from(v[*i]),
         E::Const(k) => i64::from(*k),
-        E::Neg(x) => exact(x, v)?.checked_neg()?,
+        E::Read(i) => {
+            // The index has to be an i32 of its own.
+            let at = exact(i, v, xs, before)?;
+            if !fits(at) {
+                return Err(OVERFLOW);
+            }
+            match usize::try_from(at).ok().and_then(|at| xs.get(at)) {
+                Some(x) => i64::from(*x),
+                None if before.iter().all(|x| fits(*x)) => return Err(OUT_OF_RANGE),
+                None => return Err(OVERFLOW),
+            }
+        }
+        E::Neg(x) => exact(x, v, xs, before)?.checked_neg().ok_or(OVERFLOW)?,
         E::Bin(op, l, r) => {
-            let (l, r) = (exact(l, v)?, exact(r, v)?);
+            let l = exact(l, v, xs, before)?;
+            before.push(l);
+            let r = exact(r, v, xs, before);
+            before.pop();
+            let r = r?;
             match op {
-                '+' => l.checked_add(r)?,
-                '-' => l.checked_sub(r)?,
-                '*' => l.checked_mul(r)?,
+                '+' => l.checked_add(r).ok_or(OVERFLOW)?,
+                '-' => l.checked_sub(r).ok_or(OVERFLOW)?,
+                '*' => l.checked_mul(r).ok_or(OVERFLOW)?,
                 '/' if r == 0 => 0,
-                '/' => l.checked_div(r)?,
+                '/' => l.checked_div(r).ok_or(OVERFLOW)?,
                 '%' if r == 0 => 0,
                 // A remainder always fits: `i64::MIN % -1` is exactly 0, where the quotient
                 // one line up is the single i64 division with no value.
@@ -196,7 +227,8 @@ fn generated_arithmetic_matches_the_documented_rules() {
                     // The canary proves a failure leaves the out-param alone (D17 DP-E3).
                     let mut got = -777i32;
                     let st = k(a, b, c, &mut got);
-                    match exact(e, v).and_then(|x| i32::try_from(x).ok()) {
+                    let want = exact(e, v, &[], &mut Vec::new());
+                    match want.ok().and_then(|x| i32::try_from(x).ok()) {
                         Some(want) => {
                             assert_eq!((st, got), (0, want), "-> i32! of {}", at());
                             if want != want_wrap {
@@ -222,4 +254,115 @@ fn generated_arithmetic_matches_the_documented_rules() {
          {wrapped} exact where `-> i32` wrapped",
         exprs.len()
     );
+}
+
+/// The same trees with about a third of the leaves replaced by a read: mostly `xs[<constant>]`
+/// and `xs[c]`, and now and then an index that is a tree of its own.
+fn with_reads(e: E, rng: &mut Lcg) -> E {
+    match e {
+        E::Var(_) | E::Const(_) | E::Read(_) => match rng.next(9) {
+            0 => E::Read(Box::new(E::Const(1 + rng.next(3) as i32))),
+            1 => E::Read(Box::new(E::Var(2))),
+            2 => E::Read(Box::new(E::Read(Box::new(E::Var(2))))),
+            // `c + …`, because an index that is a negative literal does not compile.
+            3 => E::Read(Box::new(E::Bin(
+                '+',
+                Box::new(E::Var(2)),
+                Box::new(generate(rng, 1)),
+            ))),
+            _ => e,
+        },
+        E::Neg(x) => E::Neg(Box::new(with_reads(*x, rng))),
+        E::Bin(op, l, r) => {
+            let l = with_reads(*l, rng);
+            E::Bin(op, Box::new(l), Box::new(with_reads(*r, rng)))
+        }
+    }
+}
+
+type Reads = extern "C" fn(i32, i32, i32, *const i32, i32, *mut i32) -> i32;
+type Compares = extern "C" fn(i32, i32, i32, *const i32, i32, *mut bool) -> i32;
+
+#[test]
+fn generated_arithmetic_over_array_reads_matches_the_documented_rules() {
+    /// Small values reach the index, the rest reach past i32.
+    const C: [i32; 7] = [0, 1, 2, 3, -1, 46341, i32::MIN];
+    let xs = [1i32, 100000, i32::MAX, -2];
+
+    let mut rng = Lcg(0x4C49_5354_5F4C_4541);
+    let exprs: Vec<E> = (0..EXPRS)
+        .map(|_| {
+            let e = generate(&mut rng, MAX_DEPTH);
+            with_reads(e, &mut rng)
+        })
+        .collect();
+    let next = |i: usize| &exprs[(i + 1) % EXPRS];
+    let mut src = String::new();
+    for (i, e) in exprs.iter().enumerate() {
+        let (l, r) = (render(e), render(next(i)));
+        src.push_str(&format!(
+            "export fn k{i}(a: i32, b: i32, c: i32, xs: [i32]) -> i32! {{ return {l} }}\n\
+             export fn c{i}(a: i32, b: i32, c: i32, xs: [i32]) -> bool! {{ return {l} < {r} }}\n"
+        ));
+    }
+    let out = common::TempOut::new("arith_reads");
+    let arts = emit_artifacts(&src, "reads", &out)
+        .unwrap_or_else(|e| panic!("a generated source did not build: {e}\n{src}"));
+    let m = Module::load(arts.dll.to_str().unwrap()).expect("load reads.dll");
+
+    // value, -3, -2 — and the calls where the first two rules meet: the index is out of range
+    // AND something before it left i32.
+    let (mut values, mut overflowed, mut out_of_range, mut met) = (0usize, 0usize, 0usize, 0usize);
+    for (i, e) in exprs.iter().enumerate() {
+        let k: Reads =
+            unsafe { std::mem::transmute(m.symbol(format!("mlx_k{i}\0").as_bytes()).unwrap()) };
+        let less: Compares =
+            unsafe { std::mem::transmute(m.symbol(format!("mlx_c{i}\0").as_bytes()).unwrap()) };
+        for a in INPUTS {
+            for b in INPUTS {
+                for c in C {
+                    let v = [a, b, c];
+                    let at = || format!("`{}` at a={a}, b={b}, c={c}, xs={xs:?}", render(e));
+                    let want = exact(e, v, &xs, &mut Vec::new());
+                    let narrowed = want.and_then(|x| i32::try_from(x).map_err(|_| OVERFLOW));
+                    let mut got = -777i32;
+                    let st = k(a, b, c, xs.as_ptr(), xs.len() as i32, &mut got);
+                    let seen = if st == 0 { Ok(got) } else { Err(st) };
+                    assert_eq!(seen, narrowed, "{}", at());
+                    if st != 0 {
+                        assert_eq!(got, -777, "a failure wrote the result: {}", at());
+                    }
+                    match narrowed {
+                        Ok(_) => values += 1,
+                        Err(OVERFLOW) => overflowed += 1,
+                        Err(_) => out_of_range += 1,
+                    }
+
+                    // Both sides are compared as they are; the left one waits for the right.
+                    let less_want = want.and_then(|l| {
+                        let r = exact(next(i), v, &xs, &mut vec![l]);
+                        if r == Err(OVERFLOW)
+                            && exact(next(i), v, &xs, &mut Vec::new()) == Err(OUT_OF_RANGE)
+                        {
+                            met += 1;
+                        }
+                        Ok(l < r?)
+                    });
+                    let mut got = false;
+                    let st = less(a, b, c, xs.as_ptr(), xs.len() as i32, &mut got);
+                    let seen = if st == 0 { Ok(got) } else { Err(st) };
+                    assert_eq!(seen, less_want, "`<` {} and {}", at(), render(next(i)));
+                }
+            }
+        }
+    }
+    println!(
+        "  {values} values, {overflowed} of -3, {out_of_range} of -2, {met} where -3 came first"
+    );
+    assert!(
+        values > 5000 && overflowed > 1000 && out_of_range > 1000 && met > 100,
+        "the sweep misses an outcome: {values} values, {overflowed} of -3, {out_of_range} of -2, \
+         {met} where both apply"
+    );
+    drop(m);
 }

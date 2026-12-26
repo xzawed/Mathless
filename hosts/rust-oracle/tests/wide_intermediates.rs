@@ -2,9 +2,10 @@
 //! (`SPEC-wide-intermediates` acceptance A, B, C, D and E).
 //!
 //! In a fallible body a PURE arithmetic tree — leaves that are variables, i32 constants, `len`,
-//! or calls to loop-free infallible functions without string arguments — is computed exactly
-//! (i64) and checked once, where its value has to become an i32. Everything else keeps the
-//! checked-arithmetic rule: the check stands at the operator.
+//! array reads whose index is pure (`SPEC-module-lists` §2.5), or calls to loop-free infallible
+//! functions without string arguments — is computed exactly (i64) and checked once, where its
+//! value has to become an i32. Everything else keeps the checked-arithmetic rule: the check
+//! stands at the operator.
 #![cfg(windows)]
 
 use std::sync::mpsc;
@@ -82,12 +83,36 @@ export fn ext_let(x: i32) -> i32! {
   let t = x * x
   return t / x
 }
+export fn read_left(xs: [i32], a: i32, b: i32) -> i32! { return xs[1] * a / b }
+export fn read_right(xs: [i32], a: i32, b: i32) -> i32! { return a * xs[1] / b }
+export fn read_divisor(xs: [i32], a: i32, b: i32) -> i32! { return a * b / xs[1] }
+export fn read_call(xs: [i32], a: i32, b: i32) -> i32! { return a * id(xs[1]) / b }
+export fn read_nested(xs: [i32], a: i32, b: i32) -> i32! { return a * xs[xs[0]] / b }
+export fn read_computed(xs: [i32], a: i32, b: i32) -> i32! { return a * xs[a * b / b - 99999] / b }
+export fn read_less(xs: [i32], a: i32, b: i32) -> bool! { return xs[1] < a * b }
+export fn read_loop_index(xs: [i32], a: i32, b: i32) -> i32! { return a * xs[cnt(1)] / b }
+export fn late_minus(xs: [i32], a: i32, b: i32) -> i32! { return -(a * b) - xs[5] }
+export fn late_deep(xs: [i32], a: i32, b: i32) -> i32! { return a * b + 2 * (3 - xs[5]) }
+export fn late_nested(xs: [i32], a: i32, b: i32) -> i32! { return a * b + xs[xs[5]] }
+export fn late_index(xs: [i32], a: i32, b: i32) -> i32! { return a * b + xs[1 + xs[5]] }
+export fn late_call(xs: [i32], a: i32, b: i32) -> i32! { return a * b + id(xs[5]) }
+export fn late_compare(xs: [i32], a: i32, b: i32) -> bool! { return a * b > xs[5] }
+export fn late_text(xs: [i32], a: i32, b: i32) -> string! { return (a * b + xs[5]) as string }
+export fn late_array(xs: [i32], a: i32, b: i32) -> [i32]! {
+  result 1
+  result[0] = a * b + xs[5]
+}
+export fn fits_first(xs: [i32], a: i32, b: i32) -> i32! { return xs[1] * a / b + xs[5] }
+export fn fits_compare(xs: [i32], a: i32, b: i32) -> bool! { return a * b / b > xs[5] }
 ";
 
 type Bin = extern "C" fn(i32, i32, *mut i32) -> i32;
 type Tri = extern "C" fn(i32, i32, i32, *mut i32) -> i32;
 type Un = extern "C" fn(i32, *mut i32) -> i32;
 type Idx = extern "C" fn(*const i32, i32, i32, i32, *mut i32) -> i32;
+type IdxCmp = extern "C" fn(*const i32, i32, i32, i32, *mut bool) -> i32;
+type IdxText = extern "C" fn(*const i32, i32, i32, i32, *mut i8, i32, *mut i32) -> i32;
+type IdxArray = extern "C" fn(*const i32, i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
 type Arr1 = extern "C" fn(*const i32, i32, i32, *mut i32) -> i32;
 type Str = extern "C" fn(*const core::ffi::c_char, i32, *mut i32) -> i32;
 type Cmp = extern "C" fn(i32, i32, *mut bool) -> i32;
@@ -205,6 +230,104 @@ fn an_impure_operator_keeps_its_check_in_place() {
             String::from_utf8_lossy(&name[..name.len() - 1])
         );
     }
+    drop(m);
+}
+
+/// **`SPEC-module-lists` §2.5: an array read is a leaf.** Every product here leaves i32 and every
+/// answer fits. The index may be another read or a pure tree; one that runs a `while` is not.
+#[test]
+fn a_tree_that_reads_an_array_is_exact_too() {
+    let (_out, m) = load("read");
+    let xs = [1i32, 100000];
+    let run = |name: &[u8]| {
+        let f: Idx = sym(&m, name);
+        let mut v = -7;
+        (f(xs.as_ptr(), 2, 100000, 100000, &mut v), v)
+    };
+    assert_eq!(run(b"mlx_read_left\0"), (0, 100000));
+    assert_eq!(run(b"mlx_read_right\0"), (0, 100000));
+    assert_eq!(run(b"mlx_read_divisor\0"), (0, 100000));
+    assert_eq!(run(b"mlx_read_call\0"), (0, 100000));
+    assert_eq!(run(b"mlx_read_nested\0"), (0, 100000));
+    assert_eq!(run(b"mlx_read_computed\0"), (0, 100000));
+    let less: IdxCmp = sym(&m, b"mlx_read_less\0");
+    let mut b = false;
+    assert_eq!(
+        (less(xs.as_ptr(), 2, 100000, 100000, &mut b), b),
+        (0, true),
+        "exact, not -3"
+    );
+    assert_eq!(run(b"mlx_read_loop_index\0"), (OVERFLOW, -7));
+    drop(m);
+}
+
+/// **A read that fails does not overtake a real overflow** (`SPEC-module-lists` §2.5, DP-AC4).
+///
+/// Being a leaf lets the read run before the tree is checked, so on failure it has to ask whether
+/// a value finished before it already left i32. Wherever the read stands behind one — under a
+/// unary minus, deeper in the right operand, inside another index, in a call's argument, across a
+/// comparison, in a text or an array body — the answer is the -3 it was. When the value before
+/// it fits, the read's own -2 answers.
+#[test]
+fn a_failed_read_does_not_overtake_an_overflow_before_it() {
+    let (_out, m) = load("late");
+    let xs = [1i32, 100000];
+    let run = |name: &[u8]| {
+        let f: Idx = sym(&m, name);
+        let mut v = -7;
+        (f(xs.as_ptr(), 2, 100000, 100000, &mut v), v)
+    };
+    let compare = |name: &[u8]| {
+        let f: IdxCmp = sym(&m, name);
+        let mut b = false;
+        f(xs.as_ptr(), 2, 100000, 100000, &mut b)
+    };
+    for name in [
+        &b"mlx_late_minus\0"[..],
+        b"mlx_late_deep\0",
+        b"mlx_late_nested\0",
+        b"mlx_late_index\0",
+        b"mlx_late_call\0",
+    ] {
+        assert_eq!(
+            run(name),
+            (OVERFLOW, -7),
+            "{}",
+            String::from_utf8_lossy(&name[..name.len() - 1])
+        );
+    }
+    assert_eq!(compare(b"mlx_late_compare\0"), OVERFLOW);
+    let text: IdxText = sym(&m, b"mlx_late_text\0");
+    let (mut buf, mut needed) = ([-1i8; 16], -7);
+    assert_eq!(
+        text(
+            xs.as_ptr(),
+            2,
+            100000,
+            100000,
+            buf.as_mut_ptr(),
+            16,
+            &mut needed
+        ),
+        OVERFLOW
+    );
+    let array: IdxArray = sym(&m, b"mlx_late_array\0");
+    let (mut buf, mut needed) = ([-1i32; 4], -7);
+    assert_eq!(
+        array(
+            xs.as_ptr(),
+            2,
+            100000,
+            100000,
+            buf.as_mut_ptr(),
+            4,
+            &mut needed
+        ),
+        OVERFLOW
+    );
+
+    assert_eq!(run(b"mlx_fits_first\0"), (OUT_OF_RANGE, -7));
+    assert_eq!(compare(b"mlx_fits_compare\0"), OUT_OF_RANGE);
     drop(m);
 }
 

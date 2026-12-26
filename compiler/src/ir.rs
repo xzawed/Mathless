@@ -434,55 +434,59 @@ pub enum IrBinOp {
 /// must say so here, or DP-A3 would stop covering it and an infallible function would lower
 /// an early return that has nowhere to go.
 pub fn first_index(body: &[IrStmt]) -> Option<String> {
-    fn in_expr(e: &IrExpr) -> Option<String> {
-        match &e.kind {
-            IrExprKind::Index { array, index } => {
-                Some(in_expr(index).unwrap_or_else(|| array.clone()))
-            }
-            IrExprKind::Unary { operand, .. }
-            | IrExprKind::Cast { operand, .. }
-            | IrExprKind::ByteLen(operand) => in_expr(operand),
-            // A span's offsets are ordinary expressions and an index can hide in either, so
-            // all three children answer. (`byte_slice` itself needs `-> T!` for its own
-            // out-of-range status, but that is DP-B4's business, not this walker's.)
-            IrExprKind::ByteSlice { s, from, to } => {
-                in_expr(s).or_else(|| in_expr(from)).or_else(|| in_expr(to))
-            }
-            // Same shape, same reason: `fixed(xs[i] as f64, n)` hides an index in the value,
-            // and `fixed(x, xs[i])` hides one in the place count.
-            IrExprKind::Fixed { x, places, .. } => in_expr(x).or_else(|| in_expr(places)),
-            IrExprKind::Binary { lhs, rhs, .. } => in_expr(lhs).or_else(|| in_expr(rhs)),
-            IrExprKind::Call { args, .. }
-            | IrExprKind::TextCall { args, .. }
-            | IrExprKind::Concat(args) => args.iter().find_map(in_expr),
-            IrExprKind::Len { .. }
-            | IrExprKind::ConstF64(_)
-            | IrExprKind::ConstStr(_)
-            | IrExprKind::ConstI32(_)
-            | IrExprKind::ConstBool(_)
-            | IrExprKind::Var(_) => None,
-        }
-    }
     body.iter().find_map(|s| match s {
         IrStmt::If { cond, body } | IrStmt::While { cond, body } => {
-            in_expr(cond).or_else(|| first_index(body))
+            first_index_in(cond).or_else(|| first_index(body))
         }
-        IrStmt::For { from, to, body, .. } => in_expr(from)
-            .or_else(|| in_expr(to))
+        IrStmt::For { from, to, body, .. } => first_index_in(from)
+            .or_else(|| first_index_in(to))
             .or_else(|| first_index(body)),
         // The INDEX is searched first and on purpose: `result[xs[i]] = v` indexes an input
         // array inside the subscript, and that is the one this scan is looking for.
-        IrStmt::ResultSet { index, value } => in_expr(index).or_else(|| in_expr(value)),
+        IrStmt::ResultSet { index, value } => {
+            first_index_in(index).or_else(|| first_index_in(value))
+        }
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
-        | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+        | IrStmt::AssignOut { value: e, .. } => first_index_in(e),
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
-            args.iter().find_map(in_expr)
+            args.iter().find_map(first_index_in)
         }
         IrStmt::Fail(_) | IrStmt::ReturnNothing => None,
     })
+}
+
+/// The expression half of [`first_index`]: the first array `e` reads, at any depth.
+pub fn first_index_in(e: &IrExpr) -> Option<String> {
+    match &e.kind {
+        IrExprKind::Index { array, index } => {
+            Some(first_index_in(index).unwrap_or_else(|| array.clone()))
+        }
+        IrExprKind::Unary { operand, .. }
+        | IrExprKind::Cast { operand, .. }
+        | IrExprKind::ByteLen(operand) => first_index_in(operand),
+        // A span's offsets are ordinary expressions and an index can hide in either, so
+        // all three children answer. (`byte_slice` itself needs `-> T!` for its own
+        // out-of-range status, but that is DP-B4's business, not this walker's.)
+        IrExprKind::ByteSlice { s, from, to } => first_index_in(s)
+            .or_else(|| first_index_in(from))
+            .or_else(|| first_index_in(to)),
+        // Same shape, same reason: `fixed(xs[i] as f64, n)` hides an index in the value,
+        // and `fixed(x, xs[i])` hides one in the place count.
+        IrExprKind::Fixed { x, places, .. } => first_index_in(x).or_else(|| first_index_in(places)),
+        IrExprKind::Binary { lhs, rhs, .. } => first_index_in(lhs).or_else(|| first_index_in(rhs)),
+        IrExprKind::Call { args, .. }
+        | IrExprKind::TextCall { args, .. }
+        | IrExprKind::Concat(args) => args.iter().find_map(first_index_in),
+        IrExprKind::Len { .. }
+        | IrExprKind::ConstF64(_)
+        | IrExprKind::ConstStr(_)
+        | IrExprKind::ConstI32(_)
+        | IrExprKind::ConstBool(_)
+        | IrExprKind::Var(_) => None,
+    }
 }
 
 /// The first non-ASCII string literal sitting somewhere its bytes are INSPECTED rather than

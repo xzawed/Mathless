@@ -80,7 +80,7 @@
 - **우선순위**, 약한 것부터: `||` · `&&` · 비교 · `+ -` · `* / %` · `as` · 단항 `- !`. 그래서 `"no." + n as string`은 괄호가 필요 없고
   `(n / 10) as string`은 필요하다.
 - **이름은 가릴 수 없다** — 안쪽 블록에서도 바깥 이름을 다시 `let`할 수 없다. 함수와 `error`는 쓰는 자리보다 뒤에 선언해도 된다.
-- **모든 경로가 `return`이나 `fail`로 끝나야 한다**(본문의 끝이 곧 반환인 배열 반환 함수는 빼고). 본문이 `fail`로 끝나도 된다. `out` 파라미터는 `-> T!`와 함께 쓸 수 있고,
+- **모든 경로가 `return`이나 `fail`로 끝나야 한다**(본문의 끝이 곧 성공인 두 함수, 배열을 돌려주는 함수와 결과가 없는 함수는 빼고). 본문이 `fail`로 끝나도 된다. `out` 파라미터는 `-> T!`와 함께 쓸 수 있고,
   `fail` 앞에서는 대입하지 않아도 된다.
 - **`byte_slice(s, from, to)`의 `to`는 길이가 아니라 끝 위치이고 그 자리는 들어가지 않는다.** `0 <= from <= to <= byte_len(s)`가
   아니면 `-2`이고, 리터럴로 쓴 `from`이 음수거나 `to`보다 크면 컴파일 에러다. `s` 자리에는 문자열 리터럴도 쓸 수 있고,
@@ -90,7 +90,7 @@
   넘으면 *"… levels deep"* 이라는 메시지로 거부되고, `(…) + (…)`처럼 괄호로 나눠 묶으면 된다.
 - **`result n`의 `n`은 아무 `i32` 식이나 된다.** 앞에 `let`과 `fail`을 둘 수 있고, 뒤에서도 입력 배열을 읽을 수 있다.
   `n`이 음수면 빈 배열을 돌려주는 성공이다(`slices/SPEC-array-return.md` §5.2-3).
-- **호출만으로는 문장이 되지 않는다.** 검사만 하는 헬퍼의 결과도 이름으로 받는다: `let ok = try check(a)`.
+- **호출이 그대로 한 문장이 되는 것은 결과가 없는 함수뿐이다**: `try check(a)`. 결과가 있으면 이름으로 받는다: `let fee = try price(a)`.
 - **`!`가 없는 헬퍼도 `!` 함수가 부르면 `!` 함수처럼 계산한다** — 중간값은 정확하고, 값이 i32가 되는 자리에서 들지 않으면 `-3`이다.
   `fn share(a: i32, b: i32) -> i32 { return a * b / 1000 }`에 `100000, 100000`을 주면 `!` 함수에서는 `10000000`, `!`가 없는 함수에서는
   `1410065`다.
@@ -113,6 +113,33 @@ export fn window_sums(xs: [i32], width: i32) -> [i32]! {
   }
 }
 ```
+
+**검사만 하는 내부 함수는 결과를 적지 않는다**(SPEC-check-functions). `!`를 매개변수 바로 뒤에 붙이고, 부를 때는 `try`로 한 줄을 쓴다:
+
+```mls
+error BAD_QTY = 1
+error BAD_COUPON = 2
+
+fn check_qty(qty: i32)! {
+  if qty < 1 || qty > 999 { fail BAD_QTY }
+}
+
+fn check_coupon(coupon: string)! {
+  if coupon == "" { return }
+  if coupon != "WELCOME10" { fail BAD_COUPON }
+}
+
+export fn total(price: i32, qty: i32, coupon: string) -> i32! {
+  try check_qty(qty)
+  try check_coupon(coupon)
+  return price * qty
+}
+```
+
+- 본문이 끝까지 가면 성공이다. 그 전에 성공으로 나가려면 값 없이 `return`만 적고, 그것이 그 블록의 마지막이어야 한다.
+- 실패하면 부른 함수도 그 자리에서 같은 코드로 끝나고, 다음 줄은 돌지 않는다. 그래서 부르는 함수도 `!`여야 한다.
+- **받을 값이 없다.** `let ok = try check_qty(qty)`와 `if try check_qty(qty)`는 거부된다. 참과 거짓을 가려야 하면 `-> bool`인 함수를 쓴다.
+- `!`는 빠뜨릴 수 없고, `export fn`은 결과가 있어야 한다. 검사만 하는 `export`는 `-> bool!`이고 `return true`로 끝난다.
 
 **내부 함수는 결과를 여럿 돌려줄 수 있다**(SPEC-several-results). 여러 `export`가 같은 계산을 쓰면 한 번만 적는다:
 
@@ -224,9 +251,10 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   강제**된다(`return`이 없는 배열 반환 함수는 본문 끝이 그 경로다). `export fn`에만 붙는다(SPEC-out-params) —
   내부 함수는 `-> (a: i32, b: i32)`로 돌려준다
 - **`fn NAME(params) -> T { … }`** — `export` 없는 **내부 함수**. 호출식 `NAME(args)`로 부른다.
+  검사만 하는 함수는 `fn NAME(params)! { … }`로 결과 없이 선언한다(SPEC-check-functions).
   export되지 않으므로 export 심볼 집합이 늘지 않는다(실측). **재귀는 금지**(직접·상호) — 스택
   오버플로가 호스트 프로세스를 죽이기 때문이며, `while`의 비종료와 달리 정적으로 판정 가능하다
-- **실패 가능 함수 호출** `let x = try f(a)` · `x = try f(a)` · `return try f(a)` — 피호출자가
+- **실패 가능 함수 호출** `let x = try f(a)` · `x = try f(a)` · `return try f(a)`, 결과가 없는 함수는 `try f(a)` — 피호출자가
   실패하면 **호출자가 그 자리에서 즉시 반환**하며 status는 피호출자의 코드 **그대로**다.
   **호출자도 `-> T!`여야 한다**(status 채널이 필요하다). `try`는 **문장 형태**이므로 식 안에
   들어갈 수 없다(`1 + try f(x)`·`f(try g(x))`·`if try f(x)`는 거부된다). 예외는 돌려주는 문자열의

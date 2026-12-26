@@ -395,7 +395,10 @@ fn emit_function(
     // status is emitted after the body. Typeck exempts it for the same reason; this is the
     // backend half of that exemption, and leaving it out made every correct program fail here
     // with a message about the one thing that was not wrong (measured).
-    if !matches!(f.ret, IrType::Array(_)) && !block_always_returns(&f.body) {
+    //
+    // A function without a result ends in success as well: see the end of the body, below.
+    let ends = block_always_returns(&f.body);
+    if !matches!(f.ret, IrType::Array(_) | IrType::Nothing) && !ends {
         // Backend safety net: typeck rejects this for real source (see `typeck::check`), but
         // directly-built IR could still fall off the end without returning a typed value.
         return Err(CodegenError::new(format!(
@@ -459,6 +462,9 @@ fn emit_function(
     if matches!(shape, RetAbi::ArrayOut(_)) {
         out.push_str("    0\n");
     }
+    if f.ret == IrType::Nothing && !ends {
+        out.push_str("    Ok(())\n");
+    }
     out.push_str("}\n");
 
     // An internal function stops here: no `#[no_mangle]`, so it never reaches the export
@@ -467,9 +473,9 @@ fn emit_function(
         return Ok(());
     }
     // Backend net for directly-built IR: typeck refuses it, and C has no shape for it.
-    if f.ret == IrType::Several {
+    if matches!(f.ret, IrType::Several | IrType::Nothing) {
         return Err(CodegenError::new(format!(
-            "internal: export '{}' has several results",
+            "internal: export '{}' does not have one result",
             f.name
         )));
     }
@@ -580,6 +586,8 @@ fn rust_type(t: IrType) -> &'static str {
         IrType::Array(IrArrayElem::Bool) => "*const bool",
         IrType::Array(IrArrayElem::I32) => "*const i32",
         IrType::Several => unreachable!("several results are not one Rust type: `body_type`"),
+        // Only a function's `ret`, in the `Result` of its body: a success carries nothing.
+        IrType::Nothing => "()",
     }
 }
 
@@ -670,7 +678,7 @@ fn emit_call_many(
             IrType::F64 => "0.0f64",
             IrType::Bool => "false",
             IrType::I32 => "0i32",
-            IrType::Str | IrType::Array(_) | IrType::Several => {
+            IrType::Str | IrType::Array(_) | IrType::Several | IrType::Nothing => {
                 unreachable!("an `out` parameter is a scalar -- typeck refuses the rest")
             }
         };
@@ -906,6 +914,13 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 }
             },
         },
+        IrStmt::ReturnNothing => {
+            debug_assert!(
+                abi == RetAbi::Fallible,
+                "typeck: only a function without a result"
+            );
+            let _ = writeln!(out, "{pad}return Ok(());");
+        }
         // Rust evaluates a tuple left to right, and a check that fails inside it returns from
         // there: the order SPEC-several-results §2.4 promises.
         IrStmt::ReturnMany(values) => {
@@ -964,6 +979,10 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             let call = format!("ml_fn_{callee}({})", emit_call_args(args, cx));
             let prop = abi.propagate();
             match dest {
+                // Nothing to receive: only the failure goes somewhere.
+                IrTryDest::Nothing => {
+                    let _ = writeln!(out, "{pad}if let Err(__e) = {call} {{ {prop}; }}");
+                }
                 IrTryDest::Let { name, mutable } => {
                     let m = if *mutable { "mut " } else { "" };
                     let _ = writeln!(
@@ -2117,7 +2136,7 @@ fn uses_byte_len(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2171,7 +2190,7 @@ fn builds_strings(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
         })
     }
     // A writer appends even a lone borrowed string with `ml_wstr`, where an export has
@@ -2352,7 +2371,7 @@ fn compares_strings(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2426,7 +2445,7 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2508,7 +2527,8 @@ fn returns_a_span(module: &IrModule) -> bool {
             | IrStmt::TryCall { .. }
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
-            | IrStmt::Fail(_) => false,
+            | IrStmt::Fail(_)
+            | IrStmt::ReturnNothing => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2637,7 +2657,7 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
                         walk_expr(a, found);
                     }
                 }
-                IrStmt::Fail(_) => {}
+                IrStmt::Fail(_) | IrStmt::ReturnNothing => {}
             }
         }
     }
@@ -2779,7 +2799,7 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
         })
     }
     module

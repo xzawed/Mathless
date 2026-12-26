@@ -1,0 +1,43 @@
+// check-functions slice: rules that only check, written once and called on a line of their own.
+//
+// Both exports take the same three inputs and refuse the same mistakes, so the host hears the
+// same code from either. Before this slice each check had to end in a value nobody wanted,
+// `return true`, and each call had to give that value a name.
+
+error E_BAD_QTY = 1
+error E_BAD_CODE = 2
+error E_TOO_LATE = 3
+
+const LAST_DAY = 1231
+
+// It succeeds when its body ends, and `fail` is the only thing it can say.
+fn check_qty(qty: i32)! {
+  if qty < 1 || qty > 99 { fail E_BAD_QTY }
+}
+
+// `return` alone is success before the end: without a code there is nothing more to check.
+fn check_code(code: string, day: i32)! {
+  if code == "" { return }
+  if byte_len(code) != 6 { fail E_BAD_CODE }
+  if byte_slice(code, 0, 2) != "V-" { fail E_BAD_CODE }
+  if day > LAST_DAY { fail E_TOO_LATE }
+}
+
+// A check made of checks.
+fn check_order(qty: i32, code: string, day: i32)! {
+  try check_qty(qty)
+  try check_code(code, day)
+}
+
+export fn voucher_price(price: i32, qty: i32, code: string, day: i32) -> i32! {
+  try check_order(qty, code, day)
+  let sum = price * qty
+  if code == "" { return sum }
+  return sum - sum / 10
+}
+
+export fn voucher_note(price: i32, qty: i32, code: string, day: i32) -> string! {
+  try check_order(qty, code, day)
+  if code == "" { return qty as string + " x " + price as string }
+  return qty as string + " x " + price as string + " -10% (" + code + ")"
+}

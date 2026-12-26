@@ -5,7 +5,8 @@
 //! writes 400 functions per seed — `let`, assignment, `if`, bounded `while`, `for`, `return`, `fail`,
 //! i32 arithmetic, `len`, `xs[i]`, conditions, `out` parameters, `result n`, `result[i] = e`, and
 //! internal helpers with several results, received with names and `_` or handed on, and text
-//! functions, internal or exported, that call one another as pieces of a returned text —
+//! functions, internal or exported, that call one another as pieces of a returned text, and
+//! helpers without a result, called by `try` as a statement —
 //! builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
 //! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
@@ -127,6 +128,10 @@ enum Stmt {
     HandOn(Call2),
     /// `return piece + piece + …`.
     ReturnText(Vec<Piece>),
+    /// `try helper(…)` alone.
+    Check(Call2),
+    /// `return` alone, in a helper without a result.
+    Leave,
 }
 
 /// Literals a text is made of. The last is not ASCII, so it is only returned, never passed.
@@ -162,10 +167,10 @@ struct Call2 {
     exchanged: bool,
 }
 
-/// `fn h(i32, i32, [i32], [i32]) -> (i32, i32, …)`, or with a string at the end, `-> string`;
-/// with or without `!`. It may call the helpers with a lower number, so nothing recurses. Its
-/// locals, its string and the names of its results have numbers of their own in the whole
-/// function's numbering.
+/// `fn h(i32, i32, [i32], [i32]) -> (i32, i32, …)`, or with a string at the end, `-> string`,
+/// with or without `!`; or no result, and always the `!`. It may call the helpers with a lower
+/// number, so nothing recurses. Its locals, its string and the names of its results have numbers
+/// of their own in the whole function's numbering.
 #[derive(Debug, Clone, PartialEq)]
 struct Helper {
     fallible: bool,
@@ -181,6 +186,7 @@ enum Gives {
         s: usize,
         exported: bool,
     },
+    Nothing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,6 +224,8 @@ struct Gen<'a> {
     results: usize,
     /// This body returns text, and this is its own string parameter if it has one.
     text: Option<Option<usize>>,
+    /// This body is that of a helper without a result.
+    checks: bool,
     /// `result n` has been written: from here on the body may write elements and may not fail.
     declared: bool,
     /// The `out` parameters every path to this point has assigned.
@@ -244,6 +252,7 @@ fn generate(rng: &mut Rng) -> Function {
     let outs = rng.below(2) == 0;
     let mut vars = FIRST_LOCAL;
     let mut helpers = Vec::new();
+    checking_helpers(rng, &mut helpers, &mut vars);
     for _ in 0..rng.below(3) {
         let count = 2 + rng.below(2);
         let results: Vec<usize> = (vars..vars + count).collect();
@@ -258,6 +267,7 @@ fn generate(rng: &mut Rng) -> Function {
             body,
         });
     }
+    checking_helpers(rng, &mut helpers, &mut vars);
     if returns == Returns::Text {
         for _ in 0..1 + rng.below(3) {
             let returns = *rng.pick(&[Returns::Plain, Returns::Fallible]);
@@ -322,6 +332,33 @@ fn generate(rng: &mut Rng) -> Function {
     }
 }
 
+/// None, one or two helpers without a result, which may call those before them.
+fn checking_helpers(rng: &mut Rng, helpers: &mut Vec<Helper>, vars: &mut usize) {
+    for _ in 0..rng.below(3) {
+        let mut g = Gen::new(rng, Returns::Fallible, false, helpers, 0, *vars);
+        g.checks = true;
+        // Shallow, as a text helper's: most of these should let the caller go on.
+        let mut body = g.block(2);
+        match g.rng.below(8) {
+            0 | 1 => body.push(Stmt::Leave),
+            2 => {
+                // The success, if there is one, is a `return` in the middle.
+                let cond = g.cond(1);
+                body.push(Stmt::If(cond, vec![Stmt::Leave]));
+                body.push(Stmt::Fail(1 + g.rng.below(2) as i32));
+            }
+            3 => body.extend(g.check()),
+            _ => {}
+        }
+        *vars = g.vars;
+        helpers.push(Helper {
+            fallible: true,
+            gives: Gives::Nothing,
+            body,
+        });
+    }
+}
+
 /// The value of a literal, which is all the compiler knows about a bound without running it.
 fn known(e: &Num) -> Option<i32> {
     match e {
@@ -347,6 +384,7 @@ impl<'a> Gen<'a> {
             helpers,
             results,
             text: None,
+            checks: false,
             declared: false,
             assigned: [false; OUTS],
             reads: false,
@@ -377,8 +415,15 @@ impl<'a> Gen<'a> {
         })
     }
 
+    fn check(&mut self) -> Option<Stmt> {
+        self.call(|h| h.gives == Gives::Nothing).map(Stmt::Check)
+    }
+
     /// The statement that ends a body which returns something.
     fn leaves(&mut self, depth: u32) -> Stmt {
+        if self.checks {
+            return Stmt::Leave;
+        }
         if self.text.is_some() {
             let count = 1 + self.rng.below(4);
             return Stmt::ReturnText((0..count).map(|_| self.piece(depth - 1)).collect());
@@ -494,6 +539,11 @@ impl<'a> Gen<'a> {
         if !self.helpers.is_empty() && self.chance(4) {
             if let Some(receive) = self.receive() {
                 return receive;
+            }
+        }
+        if !self.helpers.is_empty() && self.chance(6) {
+            if let Some(check) = self.check() {
+                return check;
             }
         }
         match self.rng.below(8) {
@@ -903,6 +953,12 @@ impl Writer<'_> {
                     let each: Vec<String> = pieces.iter().map(|p| self.piece(p)).collect();
                     let _ = writeln!(out, "{pad}return {}", each.join(" + "));
                 }
+                Stmt::Check(call) => {
+                    let _ = writeln!(out, "{pad}{}", self.call(call));
+                }
+                Stmt::Leave => {
+                    let _ = writeln!(out, "{pad}return");
+                }
             }
         }
     }
@@ -924,17 +980,18 @@ fn source(f: &Function, number: usize, names: &[String]) -> String {
                     .iter()
                     .map(|r| format!("{}: i32", names[*r]))
                     .collect();
-                ("", String::new(), format!("({})", each.join(", ")))
+                ("", String::new(), format!(" -> ({})", each.join(", ")))
             }
             Gives::Text { s, exported } => (
                 if *exported { "export " } else { "" },
                 format!(", {}: string", names[*s]),
-                "string".to_string(),
+                " -> string".to_string(),
             ),
+            Gives::Nothing => ("", String::new(), String::new()),
         };
         let _ = writeln!(
             out,
-            "{export}fn h{number}_{k}({}: i32, {}: i32, {}: [i32], {}: [i32]{s}) -> {gives}{} {{",
+            "{export}fn h{number}_{k}({}: i32, {}: i32, {}: [i32], {}: [i32]{s}){gives}{} {{",
             names[A],
             names[B],
             names[XS],
@@ -1208,10 +1265,15 @@ impl Eval<'_> {
             self.arrays.swap(0, 1);
         }
         let helpers = self.helpers;
-        let results = self.block(&helpers[c.helper].body)?;
+        let helper = &helpers[c.helper];
+        let results = self.block(&helper.body)?;
         [self.vars[A], self.vars[B]] = vars;
         self.arrays = arrays;
-        Ok(results.expect("a helper ends with a `return`"))
+        if helper.gives == Gives::Nothing {
+            // It got through, by a `return` or by its end.
+            return Ok(Vec::new());
+        }
+        Ok(results.expect("a helper with a result ends with a `return`"))
     }
 
     fn string(&self, t: &Text) -> &'static str {
@@ -1297,6 +1359,11 @@ impl Eval<'_> {
                     }
                     Some(Vec::new())
                 }
+                Stmt::Check(call) => {
+                    self.call(call)?;
+                    None
+                }
+                Stmt::Leave => Some(Vec::new()),
                 Stmt::Receive(names, call) => {
                     let results = self.call(call)?;
                     assert_eq!(names.len(), results.len());
@@ -1839,6 +1906,21 @@ fn explore(seed: u64) {
     assert!(
         shapes.iter().all(|n| *n > 0),
         "a shape is missing: {shapes:?}"
+    );
+    // And with a helper that has no result.
+    let shapes = [
+        lines(|l| l.starts_with("fn h") && l.ends_with(")! {") && !l.contains("->")),
+        lines(|l| l.starts_with("try h")),
+        lines(|l| l == "return"),
+    ];
+    println!("  seed {seed:#x}, without a result: declared, called, left early: {shapes:?}");
+    // The last line of such a helper, when it is neither `return` nor `fail`.
+    let falls_off = functions.iter().flat_map(|f| &f.helpers).any(|h| {
+        h.gives == Gives::Nothing && !matches!(h.body.last(), Some(Stmt::Leave | Stmt::Fail(_)))
+    });
+    assert!(
+        shapes.iter().all(|n| *n > 0) && falls_off,
+        "a shape is missing: {shapes:?}, a body that just ends: {falls_off}"
     );
     let tally = compare(&functions, &plain, &calls, &dir, seed);
     println!("  seed {seed:#x}, plain names: {tally:?}");

@@ -308,6 +308,7 @@ fn emit_checked_copy(
         abi: RetAbi::Fallible,
         checked,
         loop_free,
+        waiting: 0,
     };
     for s in &f.body {
         emit_stmt(s, 1, cx, out);
@@ -374,6 +375,7 @@ fn emit_text_writer(
         abi: RetAbi::Text,
         checked,
         loop_free,
+        waiting: 0,
     };
     for s in &f.body {
         emit_stmt(s, 1, cx, out);
@@ -452,6 +454,7 @@ fn emit_function(
         abi: shape,
         checked,
         loop_free,
+        waiting: 0,
     };
     for s in &f.body {
         emit_stmt(s, 1, cx, out);
@@ -767,6 +770,10 @@ struct Cx<'a> {
     /// `ir::loop_free_functions` — which calls may be leaves of a pure arithmetic tree
     /// (SPEC-wide-intermediates DP-W2).
     loop_free: &'a BTreeSet<String>,
+    /// How many exact values stand to the left of this expression, computed and not yet checked:
+    /// `__held0` … `__held<n - 1>` are in scope. An array read that fails asks them first, so a
+    /// real overflow before it still answers `-3` (`SPEC-module-lists` §2.5, DP-AC4).
+    waiting: usize,
 }
 
 fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
@@ -1157,16 +1164,18 @@ fn is_i32_arith(e: &IrExpr) -> bool {
 
 /// May this i32 expression be part of a PURE arithmetic tree (`SPEC-wide-intermediates` §2.1)?
 ///
-/// An arithmetic node over pure children, or a leaf that cannot run forever and can fail only
-/// with `-3`: a variable, an i32 constant, `len(xs)`, or a call to a loop-free infallible
-/// function whose arguments are leaves too and carry no string (DP-W2). With such leaves,
-/// computing the tree exactly and checking once at its root changes no status a host can
-/// observe — a real overflow still fails before anything evaluated after the tree runs.
+/// An arithmetic node over pure children, or a leaf that cannot run forever: a variable, an i32
+/// constant, `len(xs)`, a call to a loop-free infallible function whose arguments are leaves too
+/// and carry no string (DP-W2), or `xs[i]` with a pure index (`SPEC-module-lists` §2.5). With
+/// such leaves, computing the tree exactly and checking once at its root changes no status a
+/// host can observe — a real overflow still fails before anything evaluated after it runs.
 ///
-/// What is NOT a leaf is the whole point: an array read can fail with `-2` and would then
-/// overtake a real overflow; a call with a `while` could run forever where today's check fails
-/// first (both measured on the FULL variant, §9-71.4); `byte_len`, and a callee that takes a
-/// string, loop to the NUL byte — bounded only by the host's contract.
+/// Every leaf but one can fail only with `-3`. An array read fails with `-2`, and would then
+/// overtake an overflow whose check has not run yet; [`emit_right`] is what stops it.
+///
+/// What is NOT a leaf: a call with a `while` could run forever where today's check fails first
+/// (measured on the FULL variant, §9-71.4); `byte_len`, and a callee that takes a string, loop
+/// to the NUL byte — bounded only by the host's contract.
 fn is_pure(e: &IrExpr, cx: Cx<'_>) -> bool {
     if is_i32_arith(e) {
         return match &e.kind {
@@ -1190,11 +1199,11 @@ fn is_pure(e: &IrExpr, cx: Cx<'_>) -> bool {
     }
     match &e.kind {
         IrExprKind::Var(_) | IrExprKind::ConstI32(_) | IrExprKind::Len { .. } => true,
+        IrExprKind::Index { index, .. } => is_pure(index, cx),
         IrExprKind::Call { name, args } => {
             cx.loop_free.contains(name) && args.iter().all(|a| is_leaf_argument(a, cx))
         }
-        IrExprKind::Index { .. }
-        | IrExprKind::ByteLen(_)
+        IrExprKind::ByteLen(_)
         | IrExprKind::ByteSlice { .. }
         | IrExprKind::Fixed { .. }
         | IrExprKind::TextCall { .. }
@@ -1247,7 +1256,7 @@ fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
     match &e.kind {
         IrExprKind::Binary { op, lhs, rhs } => {
             let l = emit_exact(lhs, cx, bail);
-            let r = emit_exact(rhs, cx, bail);
+            let (held, r) = emit_right(lhs, rhs, cx, bail);
             let body = match op {
                 IrBinOp::Add => checked("checked_add"),
                 IrBinOp::Sub => checked("checked_sub"),
@@ -1268,7 +1277,7 @@ fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
                 | IrBinOp::And
                 | IrBinOp::Or => unreachable!("is_i32_arith admits arithmetic operators only"),
             };
-            format!("{{ let __wl: i64 = {l}; let __wr: i64 = {r}; {body} }}")
+            format!("{{ let __wl: i64 = {l};{held} let __wr: i64 = {r}; {body} }}")
         }
         IrExprKind::Unary { operand, .. } => format!(
             "(match ({}).checked_neg() {{ Some(__o) => __o, None => {{ {bail} }} }})",
@@ -1289,6 +1298,40 @@ fn emit_exact(e: &IrExpr, cx: Cx<'_>, bail: &str) -> String {
         | IrExprKind::ConstBool(_)
         | IrExprKind::Var(_) => unreachable!("is_i32_arith admits Binary and Unary only"),
     }
+}
+
+/// The right operand of a tree whose left one is in `__wl`, and the statement that keeps the left
+/// one in reach of the array reads inside it. `__wl` itself is not: a nested operator shadows it.
+/// Only a computed value can leave i32, and only a read asks, so any other tree is unchanged.
+fn emit_right(lhs: &IrExpr, rhs: &IrExpr, cx: Cx<'_>, bail: &str) -> (String, String) {
+    if !is_i32_arith(lhs) || first_index_in(rhs).is_none() {
+        return (String::new(), emit_exact(rhs, cx, bail));
+    }
+    let inside = Cx {
+        waiting: cx.waiting + 1,
+        ..cx
+    };
+    (
+        format!(" let __held{} = __wl;", cx.waiting),
+        emit_exact(rhs, inside, bail),
+    )
+}
+
+/// The status of an array read out of range: `-2`, unless a value waiting to its left has
+/// already left i32 ([`Cx::waiting`]).
+fn out_of_range_status(cx: Cx<'_>) -> String {
+    let range = crate::abi::ML_ST_INDEX_OUT_OF_RANGE;
+    if cx.waiting == 0 {
+        return range.to_string();
+    }
+    let overflowed: Vec<String> = (0..cx.waiting)
+        .map(|n| format!("i32::try_from(__held{n}).is_err()"))
+        .collect();
+    format!(
+        "if {} {{ {} }} else {{ {range} }}",
+        overflowed.join(" || "),
+        crate::abi::ML_ST_OVERFLOW
+    )
 }
 
 /// `SPEC-wide-intermediates`: in a fallible body a pure tree is computed exactly and narrowed
@@ -1323,10 +1366,10 @@ fn emit_wide(e: &IrExpr, cx: Cx<'_>) -> Option<String> {
         && is_pure(lhs, cx)
         && is_pure(rhs, cx)
     {
+        let l = emit_exact(lhs, cx, &bail);
+        let (held, r) = emit_right(lhs, rhs, cx, &bail);
         return Some(format!(
-            "{{ let __wl: i64 = {}; let __wr: i64 = {}; __wl {} __wr }}",
-            emit_exact(lhs, cx, &bail),
-            emit_exact(rhs, cx, &bail),
+            "{{ let __wl: i64 = {l};{held} let __wr: i64 = {r}; __wl {} __wr }}",
             op_str(*op)
         ));
     }
@@ -1351,12 +1394,11 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
         // unreachable from source. It is spelled out rather than `_` so that a new ABI has to
         // decide what an out-of-range index means instead of inheriting an answer.
         IrExprKind::Index { array, index } => {
+            let status = out_of_range_status(cx);
             let bail = match abi {
-                RetAbi::Fallible => {
-                    format!("return Err({});", crate::abi::ML_ST_INDEX_OUT_OF_RANGE)
-                }
+                RetAbi::Fallible => format!("return Err({status});"),
                 RetAbi::StringOut | RetAbi::ArrayOut(_) | RetAbi::Text => {
-                    format!("return {};", crate::abi::ML_ST_INDEX_OUT_OF_RANGE)
+                    format!("return {status};")
                 }
                 RetAbi::Plain => unreachable!(
                     "indexing requires `-> T!` — typeck rejects it in an infallible function"

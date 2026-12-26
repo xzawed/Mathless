@@ -230,9 +230,8 @@ struct Gen<'a> {
     declared: bool,
     /// The `out` parameters every path to this point has assigned.
     assigned: [bool; OUTS],
-    /// The expression being written may read an array. Chosen once per expression: an array
-    /// read anywhere makes the operators around it checked one by one, so if most expressions
-    /// had one, few would be computed exactly and the cap on `-3` would measure nothing.
+    /// The expression being written may read an array. Chosen once per expression: a read can
+    /// answer `-2`, so if most expressions had one, few calls would get far enough to compare.
     reads: bool,
     /// i32 variables readable here, and the ones an assignment may target.
     readable: Vec<usize>,

@@ -291,7 +291,7 @@ const GAPS: &[(&str, &str)] = &[
     ("`i64`", "i64 type"),
     ("수학 내장 함수", "math builtin"),
     ("`min`/`max`", "min builtin"),
-    ("지역 배열", "array literal"),
+    ("배열 리터럴", "array literal"),
     ("재귀", "recursion"),
     ("나머지", "f64 %"),
     ("bool` 변환", "bool as i32"),

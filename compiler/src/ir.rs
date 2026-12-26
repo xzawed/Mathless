@@ -15,8 +15,9 @@ pub enum IrType {
     F64,
     Bool,
     I32,
-    /// `[T]` — borrowed for the call, lowered as `*const T` **plus** an `i32` length the
-    /// compiler appends (SPEC-array-input DP-A2). Parameter position only.
+    /// `[T]`. A parameter is borrowed for the call and lowered as `*const T` **plus** an `i32`
+    /// length the compiler appends (SPEC-array-input DP-A2). A local of this type is a list,
+    /// made by [`IrStmt::NewList`].
     Array(IrArrayElem),
     /// Several results (SPEC-several-results). Only an internal function's [`IrFunction::ret`]
     /// is this — no expression, parameter or export — and [`IrFunction::results`] has the types.
@@ -170,6 +171,26 @@ pub enum IrStmt {
         name: String,
         value: IrExpr,
     },
+    /// `let [mut] <name> = …` or `<name> = …`, where the name is of a list (SPEC-module-lists).
+    ///
+    /// Always a NEW list: whatever is written into it afterwards shows nowhere else. A backend
+    /// owes four things. The parts of [`IrListFrom`] are evaluated once, in order. A length below
+    /// zero is an empty list. No memory is [`crate::abi::ML_ST_OUT_OF_MEMORY`], and not a crash.
+    /// And the memory goes back when the block that declared the name ends — by any way out,
+    /// a failure included — or when the name is given another list, once that one is made.
+    NewList {
+        name: String,
+        to: IrListTo,
+        elem: IrArrayElem,
+        from: IrListFrom,
+    },
+    /// `<name>[<index>] = <value>` — write one element of a mutable list. The index is computed
+    /// and judged first, then the value, as for [`IrStmt::ResultSet`].
+    SetElem {
+        name: String,
+        index: IrExpr,
+        value: IrExpr,
+    },
     /// `<name> = <value>` where `<name>` is an `out` parameter — the same surface statement,
     /// but it lowers to a write THROUGH a pointer. Kept as a separate variant so codegen
     /// cannot confuse the two: emitting a plain `name = …` for an out-param would assign the
@@ -206,6 +227,33 @@ pub enum IrStmt {
         /// the return value followed by these. Empty for a function declared `-> (…)`.
         outs: Vec<(usize, IrType)>,
     },
+}
+
+/// Whether an [`IrStmt::NewList`] declares its name or gives it another list.
+#[derive(Debug, PartialEq)]
+pub enum IrListTo {
+    Let { mutable: bool },
+    Assign,
+}
+
+/// What an [`IrStmt::NewList`] holds at first.
+#[derive(Debug, PartialEq)]
+pub enum IrListFrom {
+    /// `[value; length]`
+    Fill { value: IrExpr, length: IrExpr },
+    /// The elements of the array with this name, a parameter or a list.
+    Copy(String),
+}
+
+impl IrListFrom {
+    /// The expressions it evaluates, in order. Whoever walks a body asks here.
+    pub fn exprs(&self) -> impl Iterator<Item = &IrExpr> {
+        match self {
+            IrListFrom::Fill { value, length } => vec![value, length],
+            IrListFrom::Copy(_) => vec![],
+        }
+        .into_iter()
+    }
 }
 
 /// Where an [`IrStmt::CallMany`] puts the results.
@@ -257,6 +305,8 @@ impl IrStmt {
             | IrStmt::For { .. }
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
+            | IrStmt::NewList { .. }
+            | IrStmt::SetElem { .. }
             | IrStmt::AssignOut { .. } => false,
         }
     }
@@ -446,6 +496,9 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         IrStmt::ResultSet { index, value } => {
             first_index_in(index).or_else(|| first_index_in(value))
         }
+        // The write can be out of range like a read, whatever its index is.
+        IrStmt::SetElem { name, .. } => Some(name.clone()),
+        IrStmt::NewList { from, .. } => from.exprs().find_map(first_index_in),
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
@@ -487,6 +540,46 @@ pub fn first_index_in(e: &IrExpr) -> Option<String> {
         | IrExprKind::ConstBool(_)
         | IrExprKind::Var(_) => None,
     }
+}
+
+/// The names this body declares as lists, in order. Every other array in it is a parameter.
+///
+/// Three readers: the backend, which reads the two kinds of array differently; the typechecker,
+/// because a body that makes a list needs the `!`; and [`module_can_run_out_of_memory`]. A name
+/// is a list everywhere or nowhere it is an array: a parameter is in scope in the whole body, and
+/// nothing may take its name.
+pub fn lists(body: &[IrStmt]) -> Vec<&str> {
+    let mut out = Vec::new();
+    for s in body {
+        match s {
+            IrStmt::NewList { name, to, .. } => match to {
+                IrListTo::Let { .. } => out.push(name.as_str()),
+                IrListTo::Assign => {}
+            },
+            IrStmt::If { body, .. } | IrStmt::While { body, .. } | IrStmt::For { body, .. } => {
+                out.extend(lists(body))
+            }
+            IrStmt::SetElem { .. }
+            | IrStmt::ResultLen(_)
+            | IrStmt::ResultSet { .. }
+            | IrStmt::Let { .. }
+            | IrStmt::Assign { .. }
+            | IrStmt::AssignOut { .. }
+            | IrStmt::TryCall { .. }
+            | IrStmt::CallMany { .. }
+            | IrStmt::Return(_)
+            | IrStmt::ReturnMany(_)
+            | IrStmt::ReturnNothing
+            | IrStmt::Fail(_) => {}
+        }
+    }
+    out
+}
+
+/// Can this module answer `ML_ST_OUT_OF_MEMORY`? Exactly when it makes a list. Both bindings and
+/// the backend ask, so what declares the status and what can return it are one answer.
+pub fn module_can_run_out_of_memory(module: &IrModule) -> bool {
+    module.functions.iter().any(|f| !lists(&f.body).is_empty())
 }
 
 /// The first non-ASCII string literal sitting somewhere its bytes are INSPECTED rather than
@@ -580,9 +673,10 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
         // The one output position. Everything else either inspects the bytes or hands them
         // somewhere this walker cannot follow.
         IrStmt::Return(e) => in_expr(e, true),
-        IrStmt::ResultSet { index, value } => {
+        IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
             in_expr(index, false).or_else(|| in_expr(value, false))
         }
+        IrStmt::NewList { from, .. } => from.exprs().find_map(|e| in_expr(e, false)),
         IrStmt::ResultLen(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
@@ -655,7 +749,8 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         // when neither subexpression can. This is the case `SPEC-array-return` named as THE
         // example, and the binding gate missed it for as long as the gate asked about indexing
         // an INPUT array.
-        IrStmt::ResultSet { .. } => true,
+        IrStmt::ResultSet { .. } | IrStmt::SetElem { .. } => true,
+        IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
@@ -746,7 +841,10 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
         IrStmt::For { from, to, body, .. } => {
             in_expr(from) || in_expr(to) || can_fail_overflow(body)
         }
-        IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+        IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+            in_expr(index) || in_expr(value)
+        }
+        IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
         // A span returned alone is written by the emitter of joined texts, NUL and all. One that
         // is compared is not, so this is asked here and not in `in_expr`.
         IrStmt::Return(e) => matches!(e.kind, IrExprKind::ByteSlice { .. }) || in_expr(e),
@@ -816,10 +914,11 @@ pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
                     in_expr(to, out);
                     in_stmts(body, out);
                 }
-                IrStmt::ResultSet { index, value } => {
+                IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
                     in_expr(index, out);
                     in_expr(value, out);
                 }
+                IrStmt::NewList { from, .. } => from.exprs().for_each(|e| in_expr(e, out)),
                 IrStmt::ResultLen(e)
                 | IrStmt::Return(e)
                 | IrStmt::Let { value: e, .. }
@@ -939,9 +1038,11 @@ pub fn module_can_fail_overflow(module: &IrModule) -> bool {
 pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
     fn has_while(body: &[IrStmt]) -> bool {
         body.iter().any(|s| match s {
-            IrStmt::While { .. } | IrStmt::For { .. } => true,
+            // Making a list walks it. Not that it can stand here: it takes a `!`.
+            IrStmt::While { .. } | IrStmt::For { .. } | IrStmt::NewList { .. } => true,
             IrStmt::If { body, .. } => has_while(body),
             IrStmt::ResultSet { .. }
+            | IrStmt::SetElem { .. }
             | IrStmt::ResultLen(_)
             | IrStmt::Return(_)
             | IrStmt::Let { .. }
@@ -1056,7 +1157,10 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             IrStmt::Return(e) => in_expr(e, true),
             // An array return writes SCALARS, so nothing textual leaves through `result`.
             IrStmt::ResultLen(e) => in_expr(e, false),
-            IrStmt::ResultSet { index, value } => in_expr(index, false) || in_expr(value, false),
+            IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+                in_expr(index, false) || in_expr(value, false)
+            }
+            IrStmt::NewList { from, .. } => from.exprs().any(|e| in_expr(e, false)),
             // An `out` parameter is a scalar today (`SPEC-out-params`: no `out string`), so
             // this is `false` for the same reason. Spelled rather than merged above, because
             // the day `out string` exists this arm has to change and the merge would hide it.
@@ -1110,7 +1214,10 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
             in_expr(cond) || compares_a_span(body)
         }
         IrStmt::For { from, to, body, .. } => in_expr(from) || in_expr(to) || compares_a_span(body),
-        IrStmt::ResultSet { index, value } => in_expr(index) || in_expr(value),
+        IrStmt::ResultSet { index, value } | IrStmt::SetElem { index, value, .. } => {
+            in_expr(index) || in_expr(value)
+        }
+        IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
@@ -1134,6 +1241,8 @@ fn returned(body: &[IrStmt]) -> Vec<&IrExpr> {
             }
             IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
+            | IrStmt::NewList { .. }
+            | IrStmt::SetElem { .. }
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
@@ -1299,6 +1408,17 @@ mod tests {
                 from: expr(),
                 to: expr(),
                 body: vec![IrStmt::Return(expr())],
+            },
+            IrStmt::NewList {
+                name: "xs".into(),
+                to: IrListTo::Assign,
+                elem: IrArrayElem::I32,
+                from: IrListFrom::Copy("ys".into()),
+            },
+            IrStmt::SetElem {
+                name: "xs".into(),
+                index: expr(),
+                value: expr(),
             },
             IrStmt::ResultLen(expr()),
             IrStmt::ResultSet {

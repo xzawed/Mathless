@@ -75,11 +75,11 @@ use crate::error::ParseError;
 use crate::lexer::{Spanned, Token};
 use crate::typeck::RESULT;
 
-/// Said wherever an author tries to build a list. The second sentence is the one that was
-/// missing: without it, two authors concluded that an array cannot be returned at all.
-const NO_ARRAY_LOCALS: &str = "a module has no array locals — an array arrives as a parameter \
-     (SPEC-array-input 2.1). A function that returns one (`-> [i32]!`) declares the length with \
-     `result n` and then writes `result[i] = …`";
+/// What someone who wrote the elements out, or gave a list a type, is told.
+const A_NEW_LIST: &str = "a list is made with `[value; length]`, as in `let mut xs = [0; n]` — \
+     every element starts as the value, and is then written one at a time with `xs[i] = …`. A \
+     function that returns an array (`-> [i32]!`) declares the length with `result n` and then \
+     writes `result[i] = …`";
 
 pub fn parse(tokens: Vec<Spanned>) -> Result<Module, ParseError> {
     Parser::new(tokens).parse_module()
@@ -123,7 +123,7 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                 // Both subtrees count: `result[f(g(x))] = h(y)` nests on either side, and a
                 // depth walker that looked at only one of them would under-report exactly the
                 // input designed to blow the stack.
-                Stmt::ResultSet { index, value } => {
+                Stmt::ResultSet { index, value } | Stmt::SetElem { index, value, .. } => {
                     work.push((Node::E(index), d + 1));
                     work.push((Node::E(value), d + 1));
                 }
@@ -146,6 +146,10 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                 }
                 // The base is a name, so only the index is a subtree.
                 Expr::Index { index, .. } => work.push((Node::E(index), d + 1)),
+                Expr::NewList { value, length } => {
+                    work.push((Node::E(value), d + 1));
+                    work.push((Node::E(length), d + 1));
+                }
                 Expr::Number(_) | Expr::Str(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Var(_) => {}
             },
         }
@@ -316,9 +320,15 @@ impl Parser {
                     }
                 }
             }
+            if self.peek() == &Token::Semicolon {
+                return self.err(Self::NO_SEPARATOR);
+            }
             self.err(format!("expected {what}, found {}", self.peek().shown()))
         }
     }
+
+    const NO_SEPARATOR: &'static str = "`;` has no place here — nothing separates statements in \
+         Mathless, so leave it out. It stands only in a new list, `[value; length]`";
 
     fn ident(&mut self, what: &str) -> Result<String, ParseError> {
         match self.peek().clone() {
@@ -450,9 +460,13 @@ impl Parser {
         if self.peek() != &Token::Colon {
             return Ok(());
         }
-        // `let mut out: [i32] = []`: dropping the type would not help, there is no list to hold.
+        // `let mut out: [i32] = []`: the type is not all that has to change.
         if self.peek_at(1) == &Token::LBracket {
-            return self.err(format!("'{name}' would be an array, and {NO_ARRAY_LOCALS}"));
+            return self.err(if keyword == "const" {
+                format!("'{name}' would be an array, and a constant is one number or bool")
+            } else {
+                format!("'{name}' takes no type here — {A_NEW_LIST}")
+            });
         }
         self.err(format!(
             "'{name}' takes no type here — write `{keyword} {name} = …` and the value decides: \
@@ -868,8 +882,7 @@ impl Parser {
                     Token::Ident(s) if s == "string" => {
                         return self.err(
                             "an array of `string` is not in Mathless — array elements are \
-                             scalars (f64|bool|i32). A string is itself variable length, and \
-                             the module has no allocator to put one inside another \
+                             scalars (f64|bool|i32). A string is itself variable length \
                              (SPEC-array-input 2.1)"
                                 .to_string(),
                         );
@@ -1076,17 +1089,25 @@ impl Parser {
                 let n = self.parse_expr()?;
                 Ok(Stmt::ResultLen(n))
             }
-            // `xs[i] = v`. It parses this far and then falls off the end of the statement
-            // forms, so without this arm the user is told a statement was expected where they
-            // wrote one — and hears nothing about the reason, which is that an array parameter
-            // is BORROWED (SPEC-array-input 2.1, D16 rule 1).
-            Token::Ident(name) if self.peek_at(1) == &Token::LBracket => {
-                let name = name.clone();
-                self.err(format!(
-                    "'{name}' is an array parameter, which is READ-ONLY — the module borrows \
-                     the host's memory for the duration of the call (D16) and never writes \
-                     into it. Read with `{name}[i]`; there is no assignment through an index"
-                ))
+            // `xs[i] = v` — write one element of a list. Whether `xs` is one is the
+            // typechecker's to say.
+            Token::Ident(_) if self.peek_at(1) == &Token::LBracket => {
+                let name = self.ident("the name of a list")?;
+                self.pos += 1; // '['
+                let index = self.parse_expr()?;
+                self.eat(&Token::RBracket, "`]` after the index")?;
+                if let Some(op) = self.compound_assignment(0) {
+                    return self.err(format!(
+                        "compound assignment (`{op}=`) is not in Mathless yet — write \
+                         `{name}[…] = {name}[…] {op} …`"
+                    ));
+                }
+                self.eat(
+                    &Token::Assign,
+                    "`=` — an element is read inside an expression",
+                )?;
+                let value = self.parse_expr()?;
+                Ok(Stmt::SetElem { name, index, value })
             }
             // `check(x)` alone: read so that the typechecker can say what the line needs. Not
             // `unless (x) {`, which is a word of another language and no call.
@@ -1104,20 +1125,9 @@ impl Parser {
             }
             // `t += a`: a known gap (LANGUAGE.md), which otherwise fell to the fallback below
             // and was reported as the identifier `t`.
-            Token::Ident(name)
-                if matches!(
-                    self.peek_at(1),
-                    Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent
-                ) && self.peek_at(2) == &Token::Assign =>
-            {
+            Token::Ident(name) if self.compound_assignment(1).is_some() => {
                 let name = name.clone();
-                let op = match self.peek_at(1) {
-                    Token::Plus => "+",
-                    Token::Minus => "-",
-                    Token::Star => "*",
-                    Token::Slash => "/",
-                    _ => "%",
-                };
+                let op = self.compound_assignment(1).expect("checked in the guard");
                 self.err(format!(
                     "compound assignment (`{op}=`) is not in Mathless yet — write \
                      `{name} = {name} {op} …`"
@@ -1140,10 +1150,26 @@ impl Parser {
                 "{} — the line before ends in a name, so `(` was read as its call",
                 Self::RECEIVE_THEN_ASSIGN
             )),
+            Token::Semicolon => self.err(Self::NO_SEPARATOR),
             other => self.err(format!(
                 "expected statement (if|while|for|return|fail|let|try|assignment), found {}",
                 other.shown()
             )),
+        }
+    }
+
+    /// The operator of `+=` and its kind, if one stands `ahead` tokens from here.
+    fn compound_assignment(&self, ahead: usize) -> Option<&'static str> {
+        if self.peek_at(ahead + 1) != &Token::Assign {
+            return None;
+        }
+        match self.peek_at(ahead) {
+            Token::Plus => Some("+"),
+            Token::Minus => Some("-"),
+            Token::Star => Some("*"),
+            Token::Slash => Some("/"),
+            Token::Percent => Some("%"),
+            _ => None,
         }
     }
 
@@ -1432,9 +1458,8 @@ impl Parser {
                     let args = self.parse_args()?;
                     return Ok(Expr::Call { name: s, args });
                 }
-                // `name[i]` is an index. Only a NAME can be indexed: an array reaches a
-                // function as a parameter and nothing produces one, so `f(x)[0]` is refused
-                // below with a message about arrays rather than a type error about a call.
+                // `name[i]` is an index. Only a NAME can be indexed: an array is a parameter
+                // or a list, and both have one.
                 if self.peek() == &Token::LBracket {
                     self.pos += 1;
                     let index = self.parse_expr()?;
@@ -1480,9 +1505,24 @@ impl Parser {
                 "`if` is a statement, not an expression — declare `let mut x = …` and assign \
                  it inside the `if`",
             ),
-            Token::LBracket => self.err(format!(
-                "array literals are not in Mathless yet, and {NO_ARRAY_LOCALS}"
-            )),
+            Token::LBracket => {
+                let open = self.pos;
+                self.pos += 1;
+                if self.peek() != &Token::RBracket {
+                    let value = Box::new(self.parse_expr()?);
+                    if self.peek() == &Token::Semicolon {
+                        self.pos += 1;
+                        let length = Box::new(self.parse_expr()?);
+                        self.eat(&Token::RBracket, "`]` after the length of a new list")?;
+                        return Ok(Expr::NewList { value, length });
+                    }
+                }
+                // `[]`, `[1, 2, 3]`: the elements of a list are not written out.
+                self.pos = open;
+                self.err(format!(
+                    "array literals are not in Mathless yet — {A_NEW_LIST}"
+                ))
+            }
             other => self.err(format!("expected expression, found {}", other.shown())),
         }
     }

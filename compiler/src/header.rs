@@ -160,6 +160,12 @@ fn can_report_overflow(module: &IrModule) -> bool {
     crate::ir::module_can_fail_overflow(module)
 }
 
+/// Can this module answer `ML_ST_OUT_OF_MEMORY`? One predicate for both bindings, and the one the
+/// backend asks before it emits what makes a list.
+fn can_report_out_of_memory(module: &IrModule) -> bool {
+    crate::ir::module_can_run_out_of_memory(module)
+}
+
 /// Does this module RETURN any byte outside ASCII?
 ///
 /// Delegates to [`crate::ir::returns_non_ascii_bytes`], which is where it moved when the
@@ -376,6 +382,27 @@ pub fn emit_c_header(module: &IrModule, dll_name: &str) -> String {
         let _ = writeln!(s, "#define ML_ST_OVERFLOW ({})", crate::abi::ML_ST_OVERFLOW);
         let _ = writeln!(s, "#endif");
     }
+    if can_report_out_of_memory(module) {
+        let _ = writeln!(
+            s,
+            "/* There was no memory for a list the module makes for itself. Not a truncation: a"
+        );
+        let _ = writeln!(
+            s,
+            " * larger ml_cap does not help. The out-parameter is NOT written (D17), and there is"
+        );
+        let _ = writeln!(
+            s,
+            " * nothing to free: the module keeps no list past a call. */"
+        );
+        let _ = writeln!(s, "#ifndef ML_ST_OUT_OF_MEMORY");
+        let _ = writeln!(
+            s,
+            "#define ML_ST_OUT_OF_MEMORY ({})",
+            crate::abi::ML_ST_OUT_OF_MEMORY
+        );
+        let _ = writeln!(s, "#endif");
+    }
     // D17 error codes (module-defined, positive i32). Constants — not exported symbols.
     if !module.errors.is_empty() {
         for e in &module.errors {
@@ -479,6 +506,8 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
                 // to come back here and say so. (`Return` holds text calls: `text_callees`.)
                 IrStmt::ResultLen(_)
                 | IrStmt::ResultSet { .. }
+                | IrStmt::NewList { .. }
+                | IrStmt::SetElem { .. }
                 | IrStmt::Return(_)
                 | IrStmt::ReturnNothing
                 | IrStmt::ReturnMany(_)
@@ -884,6 +913,25 @@ pub fn emit_delphi_unit(module: &IrModule, dll_name: &str) -> String {
         );
         let _ = writeln!(s, "    The out-parameter is NOT written (D17). }}");
         let _ = writeln!(s, "  ML_ST_OVERFLOW = {};", crate::abi::ML_ST_OVERFLOW);
+    }
+    if can_report_out_of_memory(module) {
+        let _ = writeln!(
+            s,
+            "  {{ There was no memory for a list the module makes for itself. Not a truncation: a"
+        );
+        let _ = writeln!(
+            s,
+            "    larger ml_cap does not help. The out-parameter is NOT written (D17), and there is"
+        );
+        let _ = writeln!(
+            s,
+            "    nothing to free: the module keeps no list past a call. }}"
+        );
+        let _ = writeln!(
+            s,
+            "  ML_ST_OUT_OF_MEMORY = {};",
+            crate::abi::ML_ST_OUT_OF_MEMORY
+        );
     }
     s.push('\n');
     let _ = writeln!(

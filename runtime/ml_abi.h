@@ -73,6 +73,12 @@
 #define ML_ST_OVERFLOW (-3)
 #endif
 
+/* There was no memory for a list the module makes for itself. NOT a truncation, so a larger
+ * ml_cap does not help, and nothing to free: the module keeps no list past a call. */
+#ifndef ML_ST_OUT_OF_MEMORY
+#define ML_ST_OUT_OF_MEMORY (-4)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

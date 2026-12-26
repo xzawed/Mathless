@@ -660,7 +660,7 @@ fn a_gap_in_the_conditions_is_caught_for_a_scalar_and_not_for_an_array() {
 }
 
 /// **An array-returning function cannot be `try`-called** — its elements go into the host's
-/// buffer, and a module function has no array local for them. `-> string!` is refused for
+/// buffer, and a call from inside the module has none to give. `-> string!` is refused for
 /// the same reason (DP-F7); the array return was accepted here and failed in the generated
 /// crate with E0061 instead (the 2026-09-26 §7 sweep).
 #[test]

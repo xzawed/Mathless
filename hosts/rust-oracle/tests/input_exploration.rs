@@ -6,7 +6,8 @@
 //! i32 arithmetic, `len`, `xs[i]`, conditions, `out` parameters, `result n`, `result[i] = e`, and
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
-//! helpers without a result, called by `try` as a statement —
+//! helpers without a result, called by `try` as a statement, and lists of i32, made, copied,
+//! written into, replaced and passed on —
 //! builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
 //! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
@@ -132,6 +133,20 @@ enum Stmt {
     Check(Call2),
     /// `return` alone, in a helper without a result.
     Leave,
+    /// `let [mut] v = [value; length]`, or a copy.
+    List(usize, bool, Made),
+    /// `v = …`, which gives the name another list.
+    Relist(usize, Made),
+    /// `v[index] = value`.
+    Write(usize, Num, Num),
+}
+
+/// What a new list holds at first.
+#[derive(Debug, Clone, PartialEq)]
+enum Made {
+    Fill(Num, Num),
+    /// The elements of this array: a parameter or a list.
+    Copy(usize),
 }
 
 /// Literals a text is made of. The last is not ASCII, so it is only returned, never passed.
@@ -158,13 +173,13 @@ enum Piece {
     Call(Call2, Text),
 }
 
-/// A call to the helper with this number: `a`, `b`, and the caller's arrays, exchanged or not.
+/// A call to the helper with this number: `a`, `b`, and two of the caller's arrays.
 #[derive(Debug, Clone, PartialEq)]
 struct Call2 {
     helper: usize,
     a: Num,
     b: Num,
-    exchanged: bool,
+    arrays: [usize; 2],
 }
 
 /// `fn h(i32, i32, [i32], [i32]) -> (i32, i32, …)`, or with a string at the end, `-> string`,
@@ -210,6 +225,8 @@ struct Function {
     helpers: Vec<Helper>,
     body: Vec<Stmt>,
     vars: usize,
+    /// Which of the variables are lists.
+    lists: Vec<usize>,
 }
 
 // ---- the generator ----
@@ -238,6 +255,8 @@ struct Gen<'a> {
     mutable: Vec<usize>,
     /// Loop counters in scope: the likeliest index to be in range.
     counters: Vec<usize>,
+    /// Lists in scope, and whether they may be written into.
+    lists: Vec<(usize, bool)>,
     vars: usize,
 }
 
@@ -322,13 +341,26 @@ fn generate(rng: &mut Rng) -> Function {
         body.push(g.leaves(3));
     }
     let vars = g.vars;
+    let bodies = helpers.iter().map(|h| &h.body).chain([&body]);
+    let lists = bodies.flat_map(|body| lists_of(body)).collect();
     Function {
         returns,
         outs,
         helpers,
         body,
         vars,
+        lists,
     }
+}
+
+/// The lists a body makes, inner blocks included.
+fn lists_of(body: &[Stmt]) -> Vec<usize> {
+    let each = body.iter().flat_map(|s| match s {
+        Stmt::List(v, ..) => vec![*v],
+        Stmt::If(_, body) | Stmt::While(.., body) | Stmt::For(.., body) => lists_of(body),
+        _ => Vec::new(),
+    });
+    each.collect()
 }
 
 /// None, one or two helpers without a result, which may call those before them.
@@ -390,6 +422,7 @@ impl<'a> Gen<'a> {
             readable: vec![A, B],
             mutable: Vec::new(),
             counters: Vec::new(),
+            lists: Vec::new(),
             vars,
         }
     }
@@ -410,8 +443,57 @@ impl<'a> Gen<'a> {
             helper: *self.rng.pick(&callable),
             a: self.expr(1),
             b: self.expr(1),
-            exchanged: self.chance(3),
+            arrays: match self.rng.below(3) {
+                0 => [XS, YS],
+                1 => [YS, XS],
+                _ => [self.array(), self.array()],
+            },
         })
+    }
+
+    /// An array that can be read here: half of the time a list, if there is one.
+    fn array(&mut self) -> usize {
+        if !self.lists.is_empty() && self.chance(2) {
+            self.rng.pick(&self.lists).0
+        } else {
+            XS + self.rng.below(2)
+        }
+    }
+
+    /// A list, made or replaced or written into. Its length stays small, because the model and
+    /// the module both make it for real; it is below zero now and then.
+    fn list(&mut self) -> Stmt {
+        let mutable: Vec<usize> = self.lists.iter().filter(|l| l.1).map(|l| l.0).collect();
+        if !mutable.is_empty() && !self.chance(3) {
+            let v = *self.rng.pick(&mutable);
+            if self.chance(4) {
+                return Stmt::Relist(v, self.made());
+            }
+            self.reads = self.chance(3);
+            let index = self.index(1);
+            return Stmt::Write(v, index, self.expr(2));
+        }
+        let made = self.made();
+        let (v, mutable) = (self.new_var(), !self.chance(4));
+        self.lists.push((v, mutable));
+        Stmt::List(v, mutable, made)
+    }
+
+    fn made(&mut self) -> Made {
+        if self.chance(3) {
+            return Made::Copy(self.array());
+        }
+        let value = self.expr(2);
+        let length = match self.rng.below(8) {
+            0..=3 => Num::Lit(3 + self.rng.below(4) as i32),
+            4 | 5 => Num::Len(self.array()),
+            6 => Num::Lit(self.rng.below(3) as i32 - 1),
+            _ => {
+                let any = Num::Var(*self.rng.pick(&self.readable));
+                Num::Bin('%', Box::new(any), Box::new(Num::Lit(7)))
+            }
+        };
+        Made::Fill(value, length)
     }
 
     fn check(&mut self) -> Option<Stmt> {
@@ -503,6 +585,7 @@ impl<'a> Gen<'a> {
 
     fn block(&mut self, depth: u32) -> Vec<Stmt> {
         let (readable, mutable) = (self.readable.len(), self.mutable.len());
+        let lists = self.lists.len();
         let assigned = self.assigned;
         let count = 1 + self.rng.below(3);
         let body = (0..count).map(|_| self.stmt(depth)).collect();
@@ -511,6 +594,7 @@ impl<'a> Gen<'a> {
         if depth < 3 {
             self.readable.truncate(readable);
             self.mutable.truncate(mutable);
+            self.lists.truncate(lists);
             self.assigned = assigned;
         }
         body
@@ -544,6 +628,11 @@ impl<'a> Gen<'a> {
             if let Some(check) = self.check() {
                 return check;
             }
+        }
+        // More often where there is one to write into.
+        let one_in = 4 - 2 * usize::from(self.lists.iter().any(|l| l.1));
+        if self.returns != Returns::Plain && self.chance(one_in) {
+            return self.list();
         }
         match self.rng.below(8) {
             0 | 1 if !self.mutable.is_empty() => {
@@ -658,7 +747,7 @@ impl<'a> Gen<'a> {
         if depth == 0 || self.chance(4) {
             return match self.rng.below(8) {
                 0 | 1 => Num::Lit(*self.rng.pick(&LITERALS)),
-                2 => Num::Len(XS + self.rng.below(2)),
+                2 => Num::Len(self.array()),
                 3 | 4 if self.reads => self.at(0),
                 _ => Num::Var(*self.rng.pick(&self.readable)),
             };
@@ -684,7 +773,7 @@ impl<'a> Gen<'a> {
     }
 
     fn at(&mut self, depth: u32) -> Num {
-        let array = XS + self.rng.below(2);
+        let array = self.array();
         Num::At(array, Box::new(self.index(depth)))
     }
 
@@ -851,7 +940,7 @@ impl Writer<'_> {
         } else {
             ""
         };
-        let (xs, ys) = if c.exchanged { (YS, XS) } else { (XS, YS) };
+        let [xs, ys] = c.arrays;
         format!(
             "{marker}h{}_{}({}, {}, {}, {}{})",
             self.number,
@@ -882,6 +971,15 @@ impl Writer<'_> {
                 format!("byte_slice({}, {from}, {to})", self.text(s))
             }
             Piece::Call(call, s) => self.call_with(call, Some(s)),
+        }
+    }
+
+    fn made(&self, m: &Made) -> String {
+        match m {
+            Made::Fill(value, length) => {
+                format!("[{}; {}]", self.num(value, 0), self.num(length, 0))
+            }
+            Made::Copy(array) => self.names[*array].clone(),
         }
     }
 
@@ -958,6 +1056,17 @@ impl Writer<'_> {
                 Stmt::Leave => {
                     let _ = writeln!(out, "{pad}return");
                 }
+                Stmt::List(v, mutable, made) => {
+                    let kw = if *mutable { "let mut" } else { "let" };
+                    let _ = writeln!(out, "{pad}{kw} {} = {}", self.names[*v], self.made(made));
+                }
+                Stmt::Relist(v, made) => {
+                    let _ = writeln!(out, "{pad}{} = {}", self.names[*v], self.made(made));
+                }
+                Stmt::Write(v, i, e) => {
+                    let (i, e) = (self.num(i, 0), self.num(e, 0));
+                    let _ = writeln!(out, "{pad}{}[{i}] = {e}", self.names[*v]);
+                }
             }
         }
     }
@@ -1029,7 +1138,10 @@ fn plain_names(f: &Function) -> Vec<String> {
 
 /// Names the generated Rust uses, or that Rust already gives a meaning. The length companion
 /// `<array>_len` is added per function, because it depends on what the array is called.
-const HOSTILE: [&str; 31] = [
+const HOSTILE: [&str; 34] = [
+    "MlList",
+    "HeapAlloc",
+    "T",
     "out_value",
     "result",
     // What the capacity check and the element write are made of.
@@ -1079,7 +1191,12 @@ fn hostile_names(rng: &mut Rng, f: &Function) -> Vec<String> {
             continue;
         }
         if v >= OUT && rng.below(4) == 0 {
-            let companion = format!("{}_len", names[XS + rng.below(2)]);
+            // A list has none, so there the name must simply work.
+            let array = match f.lists.as_slice() {
+                [_, ..] if rng.below(2) == 0 => *rng.pick(&f.lists),
+                _ => XS + rng.below(2),
+            };
+            let companion = format!("{}_len", names[array]);
             if !names.contains(&companion) {
                 names[v] = companion;
             }
@@ -1145,8 +1262,10 @@ struct Eval<'a> {
     /// Exact values. i128 so the model never rounds or wraps before the module's i64 does.
     vars: Vec<i128>,
     helpers: &'a [Helper],
-    /// The running body's own `xs` and `ys`: a caller may exchange them.
-    arrays: [&'a [i32]; 2],
+    /// The running body's own `xs` and `ys`, which its caller chose.
+    arrays: [Vec<i32>; 2],
+    /// By the number of the variable.
+    lists: Vec<Vec<i32>>,
     /// The host's capacity.
     cap: i32,
     outs: [i32; OUTS],
@@ -1169,7 +1288,8 @@ fn expected(f: &Function, args: &Args) -> (Expected, bool) {
         fallible: f.returns != Returns::Plain,
         vars: vec![0; f.vars],
         helpers: &f.helpers,
-        arrays: [&args.xs, &args.ys],
+        arrays: [args.xs.clone(), args.ys.clone()],
+        lists: vec![Vec::new(); f.vars],
         cap: args.cap,
         outs: [CANARY; OUTS],
         needed: None,
@@ -1258,11 +1378,10 @@ impl Eval<'_> {
     /// without `!` is checked where its caller has one (SPEC-helper-check-propagation).
     fn call(&mut self, c: &Call2) -> Step<Vec<i32>> {
         let (a, b) = (self.narrow(&c.a)?, self.narrow(&c.b)?);
-        let (vars, arrays) = ([self.vars[A], self.vars[B]], self.arrays);
+        let vars = [self.vars[A], self.vars[B]];
         (self.vars[A], self.vars[B]) = (i128::from(a), i128::from(b));
-        if c.exchanged {
-            self.arrays.swap(0, 1);
-        }
+        let passed = c.arrays.map(|array| self.array(array).to_vec());
+        let arrays = std::mem::replace(&mut self.arrays, passed);
         let helpers = self.helpers;
         let helper = &helpers[c.helper];
         let results = self.block(&helper.body)?;
@@ -1320,6 +1439,17 @@ impl Eval<'_> {
         Ok(())
     }
 
+    /// The value once, then the length once; a length below zero is an empty list.
+    fn made(&mut self, m: &Made) -> Step<Vec<i32>> {
+        Ok(match m {
+            Made::Fill(value, length) => {
+                let value = self.narrow(value)?;
+                vec![value; self.narrow(length)?.max(0) as usize]
+            }
+            Made::Copy(array) => self.array(*array).to_vec(),
+        })
+    }
+
     /// The results, once a `return` ran.
     fn block(&mut self, body: &[Stmt]) -> Step<Option<Vec<i32>>> {
         for s in body {
@@ -1363,6 +1493,19 @@ impl Eval<'_> {
                     None
                 }
                 Stmt::Leave => Some(Vec::new()),
+                Stmt::List(v, _, made) | Stmt::Relist(v, made) => {
+                    self.lists[*v] = self.made(made)?;
+                    None
+                }
+                Stmt::Write(v, index, e) => {
+                    let index = self.narrow(index)?;
+                    let at = usize::try_from(index).unwrap_or(usize::MAX);
+                    if at >= self.lists[*v].len() {
+                        return Err(OUT_OF_RANGE);
+                    }
+                    self.lists[*v][at] = self.narrow(e)?;
+                    None
+                }
                 Stmt::Receive(names, call) => {
                     let results = self.call(call)?;
                     assert_eq!(names.len(), results.len());
@@ -1474,7 +1617,10 @@ impl Eval<'_> {
     }
 
     fn array(&self, array: usize) -> &[i32] {
-        self.arrays[array - XS]
+        match array {
+            XS | YS => &self.arrays[array - XS],
+            list => &self.lists[list],
+        }
     }
 
     fn cond(&mut self, c: &Cond) -> Step<bool> {
@@ -1920,6 +2066,25 @@ fn explore(seed: u64) {
     assert!(
         shapes.iter().all(|n| *n > 0) && falls_off,
         "a shape is missing: {shapes:?}, a body that just ends: {falls_off}"
+    );
+    // And with a list. Every plain name of a local starts with `v`.
+    let shapes = [
+        lines(|l| l.starts_with("let mut v") && l.contains("= [")),
+        lines(|l| l.starts_with("let v") && l.contains("= [")),
+        lines(|l| l.starts_with("let ") && (l.ends_with("= xs") || l.ends_with("= ys"))),
+        lines(|l| l.starts_with('v') && l.contains(" = [")),
+        lines(|l| l.starts_with('v') && (l.ends_with("= xs") || l.ends_with("= ys"))),
+        lines(|l| l.starts_with('v') && l.contains("] = ")),
+        lines(|l| l.contains("len(v")),
+        lines(|l| l.starts_with("let (") && !l.contains("s, ")),
+    ];
+    println!(
+        "  seed {seed:#x}, lists: made, made for good, copied, replaced, by a copy, written \
+         into, measured, passed: {shapes:?}"
+    );
+    assert!(
+        shapes.iter().all(|n| *n > 0),
+        "a shape is missing: {shapes:?}"
     );
     let tally = compare(&functions, &plain, &calls, &dir, seed);
     println!("  seed {seed:#x}, plain names: {tally:?}");

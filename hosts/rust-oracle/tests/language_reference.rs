@@ -38,16 +38,16 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
-/// The complete modules the section shows: an array return, checks, several results, and text
-/// functions.
-fn examples() -> [String; 4] {
+/// The complete modules the section shows: an array return, lists, checks, several results, and
+/// text functions.
+fn examples() -> [String; 5] {
     let section = section();
     let blocks: Vec<String> = section
         .split("```mls\n")
         .skip(1)
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
-    blocks.try_into().expect("four ```mls blocks")
+    blocks.try_into().expect("five ```mls blocks")
 }
 
 /// The document's one complete array-returning function answers what its own rules say.
@@ -67,10 +67,90 @@ fn the_documented_array_example_compiles_and_answers() {
     assert_eq!(st, 1, "a window longer than the list is the declared error");
 }
 
+/// The module with lists, and what the bullets under it say.
+#[test]
+fn the_documented_lists_compile_and_answer() {
+    let example = &examples()[1];
+    let (_out, m) = load("langref_lists", example);
+    type Left = unsafe extern "C" fn(
+        *const i32,
+        i32,
+        *const i32,
+        i32,
+        *const i32,
+        i32,
+        *mut i32,
+        i32,
+        *mut i32,
+    ) -> i32;
+    let left: Left = unsafe { std::mem::transmute(m.symbol(b"mlx_left_after\0").unwrap()) };
+    let left_after = |items: &[i32], wanted: &[i32]| {
+        let stock = [5, 1, 2];
+        let (mut buf, mut needed) = ([-1; 4], -1);
+        let status = unsafe {
+            left(
+                stock.as_ptr(),
+                3,
+                items.as_ptr(),
+                items.len() as i32,
+                wanted.as_ptr(),
+                wanted.len() as i32,
+                buf.as_mut_ptr(),
+                4,
+                &mut needed,
+            )
+        };
+        assert_eq!(stock, [5, 1, 2], "the host's array is only read");
+        (status, needed, buf)
+    };
+    assert_eq!(left_after(&[0, 2, 0], &[2, 2, 3]), (0, 3, [0, 1, 0, -1]));
+    assert_eq!(left_after(&[1, 1], &[1, 1]), (2, -1, [-1; 4]));
+    assert_eq!(left_after(&[3], &[1]).0, 1);
+
+    type Kinds = unsafe extern "C" fn(*const i32, i32, i32, *mut i32) -> i32;
+    let kinds: Kinds = unsafe { std::mem::transmute(m.symbol(b"mlx_different_items\0").unwrap()) };
+    let different = |items: &[i32], n: i32| {
+        let mut v = -7;
+        let status = unsafe { kinds(items.as_ptr(), items.len() as i32, n, &mut v) };
+        (status, v)
+    };
+    assert_eq!(different(&[2, 0, 2, 2], 3), (0, 2));
+    assert_eq!(
+        different(&[], -1),
+        (0, 0),
+        "a negative length is an empty list"
+    );
+    assert_eq!(different(&[0], -1), (1, -7));
+
+    let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
+    for allowed in [
+        "export fn f(xs: [i32]) -> i32! { let mut ys = xs ys[0] = 1 ys = xs return ys[0] }",
+        "fn check(n: i32)! { let xs = [1.5; n] if xs[0] > 1.0 { return } }",
+        "fn first(xs: [i32]) -> i32! { return xs[0] }\n\
+         export fn f(n: i32) -> i32! { let xs = [n; 1] return try first(xs) }",
+    ] {
+        with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        "export fn f(n: i32) -> i32! { let xs = [1, 2, 3] return n }",
+        "export fn f(n: i32) -> i32! { return len([0; n]) }",
+        "export fn f(n: i32) -> i32! { let xs = [0; n] xs[0] = 1 return n }",
+        "export fn f(xs: [i32]) -> i32! { xs[0] = 1 return 0 }",
+        "export fn f(n: i32) -> i32 { let xs = [0; n] return n }",
+        "export fn f(xs: [i32]) -> i32 { let ys = xs return 0 }",
+        "export fn f(n: i32) -> [i32]! { let xs = [0; n] return xs }",
+    ] {
+        assert!(
+            with(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
+}
+
 /// The module with functions that only check, and what the bullets under it say.
 #[test]
 fn the_documented_checks_compile_and_answer() {
-    let example = &examples()[1];
+    let example = &examples()[2];
     let (_out, m) = load("langref_checks", example);
     let total = |price: i32, qty: i32, coupon: &core::ffi::CStr| {
         let f: unsafe extern "C" fn(i32, i32, *const core::ffi::c_char, *mut i32) -> i32 =
@@ -116,7 +196,7 @@ fn the_documented_checks_compile_and_answer() {
 /// The module with several results, and what the bullets under it say.
 #[test]
 fn the_documented_several_results_compile_and_answer() {
-    let example = &examples()[2];
+    let example = &examples()[3];
     let (_out, m) = load("langref_several", example);
     let call = |name: &str, prices: &[i32], island: bool| {
         let f: unsafe extern "C" fn(*const i32, i32, bool, *mut i32) -> i32 =
@@ -172,7 +252,7 @@ fn the_documented_several_results_compile_and_answer() {
 /// twice is counted in `compiler/tests/text_functions.rs`.
 #[test]
 fn the_documented_text_functions_compile_and_answer() {
-    let example = &examples()[3];
+    let example = &examples()[4];
     let more = "\nfn big(n: i32) -> string { return (n * 2) as string }\n\
                 export fn doubled(n: i32, m: i32) -> string! { return \"#\" + big(n) }\n";
     let (_out, m) = load("langref_text", &format!("{example}{more}"));

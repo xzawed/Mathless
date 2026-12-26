@@ -35,6 +35,10 @@ pub const ML_ST_INDEX_OUT_OF_RANGE: i32 = -2;
 /// (DP-O3).
 pub const ML_ST_OVERFLOW: i32 = -3;
 
+/// There was no memory for a list (SPEC-module-lists DP-AC8). Not `-1`: that one asks the host for
+/// a larger buffer, and a host that answered this with one would call again forever.
+pub const ML_ST_OUT_OF_MEMORY: i32 = -4;
+
 /// Longest module name the compiler accepts, in ASCII characters.
 ///
 /// The module name is not just a file stem: it becomes the crate name, the C header guard,

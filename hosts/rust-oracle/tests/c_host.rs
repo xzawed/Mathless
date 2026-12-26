@@ -423,11 +423,13 @@ export fn boxes_checked(qty: i32, per_box: i32) -> i32! {
              _Static_assert(ML_ST_INSUFFICIENT_BUFFER == ({}), \"ML_ST_INSUFFICIENT_BUFFER\");\n\
              _Static_assert(ML_ST_INDEX_OUT_OF_RANGE == ({}), \"ML_ST_INDEX_OUT_OF_RANGE\");\n\
              _Static_assert(ML_ST_OVERFLOW == ({}), \"ML_ST_OVERFLOW\");\n\
+             _Static_assert(ML_ST_OUT_OF_MEMORY == ({}), \"ML_ST_OUT_OF_MEMORY\");\n\
              #include \"receipt.h\"\n#include \"basket.h\"\n\
              int ml_abi_probe(void) {{ return ML_ST_OK; }}\n",
             mlc::abi::ML_ST_INSUFFICIENT_BUFFER,
             mlc::abi::ML_ST_INDEX_OUT_OF_RANGE,
             mlc::abi::ML_ST_OVERFLOW,
+            mlc::abi::ML_ST_OUT_OF_MEMORY,
         ),
     )
     .expect("write ml_abi probe");

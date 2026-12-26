@@ -167,7 +167,7 @@ fn the_hand_written_abi_header_declares_every_reserved_symbol_the_compiler_emits
 ///
 /// Why: both sides are `#ifndef`-guarded, so a mismatch is silent — the first one seen wins.
 /// Only `-1` was compared, and `-2` and `-3` shipped missing from that file. The list is
-/// derived from `abi.rs`, so a fourth code fails here until both sides define it. (#354)
+/// derived from `abi.rs`, so a new code fails here until both sides define it. (#354)
 #[test]
 fn the_hand_written_abi_header_defines_every_reserved_negative_status() {
     let codes: Vec<(String, i32)> = read("compiler/src/abi.rs")
@@ -193,7 +193,7 @@ fn the_hand_written_abi_header_defines_every_reserved_negative_status() {
     // The emitted artifact is what is read, not the source that writes it (section 7).
     let ir = mlc::compile_to_ir(
         "export fn text(s: string) -> string! { return s }\n\
-         export fn pick(xs: [i32], i: i32) -> i32! { return xs[i] + 1 }\n",
+         export fn pick(xs: [i32], i: i32) -> i32! { let ys = xs return ys[i] + 1 }\n",
     )
     .expect("the probe module must compile");
     let emitted = strip_c_comments(&mlc::header::emit_c_header(&ir, "probe"));

@@ -74,8 +74,8 @@ fn writing_through_an_index_is_rejected() {
     );
 }
 
-/// §2.1: parameter position only. Each of these asks where the elements live, and the module
-/// has no allocator — the same answer `string` gives for locals.
+/// The places an array still has none in. (A list is one that a function makes for itself:
+/// `module_lists.rs`.)
 #[test]
 fn arrays_outside_a_parameter_are_rejected() {
     for src in [
@@ -87,20 +87,19 @@ fn arrays_outside_a_parameter_are_rejected() {
     }
 }
 
-/// §2.1 again, for the spelling the test above missed: BINDING a parameter to a local. It
-/// type-checked, and the local had the pointer but no `_len` companion, so indexing it, `len`
-/// and passing it on all failed in the generated crate (E0425, found by Grok on 2026-09-26).
+/// Binding a parameter to a local COPIES it (SPEC-module-lists DP-AC2), and the memory for the
+/// copy may not be there. It once type-checked as a second name for the same array, whose length
+/// was missing, and failed in the generated crate (E0425, 2026-09-26).
 #[test]
-fn binding_an_array_parameter_to_a_local_is_rejected() {
+fn binding_an_array_parameter_to_a_local_copies_it() {
     for src in [
         "export fn f(xs: [i32]) -> i32 { let ys = xs  return len(ys) }",
-        "export fn f(xs: [f64]) -> f64! { let mut ys = xs  return ys[0] }",
+        "export fn f(xs: [i32]) -> i32 { let mut ys = xs  return 0 }",
     ] {
         let e = compile_to_ir(src).expect_err(src).to_string();
-        assert!(
-            e.contains("local 'ys' would be an array"),
-            "{src} must be refused as an array local: {e}"
-        );
+        assert!(e.contains("makes the list 'ys'"), "{src}: {e}");
+        let marked = src.replace("-> i32 {", "-> i32! {");
+        assert!(compile_to_ir(&marked).is_ok(), "{marked}");
     }
 }
 

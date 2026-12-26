@@ -52,6 +52,8 @@ pub enum Token {
     RBrace,
     Comma,
     Colon,
+    /// `;` — between the value and the length of a new list, and nowhere else.
+    Semicolon,
     /// `[` / `]` — an array type (`[i32]`) or an index (`xs[i]`), SPEC-array-input.
     LBracket,
     RBracket,
@@ -113,6 +115,7 @@ impl Token {
             Token::RBrace => "}",
             Token::Comma => ",",
             Token::Colon => ":",
+            Token::Semicolon => ";",
             Token::LBracket => "[",
             Token::RBracket => "]",
             Token::Assign => "=",
@@ -285,6 +288,7 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
             '}' => Some(Token::RBrace),
             ',' => Some(Token::Comma),
             ':' => Some(Token::Colon),
+            ';' => Some(Token::Semicolon),
             '=' => Some(Token::Assign),
             '!' => Some(Token::Bang),
             '+' => Some(Token::Plus),

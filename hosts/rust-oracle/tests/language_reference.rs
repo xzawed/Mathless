@@ -344,11 +344,13 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
     let plain = price("이름이나 리터럴 조각이 ");
     let cast = price("`이름 as string` 조각이 ");
     let level = price("감싼 `if` 한 겹이 ");
+    let own = "fn told(n: i32) -> string { return n as string }\n\
+               fn part(a: i32, b: i32) -> string! { return byte_slice(\"abc\", a, b) }\n";
     let nested = |ifs: usize, e: &str| {
         let open = "if n > 0 { ".repeat(ifs);
         let close = "} ".repeat(ifs);
         let last = if ifs > 0 { "return \"z\" " } else { "" };
-        format!("export fn f(n: i32) -> string! {{ {open}return {e} {close}{last}}}")
+        format!("{own}export fn f(n: i32) -> string! {{ {open}return {e} {close}{last}}}")
     };
     for ifs in 0..4 {
         for (piece, each) in [("\"a\"", plain), ("n as string", cast)] {
@@ -361,8 +363,9 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
         ok(&nested(ifs, &mixed(rest / plain)));
         refused(&nested(ifs, &mixed(rest / plain + 1)));
     }
-    // A built-in call is a plain piece, and its argument is paid for once in the whole chain.
-    // Two authors asked for this when they first used `grouped` (2026-12-25).
+    // A call is a plain piece, and its argument is paid for once in the whole chain. Two authors
+    // asked for this when they first used `grouped` (2026-12-25), and one asked again, three
+    // times, about functions of its own (2026-12-26).
     let call = price("부르는 조각도 ");
     let name = price("한 번 더 든다: 이름이면 ");
     let converted = price("칸, `n as f64`면 ");
@@ -372,6 +375,8 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
             ("fixed(1.5, 1)", name),
             ("byte_slice(\"ab\", 0, 1)", name),
             ("grouped(n as f64, 0)", converted),
+            ("told(n)", name),
+            ("try part(n, n)", name),
         ] {
             let most = (budget - ifs * level - argument) / call;
             ok(&nested(ifs, &joined(piece, most)));

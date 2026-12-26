@@ -208,6 +208,7 @@ fn slow(n: i32) -> i32 { let mut i = 0 while i < n { i = i + 1 } return i }
 fn quick(n: i32) -> i32 { return max(n, 2) }
 
 export fn doubled(a: i32, b: i32, xs: [i32]) -> i32! { return min(a * 2, b) }
+export fn on_the_right(a: i32, b: i32, xs: [i32]) -> i32! { return min(b, a * 2) }
 export fn above(a: i32, b: i32, xs: [i32]) -> i32! { return max(a * b, a - b) / 4 }
 export fn difference(a: i32, b: i32, xs: [i32]) -> i32! {
   return max(a * 3, b) - min(a * 3, b)
@@ -226,8 +227,11 @@ export fn by_loop(a: i32, b: i32, xs: [i32]) -> i32! { return min(a * 2, slow(b)
 export fn wait_inside(a: i32, b: i32, xs: [i32]) -> i32! { return min(a * b, xs[2]) }
 export fn wait_outside(a: i32, b: i32, xs: [i32]) -> i32! { return a * b + max(xs[2], 0) }
 export fn wait_for_max(a: i32, b: i32, xs: [i32]) -> i32! { return max(a * b, 0) + xs[2] }
+export fn wait_on_its_right(a: i32, b: i32, xs: [i32]) -> i32! { return max(0, a * b) + xs[2] }
 // What `min` gives is inside i32, so nothing is left to wait: the read answers.
 export fn settled(a: i32, b: i32, xs: [i32]) -> i32! { return min(a * b, 9) + xs[2] }
+// The loop ends the tree, so each argument is checked where it stands, the left one first.
+export fn left_first(a: i32, b: i32, xs: [i32]) -> i32! { return min(xs[2], a * slow(b)) }
 export fn read_first(a: i32, b: i32, xs: [i32]) -> i32! { return min(xs[2], a * b) }
 "#;
 
@@ -247,6 +251,7 @@ fn arithmetic_around_them_is_exact() {
             let two = (-x).max(if b > a { y * 2 } else { y });
             for (name, want) in [
                 ("doubled", narrow((x * 2).min(y))),
+                ("on_the_right", narrow((x * 2).min(y))),
                 ("above", narrow((x * y).max(x - y) / 4)),
                 ("difference", narrow((x * 3).max(y) - (x * 3).min(y))),
                 ("compared", Ok(((x * 4).max(y) > (y * 4).min(x)) as i32)),
@@ -272,6 +277,7 @@ fn a_waiting_overflow_is_reported_before_a_read_out_of_range() {
         ("wait_inside", Ok(6), Ok(9)),
         ("wait_outside", Ok(15), Err(OVER)),
         ("wait_for_max", Ok(15), Err(OVER)),
+        ("wait_on_its_right", Ok(15), Err(OVER)),
     ] {
         assert_eq!(three(&m, name, 2, 3, nine), small, "{name}");
         assert_eq!(three(&m, name, big, big, nine), large, "{name}");
@@ -281,6 +287,9 @@ fn a_waiting_overflow_is_reported_before_a_read_out_of_range() {
     assert_eq!(three(&m, "settled", big, big, nine), Ok(18));
     assert_eq!(three(&m, "settled", big, big, &[]), Err(RANGE));
     assert_eq!(three(&m, "read_first", big, big, &[]), Err(RANGE));
+    assert_eq!(three(&m, "left_first", 1 << 30, 3, &[]), Err(RANGE));
+    assert_eq!(three(&m, "left_first", 1 << 30, 3, nine), Err(OVER));
+    assert_eq!(three(&m, "left_first", 2, 3, nine), Ok(6));
 }
 
 // ---- D, H. where they stand, and what stands in them ----

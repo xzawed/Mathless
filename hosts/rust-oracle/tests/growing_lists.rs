@@ -1,4 +1,4 @@
-//! `push(xs, v)` — the VALUES, the order and the statuses, measured through a loaded module
+//! `push(xs, v)` and `xs[from..to]` — the VALUES, the order and the statuses, measured through a loaded module
 //! (`SPEC-growing-lists`).
 //!
 //! What the compiler refuses is in `compiler/tests/growing_lists.rs`, and the memory is measured
@@ -134,6 +134,72 @@ export fn by_turns(xs: [i32], a: i32, b: i32) -> [i32]! {
   for i in 0..len(odd) { push(even, odd[i]) }
   return even
 }
+
+// ---- A part, E: from a parameter and from a list, in each of its places ----
+fn cut(xs: [i32], a: i32, b: i32) -> [i32]! { return xs[a..b] }
+export fn part_of_given(xs: [i32], a: i32, b: i32) -> [i32]! { return xs[a..b] }
+export fn part_of_list(xs: [i32], a: i32, b: i32) -> [i32]! { let ys = xs return ys[a..b] }
+export fn part_by_let(xs: [i32], a: i32, b: i32) -> [i32]! { let ys = xs[a..b] return ys }
+export fn part_by_mut(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let zs = xs
+  let mut ys = zs[a..b]
+  for i in 0..len(ys) { ys[i] = ys[i] + 1 }
+  for i in 0..len(ys) {
+    if zs[a + i] != xs[a + i] || ys[i] != xs[a + i] + 1 { fail BAD }
+    ys[i] = ys[i] - 1
+  }
+  return ys
+}
+export fn part_by_assign(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let mut ys = [9; 3]
+  ys = xs[a..b]
+  return ys
+}
+export fn part_of_itself(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let mut ys = xs
+  ys = ys[a..b]
+  return ys
+}
+export fn part_received(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let ys = try cut(xs, a, b)
+  return ys
+}
+export fn part_grows(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let mut ys = xs[a..b]
+  let n = len(ys)
+  for i in 0..9 { push(ys, i) }
+  return ys[0..n]
+}
+export fn part_of_grown(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let mut ys = [0; 0]
+  for i in 0..len(xs) { push(ys, xs[i]) }
+  return ys[a..b]
+}
+export fn part_of_floats(xs: [i32], a: i32, b: i32) -> [f64]! {
+  let mut ys = [0.0; 0]
+  for i in 0..len(xs) { push(ys, xs[i] as f64 / 4.0) }
+  return ys[a..b]
+}
+export fn part_of_bools(xs: [i32], a: i32, b: i32) -> [bool]! {
+  let mut ys = [false; 0]
+  for i in 0..len(xs) { push(ys, xs[i] % 3 == 0) }
+  let zs = ys[a..b]
+  return zs
+}
+export fn tails(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let mut ys = xs
+  let mut firsts = [0; 0]
+  while len(ys) > 0 {
+    push(firsts, ys[0] + len(ys))
+    ys = ys[1..len(ys)]
+  }
+  return firsts
+}
+
+// ---- C: which end speaks first ----
+export fn start_first(xs: [i32], a: i32, b: i32) -> [i32]! { return xs[xs[a]..b + 2147483647] }
+export fn start_over(xs: [i32], a: i32, b: i32) -> [i32]! { return xs[a + 2147483647..xs[b]] }
+export fn end_over(xs: [i32], a: i32, b: i32) -> [i32]! { return xs[a..b + 2147483647] }
 "#;
 
 type F<T> = extern "C" fn(*const i32, i32, i32, i32, *mut T, i32, *mut i32) -> i32;
@@ -354,4 +420,121 @@ fn a_push_adds_no_import() {
         imports("push_with", "push(ys, 1)"),
         imports("push_without", "ys[0] = 1")
     );
+}
+
+/// Acceptance E: every pair of ends around every length, in every place, of both kinds of array.
+#[test]
+fn a_part_is_the_elements_from_one_end_up_to_the_other() {
+    let h = Host::new("part_ends");
+    let (mut found, mut refused) = (0, 0);
+    for len in [0i32, 1, 2, 7, 8, 9, 17] {
+        let xs: Vec<i32> = (0..len).map(|i| i * 10 - 30).collect();
+        let ends: Vec<i32> = (-2..=len + 2).chain([i32::MIN, i32::MAX]).collect();
+        for (&a, &b) in ends.iter().flat_map(|a| ends.iter().map(move |b| (a, b))) {
+            let want = if 0 <= a && a <= b && b <= len {
+                found += 1;
+                Ok(xs[a as usize..b as usize].to_vec())
+            } else {
+                refused += 1;
+                Err(OUT_OF_RANGE)
+            };
+            for name in [
+                "part_of_given",
+                "part_of_list",
+                "part_by_let",
+                "part_by_mut",
+                "part_by_assign",
+                "part_of_itself",
+                "part_received",
+                "part_grows",
+                "part_of_grown",
+            ] {
+                h.same(name, &xs, a, b, want.clone());
+            }
+            let floats = |v: Vec<i32>| v.iter().map(|x| f64::from(*x) / 4.0).collect::<Vec<_>>();
+            let bools = |v: Vec<i32>| v.iter().map(|x| u8::from(x % 3 == 0)).collect::<Vec<_>>();
+            assert_eq!(
+                h.ask("part_of_floats", &xs, a, b, -0.5),
+                want.clone().map(floats)
+            );
+            assert_eq!(h.ask("part_of_bools", &xs, a, b, 0xAAu8), want.map(bools));
+        }
+    }
+    println!("  parts: {found} given, {refused} out of range");
+    assert!(found > 200 && refused > 200);
+    // An empty array may come without an address.
+    let f = h.f::<i32>("part_of_given");
+    for (b, status) in [(0, 0), (1, OUT_OF_RANGE)] {
+        let (mut buf, mut needed) = ([-1; 1], -777);
+        let got = f(core::ptr::null(), 0, 0, b, buf.as_mut_ptr(), 1, &mut needed);
+        assert_eq!((got, buf), (status, [-1]));
+    }
+}
+
+/// A list that is cut and given its own name again, until nothing is left.
+#[test]
+fn a_list_may_become_a_part_of_itself() {
+    let h = Host::new("part_tails");
+    for n in lengths() {
+        let xs: Vec<i32> = (0..n).map(|i| i * 3).collect();
+        let want = (0..n).map(|i| i * 3 + (n - i)).collect();
+        h.same("tails", &xs, 0, 0, Ok(want));
+    }
+}
+
+/// Acceptance C for a part: the start, then the end, and the range only after both.
+#[test]
+fn the_start_of_a_part_comes_before_its_end() {
+    let h = Host::new("part_order");
+    let xs = [1, 0, 2];
+    for (name, a, b, want) in [
+        ("start_first", 3, 1, Err(OUT_OF_RANGE)),
+        ("start_first", 0, 1, Err(OVERFLOW)),
+        ("start_first", 0, -2147483645, Ok(vec![0])),
+        ("start_over", 1, 3, Err(OVERFLOW)),
+        ("start_over", -2147483647, 3, Err(OUT_OF_RANGE)),
+        ("start_over", -2147483647, 2, Ok(vec![1, 0])),
+        ("end_over", -5, 1, Err(OVERFLOW)),
+        ("end_over", -5, 0, Err(OUT_OF_RANGE)),
+    ] {
+        h.same(name, &xs, a, b, want);
+    }
+}
+
+/// Acceptance A: the module of the SPEC's §1, which is an example.
+#[test]
+fn the_route_example_answers() {
+    let out = common::TempOut::new("route");
+    let src = include_str!("../../../examples/route.mls");
+    let arts = emit_artifacts(src, "route", &out).unwrap_or_else(|e| panic!("{e}"));
+    let m = Module::load(arts.dll.to_str().unwrap()).expect("load the module");
+    let h = Host { m, _out: out };
+
+    let stations = [100, 180, 350, 420];
+    for (distance, reach, want) in [
+        (200, 200, Ok(vec![])),
+        (0, 0, Ok(vec![])),
+        (201, 200, Ok(vec![1])),
+        (500, 200, Ok(vec![1, 2])),
+        (600, 200, Ok(vec![1, 2, 3])),
+        (500, 90, Err(1)),
+        (621, 200, Err(1)),
+    ] {
+        h.same("stops", &stations, distance, reach, want);
+    }
+    h.same("stops", &[], 10, 9, Err(1));
+
+    // `best_items` takes one number, so `ask`, which passes two, is not for it.
+    let f: extern "C" fn(*const i32, i32, i32, *mut i32, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(h.m.symbol(b"mlx_best_items\0").unwrap()) };
+    let values = [3, 9, -2, 9, 0];
+    let order = [1, 3, 0, 4, 2];
+    for count in [i32::MIN, -1, 0, 1, 2, 4, 5, 6, i32::MAX] {
+        let want = &order[..count.clamp(0, 5) as usize];
+        let (mut buf, mut needed) = ([-1; 6], -777);
+        let status = f(values.as_ptr(), 5, count, buf.as_mut_ptr(), 6, &mut needed);
+        assert_eq!((status, needed as usize), (0, want.len()), "{count}");
+        assert_eq!(&buf[..want.len()], want, "{count}");
+        assert!(buf[want.len()..].iter().all(|v| *v == -1), "{count}");
+    }
 }

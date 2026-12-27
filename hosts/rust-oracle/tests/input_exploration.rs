@@ -3,13 +3,13 @@
 //!
 //! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
 //! writes 400 functions per seed — `let`, assignment, `if` and `else`, bounded `while`, `for`,
-//! `break`, `return`, `fail`, i32 arithmetic, `min` and `max`, an `if` that gives a value, `len`, `xs[i]`,
-//! conditions, `out` parameters, `result n`, `result[i] = e`, and
+//! `break`, `return`, `fail`, i32 arithmetic, `min` and `max`, an `if` that gives a value, `len`,
+//! `xs[i]`, conditions, `out` parameters, `result n`, `result[i] = e`, and
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
 //! helpers without a result, called by `try` as a statement, and lists of i32, made, copied,
-//! written into, made longer by `push`, replaced, passed on, and returned, to the host or to a caller in the module —
-//! builds them into one DLL, calls each 40 times, and compares everything the host can see
+//! written into, made longer by `push`, cut, replaced, passed on, and returned, to the host or to
+//! a caller in the module — builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
 //! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
 //! not promise is not compared. Nothing here uses the compiler's parser, AST or IR: a shared
@@ -140,7 +140,7 @@ enum Stmt {
     /// `return [try] helper(…)`, of several results or of a list.
     HandOn(Call2),
     /// `return xs`: a list, or one of the body's own arrays.
-    ReturnArray(usize),
+    ReturnArray(Made),
     /// `return piece + piece + …`.
     ReturnText(Vec<Piece>),
     /// `try helper(…)` alone.
@@ -163,6 +163,8 @@ enum Made {
     Fill(Num, Num),
     /// The elements of this array: a parameter or a list.
     Copy(usize),
+    /// `array[from..to]`
+    Part(usize, Num, Num),
     /// `try helper(…)`
     Given(Call2),
 }
@@ -503,8 +505,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A list, made or replaced, written into or made longer. Its length stays small, because the model and
-    /// the module both make it for real; it is below zero now and then.
+    /// A list, made or replaced, written into or made longer. Its length stays small, because the
+    /// model and the module both make it for real; it is below zero now and then.
     fn list(&mut self) -> Stmt {
         let mutable: Vec<usize> = self.lists.iter().filter(|l| l.1).map(|l| l.0).collect();
         if !mutable.is_empty() && !self.chance(3) {
@@ -531,11 +533,36 @@ impl<'a> Gen<'a> {
                 return Made::Given(call);
             }
         }
-        if self.chance(3) {
-            return Made::Copy(self.array());
+        if self.chance(2) {
+            return if self.chance(2) {
+                self.part()
+            } else {
+                Made::Copy(self.array())
+            };
         }
         let value = self.expr(2);
         Made::Fill(value, self.short())
+    }
+
+    /// A part of an array: in range always, or mostly, or as it falls. Two literals never run
+    /// backwards, which would not compile.
+    fn part(&mut self) -> Made {
+        let array = self.array();
+        let len = Box::new(Num::Len(array));
+        let (from, to) = match self.rng.below(4) {
+            0 => {
+                let most = Num::Bound(false, Box::new(self.expr(2)), len);
+                let to = Num::Bound(true, Box::new(Num::Lit(0)), Box::new(most));
+                (Num::Lit(0), to)
+            }
+            1 => (Num::Lit(1), *len),
+            2 => (self.index(2), *len),
+            _ => {
+                let (from, more) = (self.rng.below(3), self.rng.below(3));
+                (Num::Lit(from as i32), Num::Lit((from + more) as i32))
+            }
+        };
+        Made::Part(array, from, to)
     }
 
     /// The length of a list.
@@ -607,7 +634,12 @@ impl<'a> Gen<'a> {
                     return Stmt::HandOn(call);
                 }
             }
-            return Stmt::ReturnArray(self.array());
+            let part = self.chance(3);
+            return Stmt::ReturnArray(if part {
+                self.part()
+            } else {
+                Made::Copy(self.array())
+            });
         }
         if self.results == 0 {
             return Stmt::Return(self.expr(depth));
@@ -787,7 +819,7 @@ impl<'a> Gen<'a> {
                     // The body may make this very list longer. A `for` has asked by then, and a
                     // `while` asks again; the 6 ends both.
                     let (list, mutable) = *self.rng.pick(&self.lists);
-                    grown = (mutable && self.chance(2)).then_some(list);
+                    grown = mutable.then_some(list);
                     let len = Box::new(Num::Len(list));
                     Num::Bound(false, len, Box::new(Num::Lit(6)))
                 } else if self.chance(2) {
@@ -1184,6 +1216,10 @@ impl Writer<'_> {
                 format!("[{}; {}]", self.num(value, 0), self.num(length, 0))
             }
             Made::Copy(array) => self.names[*array].clone(),
+            Made::Part(array, from, to) => {
+                let (from, to) = (self.num(from, 0), self.num(to, 0));
+                format!("{}[{from}..{to}]", self.names[*array])
+            }
             Made::Given(call) => self.call(call),
         }
     }
@@ -1261,8 +1297,8 @@ impl Writer<'_> {
                 Stmt::HandOn(call) => {
                     let _ = writeln!(out, "{pad}return {}", self.call(call));
                 }
-                Stmt::ReturnArray(array) => {
-                    let _ = writeln!(out, "{pad}return {}", self.names[*array]);
+                Stmt::ReturnArray(made) => {
+                    let _ = writeln!(out, "{pad}return {}", self.made(made));
                 }
                 Stmt::ReturnText(pieces) => {
                     let each: Vec<String> = pieces.iter().map(|p| self.piece(p)).collect();
@@ -1709,6 +1745,14 @@ impl Eval<'_> {
                 vec![value; self.narrow(length)?.max(0) as usize]
             }
             Made::Copy(array) => self.array(*array).to_vec(),
+            Made::Part(array, from, to) => {
+                let (from, to) = (self.narrow(from)?, self.narrow(to)?);
+                let len = self.array(*array).len() as i32;
+                if from < 0 || to < from || to > len {
+                    return Err(OUT_OF_RANGE);
+                }
+                self.array(*array)[from as usize..to as usize].to_vec()
+            }
             Made::Given(call) => self.call(call)?,
         })
     }
@@ -1763,7 +1807,7 @@ impl Eval<'_> {
                     Some(each.collect::<Step<Vec<i32>>>()?)
                 }
                 Stmt::HandOn(call) => Some(self.call(call)?),
-                Stmt::ReturnArray(array) => Some(self.array(*array).to_vec()),
+                Stmt::ReturnArray(made) => Some(self.made(made)?),
                 Stmt::ReturnText(pieces) => {
                     for p in pieces {
                         self.piece(p)?;
@@ -2384,11 +2428,14 @@ fn explore(seed: u64) {
         lines(|l| l.starts_with("push(v") && l.contains(", len(v")),
         grown_while_counted(&functions, false),
         grown_while_counted(&functions, true),
+        lines(|l| l.starts_with("let") && l.contains("..")),
+        lines(|l| l.starts_with('v') && l.contains("..")),
+        lines(|l| l.starts_with("return") && l.contains("..")),
     ];
     println!(
         "  seed {seed:#x}, lists: made, made for good, copied, replaced, by a copy, written \
          into, measured, passed, made longer, by a length, by the `while` it bounds, by the \
-         `for`: {shapes:?}"
+         `for`, a part declared, assigned, returned: {shapes:?}"
     );
     assert!(
         shapes.iter().all(|n| *n > 0),

@@ -170,15 +170,16 @@ pub enum IrStmt {
     /// `<name> = <value>` — reassign a mutable local (already checked in scope, mutable,
     /// and type-compatible by the typechecker).
     Assign { name: String, value: IrExpr },
-    /// `let [mut] <name> = …` or `<name> = …`, where the name is of a list (SPEC-module-lists).
+    /// `let [mut] <name> = …` or `<name> = …`, where the name is of a list (SPEC-module-lists),
+    /// or `return` of one that never had a name (SPEC-growing-lists §2.2).
     ///
     /// Always a NEW list: whatever is written into it afterwards shows nowhere else. A backend
     /// owes four things. The parts of [`IrListFrom`] are evaluated once, in order. A length below
     /// zero is an empty list. No memory is [`crate::abi::ML_ST_OUT_OF_MEMORY`], and not a crash.
     /// And the memory goes back when the block that declared the name ends — by any way out,
-    /// a failure included — or when the name is given another list, once that one is made.
+    /// a failure included — or when the name is given another list, once that one is made. One
+    /// that is returned is the caller's.
     NewList {
-        name: String,
         to: IrListTo,
         elem: IrArrayElem,
         from: IrListFrom,
@@ -233,11 +234,12 @@ pub enum IrStmt {
     },
 }
 
-/// Whether an [`IrStmt::NewList`] declares its name or gives it another list.
+/// Where an [`IrStmt::NewList`] puts the list. Assigning gives a name another one.
 #[derive(Debug, PartialEq)]
 pub enum IrListTo {
-    Let { mutable: bool },
-    Assign,
+    Let { name: String, mutable: bool },
+    Assign(String),
+    Return,
 }
 
 /// What an [`IrStmt::NewList`] holds at first.
@@ -247,6 +249,14 @@ pub enum IrListFrom {
     Fill { value: IrExpr, length: IrExpr },
     /// The elements of the array with this name, a parameter or a list.
     Copy(String),
+    /// `<array>[<from>..<to>]`: those from `from` up to, but not including, `to`. Both ends are
+    /// computed, and then `0 <= from <= to <= len` is judged, before any memory is asked for: a
+    /// part that is out of range is [`crate::abi::ML_ST_INDEX_OUT_OF_RANGE`] however large.
+    Part {
+        array: String,
+        from: IrExpr,
+        to: IrExpr,
+    },
 }
 
 impl IrListFrom {
@@ -254,6 +264,7 @@ impl IrListFrom {
     pub fn exprs(&self) -> impl Iterator<Item = &IrExpr> {
         match self {
             IrListFrom::Fill { value, length } => vec![value, length],
+            IrListFrom::Part { from, to, .. } => vec![from, to],
             IrListFrom::Copy(_) => vec![],
         }
         .into_iter()
@@ -287,6 +298,10 @@ impl IrStmt {
             IrStmt::Return(_) | IrStmt::ReturnMany(_) | IrStmt::ReturnNothing | IrStmt::Fail(_) => {
                 true
             }
+            IrStmt::NewList { to, .. } => match to {
+                IrListTo::Return => true,
+                IrListTo::Let { .. } | IrListTo::Assign(_) => false,
+            },
             IrStmt::CallMany { dest, .. } => match dest {
                 IrManyDest::Return => true,
                 IrManyDest::Let(_) => false,
@@ -316,7 +331,6 @@ impl IrStmt {
             | IrStmt::For { .. }
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
-            | IrStmt::NewList { .. }
             | IrStmt::SetElem { .. }
             | IrStmt::AssignOut { .. }
             | IrStmt::Push { .. } => false,
@@ -525,7 +539,11 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         }
         // The write can be out of range like a read, whatever its index is.
         IrStmt::SetElem { name, .. } => Some(name.clone()),
-        IrStmt::NewList { from, .. } => from.exprs().find_map(first_index_in),
+        // A part can be out of range like an element, whatever its ends are.
+        IrStmt::NewList { from, .. } => match from {
+            IrListFrom::Part { array, .. } => Some(array.clone()),
+            IrListFrom::Fill { .. } | IrListFrom::Copy(_) => from.exprs().find_map(first_index_in),
+        },
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
@@ -583,9 +601,9 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
     let mut out = Vec::new();
     for s in body {
         match s {
-            IrStmt::NewList { name, to, .. } => match to {
-                IrListTo::Let { .. } => out.push(name.as_str()),
-                IrListTo::Assign => {}
+            IrStmt::NewList { to, .. } => match to {
+                IrListTo::Let { name, .. } => out.push(name.as_str()),
+                IrListTo::Assign(_) | IrListTo::Return => {}
             },
             // A list that a function gave. Whatever else is received is no array.
             IrStmt::TryCall { dest, ty, .. } => match dest {
@@ -888,7 +906,9 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         // example, and the binding gate missed it for as long as the gate asked about indexing
         // an INPUT array.
         IrStmt::ResultSet { .. } | IrStmt::SetElem { .. } => true,
-        IrStmt::NewList { from, .. } => from.exprs().any(in_expr),
+        IrStmt::NewList { from, .. } => {
+            matches!(from, IrListFrom::Part { .. }) || from.exprs().any(in_expr)
+        }
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
@@ -1614,8 +1634,15 @@ mod tests {
                 body: vec![IrStmt::Return(expr())],
             },
             IrStmt::NewList {
-                name: "xs".into(),
-                to: IrListTo::Assign,
+                to: IrListTo::Assign("xs".into()),
+                elem: IrArrayElem::I32,
+                from: IrListFrom::Copy("ys".into()),
+            },
+            IrStmt::NewList {
+                to: IrListTo::Let {
+                    name: "xs".into(),
+                    mutable: false,
+                },
                 elem: IrArrayElem::I32,
                 from: IrListFrom::Copy("ys".into()),
             },

@@ -72,6 +72,7 @@
 #include "picking.h"
 #include "parking.h"
 #include "settlement.h"
+#include "route.h"
 #include "order.h"
 /* Included for the header alone (N1): these are exercised by the Rust oracle, but
  * until now no C compiler had read the headers that ship beside them. `shapes.h` is the
@@ -196,6 +197,10 @@ typedef int32_t (*longest_full_fn)(const int32_t *, int32_t, int32_t, int32_t *)
 /* settlement.mls: loops that end on a `break` (SPEC-break). */
 typedef int32_t (*settle_fn)(const int32_t *, int32_t, int32_t *, int32_t, int32_t *);
 typedef int32_t (*covered_fn)(const int32_t *, int32_t, int32_t, int32_t *);
+/* route.mls: a list that grew, and a part of one (SPEC-growing-lists). */
+typedef int32_t (*stops_fn)(const int32_t *, int32_t, int32_t, int32_t, int32_t *, int32_t,
+                            int32_t *);
+typedef int32_t (*best_items_fn)(const int32_t *, int32_t, int32_t, int32_t *, int32_t, int32_t *);
 /* shapes.mls: the nine export shapes a wrong adapter reproduces without complaint. Their
    header was included here from N1 onward and none of them was ever CALLED by a C host - the
    values lived only behind hand-written transmutes in the Rust oracle, which is the emitter's
@@ -1405,6 +1410,47 @@ int main(int argc, char **argv) {
         }
     }
     FreeLibrary(se);
+
+    /* --- route.dll: a list that grew, and a part of one (SPEC-growing-lists) --- */
+    HMODULE route = load(dir, "route.dll", expected_abi, ML_ROUTE_IFACE_HASH);
+    if (route == NULL) {
+        return 1;
+    }
+    {
+        stops_fn stops = (stops_fn)sym(route, "mlx_stops");
+        best_items_fn best_items = (best_items_fn)sym(route, "mlx_best_items");
+        if (stops && best_items) {
+            const int32_t stations[4] = {100, 180, 350, 420};
+            const int32_t at[2] = {1, 2};
+            int32_t buf[4] = {-1, -1, -1, -1};
+            int32_t need = -7;
+            check(stops(stations, 4, 500, 200, NULL, 0, &need) == ML_ST_INSUFFICIENT_BUFFER &&
+                      need == 2,
+                  "a list that grew tells its length first");
+            check(stops(stations, 4, 500, 200, buf, 4, &need) == 0 && need == 2 &&
+                      memcmp(buf, at, sizeof at) == 0 && buf[2] == -1,
+                  "and gives its elements, and no more");
+            need = -7;
+            check(stops(stations, 4, 200, 200, buf, 4, &need) == 0 && need == 0,
+                  "it may have none");
+            need = -7;
+            check(stops(stations, 4, 500, 90, buf, 4, &need) == ML_ROUTE_ERR_STRANDED &&
+                      need == -7,
+                  "a refusal while it grows arrives as its own code");
+
+            const int32_t values[4] = {3, 9, -2, 9};
+            const int32_t all[4] = {1, 3, 0, 2};
+            need = -7;
+            check(best_items(values, 4, 2, buf, 4, &need) == 0 && need == 2 &&
+                      memcmp(buf, all, 2 * sizeof all[0]) == 0,
+                  "the first part of a list is as long as it was cut");
+            check(best_items(values, 4, 9, buf, 4, &need) == 0 && need == 4 &&
+                      memcmp(buf, all, sizeof all) == 0 &&
+                      best_items(values, 4, 0, buf, 4, &need) == 0 && need == 0,
+                  "all of it, and none of it, are parts too");
+        }
+    }
+    FreeLibrary(route);
 
     /* --- shapes.dll: the nine export shapes a wrong adapter gets wrong QUIETLY ---
      *

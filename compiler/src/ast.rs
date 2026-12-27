@@ -296,6 +296,14 @@ pub enum Expr {
         value: Box<Expr>,
         length: Box<Expr>,
     },
+    /// `NAME[from..to]` — a new list with those elements of an array. Legal only where the name
+    /// of an array is a copy: all of what a `return` gives, or of what stands to the right of
+    /// `let xs =` or `xs =` (SPEC-growing-lists §2.2). Parsed anywhere, like [`Expr::NewList`].
+    Part {
+        name: String,
+        from: Box<Expr>,
+        to: Box<Expr>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

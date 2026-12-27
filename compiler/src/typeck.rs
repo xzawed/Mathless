@@ -544,6 +544,10 @@ fn fold_expr(e: &mut Expr, literal: &HashMap<&str, Expr>) {
             fold_expr(value, literal);
             fold_expr(length, literal);
         }
+        Expr::Part { from, to, .. } => {
+            fold_expr(from, literal);
+            fold_expr(to, literal);
+        }
     }
 }
 
@@ -766,6 +770,10 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
             Expr::NewList { value, length } => {
                 expr(value, out);
                 expr(length, out);
+            }
+            Expr::Part { from, to, .. } => {
+                expr(from, out);
+                expr(to, out);
             }
             Expr::Number(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => {}
         }
@@ -1248,11 +1256,18 @@ fn check_outs_assigned<'a>(
             // a future statement which CAN complete a return path has to answer here.
             IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
-            | IrStmt::NewList { .. }
+            | IrStmt::NewList {
+                to: IrListTo::Let { .. } | IrListTo::Assign(_),
+                ..
+            }
             | IrStmt::Push { .. }
             | IrStmt::SetElem { .. } => {}
             // The last three are only in internal functions, and those have no `out`.
             IrStmt::Return(_)
+            | IrStmt::NewList {
+                to: IrListTo::Return,
+                ..
+            }
             | IrStmt::ReturnNothing
             | IrStmt::ReturnMany(_)
             | IrStmt::CallMany {
@@ -1918,7 +1933,8 @@ fn check_text(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         // Its branches hold no built text, so nothing in it is a piece of this one.
         | Expr::If { .. }
         | Expr::Index { .. }
-        | Expr::NewList { .. } => check_expr(e, scope, fname, sigs),
+        | Expr::NewList { .. }
+        | Expr::Part { .. } => check_expr(e, scope, fname, sigs),
     }
 }
 
@@ -2585,7 +2601,8 @@ fn check_stmt(
                 | Expr::Binary { .. }
                 | Expr::If { .. }
                 | Expr::Index { .. }
-                | Expr::NewList { .. } => None,
+                | Expr::NewList { .. }
+                | Expr::Part { .. } => None,
             };
             let e = core::slice::from_ref(e);
             Err(returns_from_a_check(e, called, scope, fname, sigs))
@@ -2609,6 +2626,17 @@ fn check_stmt(
                 if text && ret != IrType::Str {
                     return Err(returns_another_type(fname, IrType::Str, sigs));
                 }
+            }
+            if let Expr::Part { name, from, to } = e {
+                let (elem, from) = check_part(name, from, to, scope, fname, sigs)?;
+                if ret != IrType::Array(elem) {
+                    return Err(returns_another_type(fname, IrType::Array(elem), sigs));
+                }
+                return Ok(IrStmt::NewList {
+                    to: IrListTo::Return,
+                    elem,
+                    from,
+                });
             }
             let e = if ret == IrType::Str {
                 check_text(e, scope, fname, sigs)?
@@ -2717,8 +2745,7 @@ fn check_stmt(
                 Bound::Value(value) => value,
                 Bound::List(elem, from) => {
                     return Ok(IrStmt::NewList {
-                        name: name.clone(),
-                        to: IrListTo::Assign,
+                        to: IrListTo::Assign(name.clone()),
                         elem,
                         from,
                     })
@@ -2766,8 +2793,10 @@ fn check_stmt(
                     };
                     scope.insert(name.clone(), (IrType::Array(elem), binding));
                     return Ok(IrStmt::NewList {
-                        name: name.clone(),
-                        to: IrListTo::Let { mutable: *mutable },
+                        to: IrListTo::Let {
+                            name: name.clone(),
+                            mutable: *mutable,
+                        },
                         elem,
                         from,
                     });
@@ -2809,7 +2838,7 @@ fn check_stmt(
 
 /// What stands to the right of `let x =` or `x =`.
 enum Bound {
-    /// A list of its own: `[value; length]`, or the elements of the array that is named.
+    /// A list of its own: `[value; length]`, or elements of the array that is named, all or some.
     List(IrArrayElem, IrListFrom),
     Value(IrExpr),
 }
@@ -2838,6 +2867,10 @@ fn check_bound(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<Boun
         }
         return Ok(Bound::List(elem, IrListFrom::Fill { value, length }));
     }
+    if let Expr::Part { name, from, to } = e {
+        let (elem, from) = check_part(name, from, to, scope, fname, sigs)?;
+        return Ok(Bound::List(elem, from));
+    }
     let value = check_expr(e, scope, fname, sigs)?;
     let IrType::Array(elem) = value.ty else {
         return Ok(Bound::Value(value));
@@ -2846,6 +2879,109 @@ fn check_bound(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<Boun
         unreachable!("no expression but a name is an array: {:?}", value.kind);
     };
     Ok(Bound::List(elem, IrListFrom::Copy(array)))
+}
+
+/// The element type of the array `name`, for reading an element of it or a part.
+fn array_to_read(name: &str, scope: &Scope, fname: &str) -> Result<IrArrayElem, TypeError> {
+    // `result[i]` on the READ side. The statement form `result[i] = v` is parsed
+    // before it ever reaches an expression, so arriving here means the author read
+    // it -- same answer as reading `result` bare, and it has to be given here too
+    // because the index path does its own name lookup.
+    //
+    // Only when nothing in scope has the name: an array function refuses to declare it,
+    // and anywhere else `result` is an ordinary name (DP-R7).
+    if name == RESULT && !scope.contains_key(name) {
+        return Err(TypeError::new(format!(
+            "function '{fname}': `{RESULT}` is write-only -- it is the host's buffer, \
+             and the module never reads it back. Keep the value in a local if you \
+             need it"
+        )));
+    }
+    let Some((ty, _binding)) = scope.get(name) else {
+        return Err(TypeError::new(format!(
+            "function '{fname}': unknown name '{name}'"
+        )));
+    };
+    if *ty == IrType::Str {
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{name}' is a string, and `[ ]` reads array elements — \
+             take bytes out of a string with `{BYTE_SLICE_BUILTIN}({name}, from, to)`, \
+             as in `{BYTE_SLICE_BUILTIN}({name}, i, i + 1) == \"0\"`. The bytes can be \
+             compared or returned, not kept in a local"
+        )));
+    }
+    let IrType::Array(elem) = *ty else {
+        return Err(TypeError::new(format!(
+            "function '{fname}': '{name}' is {ty}, not an array — only an array \
+             can be indexed"
+        )));
+    };
+    Ok(elem)
+}
+
+/// `<name>[<from>..<to>]`, where one may stand (SPEC-growing-lists §2.2).
+fn check_part(
+    name: &str,
+    from: &Expr,
+    to: &Expr,
+    scope: &Scope,
+    fname: &str,
+    sigs: &Sigs,
+) -> Result<(IrArrayElem, IrListFrom), TypeError> {
+    let elem = array_to_read(name, scope, fname)?;
+    let end = |e: &Expr, which: &str| {
+        let e = check_expr(e, scope, fname, sigs)?;
+        if e.ty != IrType::I32 {
+            return Err(TypeError::new(format!(
+                "function '{fname}': the {which} of a part of '{name}' must be i32, found {} — \
+                 it counts elements, and there is no implicit conversion",
+                e.ty
+            )));
+        }
+        Ok(e)
+    };
+    let (from, to) = (end(from, "start")?, end(to, "end")?);
+    reject_impossible_part(name, &from, &to, fname)?;
+    let array = name.to_string();
+    Ok((elem, IrListFrom::Part { array, from, to }))
+}
+
+/// The literal half of the range of a part, as for `byte_slice`: a negative start, and an end
+/// before the start. The rest is [`crate::abi::ML_ST_INDEX_OUT_OF_RANGE`] at run time.
+fn reject_impossible_part(
+    name: &str,
+    from: &IrExpr,
+    to: &IrExpr,
+    fname: &str,
+) -> Result<(), TypeError> {
+    let Some(f) = i32_literal(from) else {
+        return Ok(());
+    };
+    if f < 0 {
+        return Err(TypeError::new(format!(
+            "function '{fname}': the part of '{name}' has a negative start ({f}) — indices count \
+             elements from the front"
+        )));
+    }
+    let Some(t) = i32_literal(to).filter(|t| *t < f) else {
+        return Ok(());
+    };
+    let hint = if t < 0 {
+        format!(
+            ". To leave out the last {}, write `{name}[{f}..len({name}) - {}]`",
+            t.unsigned_abs(),
+            t.unsigned_abs()
+        )
+    } else {
+        // An end past the largest i32 is one no source can spell.
+        f.checked_add(t).map_or(String::new(), |end| {
+            format!(". For {t} elements starting at {f}, write `{name}[{f}..{end}]`")
+        })
+    };
+    Err(TypeError::new(format!(
+        "function '{fname}': `{name}[{f}..{t}]` runs backwards — the second number is the END of \
+         the part, not a length{hint}"
+    )))
 }
 
 /// `<name>[<index>] = <value>` (SPEC-module-lists §2.2).
@@ -3385,8 +3521,25 @@ fn check_branch(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrE
             }
         }
     }
-    if matches!(e, Expr::NewList { .. }) {
-        return refused("an array");
+    match e {
+        Expr::NewList { .. } => return refused("an array"),
+        // Of a string, or of nothing at all, it is another mistake.
+        Expr::Part { name, .. } => {
+            array_to_read(name, scope, fname)?;
+            return refused("an array");
+        }
+        Expr::Number(_)
+        | Expr::Str(_)
+        | Expr::Int(_)
+        | Expr::Bool(_)
+        | Expr::Var(_)
+        | Expr::Call { .. }
+        | Expr::TryCall { .. }
+        | Expr::Unary { .. }
+        | Expr::Cast { .. }
+        | Expr::Binary { .. }
+        | Expr::If { .. }
+        | Expr::Index { .. } => {}
     }
     let e = check_expr(e, scope, fname, sigs)?;
     if matches!(e.ty, IrType::Array(_)) {
@@ -3492,39 +3645,7 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         // later pass, because this one cannot see the signature) that the enclosing function
         // is fallible so the check has somewhere to fail to.
         Expr::Index { name, index } => {
-            // `result[i]` on the READ side. The statement form `result[i] = v` is parsed
-            // before it ever reaches an expression, so arriving here means the author read
-            // it -- same answer as reading `result` bare, and it has to be given here too
-            // because the index path does its own name lookup.
-            //
-            // Only when nothing in scope has the name: an array function refuses to declare it,
-            // and anywhere else `result` is an ordinary name (DP-R7).
-            if name == RESULT && !scope.contains_key(name) {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': `{RESULT}` is write-only -- it is the host's buffer, \
-                     and the module never reads it back. Keep the value in a local if you \
-                     need it"
-                )));
-            }
-            let Some((ty, _binding)) = scope.get(name) else {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': unknown name '{name}'"
-                )));
-            };
-            if *ty == IrType::Str {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': '{name}' is a string, and `[ ]` reads array elements — \
-                     take bytes out of a string with `{BYTE_SLICE_BUILTIN}({name}, from, to)`, \
-                     as in `{BYTE_SLICE_BUILTIN}({name}, i, i + 1) == \"0\"`. The bytes can be \
-                     compared or returned, not kept in a local"
-                )));
-            }
-            let IrType::Array(elem) = *ty else {
-                return Err(TypeError::new(format!(
-                    "function '{fname}': '{name}' is {ty}, not an array — only an array \
-                     can be indexed"
-                )));
-            };
+            let elem = array_to_read(name, scope, fname)?;
             let index = check_expr(index, scope, fname, sigs)?;
             if index.ty != IrType::I32 {
                 return Err(TypeError::new(format!(
@@ -3548,6 +3669,15 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             "function '{fname}': a new list `[value; length]` stands alone after `let xs =` or \
              `xs =` — give it a name first, and use the name here"
         ))),
+        // And so is a part, or `return`'s.
+        Expr::Part { name, .. } => {
+            array_to_read(name, scope, fname)?;
+            Err(TypeError::new(format!(
+                "function '{fname}': `{name}[from..to]` is a list of its own, and stands alone \
+                 after `return`, `let xs =` or `xs =` — give it a name first, and use the name \
+                 here"
+            )))
+        }
         Expr::Call { name, args } if name == LEN_BUILTIN => {
             // Polymorphic in the element type, so it cannot be a `Sig`; intercepted here.
             if args.len() != 1 {

@@ -235,8 +235,8 @@
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로(순서는 측정에서 나온 권고이고, SPEC은 사용자 확인이 먼저다):
 >
-> 1. **정렬의 SPEC.** 시제품을 먼저 만들어 센 자리에 넣어 본다. 정할 것: 위치를 주는 하나로 둘지 값을 정렬하는 것도 둘지, 기준을 여럿 받을지(하나만 받으면 기준에 못 미친다), 작은 것부터도 둘지, `f64`의 NaN, 이름(§9-104.4).
-> 2. **§9-103과 §9-104의 Grok 2차 검증** — Grok을 쓸 수 없어 자체 검증으로 닫았다(2026-12-31 22:20 뒤에 쓸 수 있다).
+> 1. **SP-1: `positions_desc` · `positions_asc` 구현** — `docs/slices/SPEC-sorted-positions.md` §6(확정, 구현 전). 이어서 SP-2(새 작성자 측정). 시제품으로 잰 것은 그 SPEC의 §0에 있다. §6의 함정부터 읽는다.
+> 2. **§9-103 · §9-104와 그 SPEC의 Grok 2차 검증** — Grok을 쓸 수 없어 자체 검증으로 닫았다(2026-12-31 22:20 뒤에 쓸 수 있다).
 > 3. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
 > 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors` · `choose` · `fresh` · `break` · `stop` · `prefix` · `grow` · `two-lists`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.

@@ -510,6 +510,7 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
                 | IrStmt::ResultSet { .. }
                 | IrStmt::NewList { .. }
                 | IrStmt::SetElem { .. }
+                | IrStmt::Break
                 | IrStmt::Return(_)
                 | IrStmt::ReturnNothing
                 | IrStmt::ReturnMany(_)

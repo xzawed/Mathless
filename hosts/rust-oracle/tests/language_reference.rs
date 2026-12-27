@@ -39,16 +39,16 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
 }
 
 /// The complete modules the section shows: an array return, lists, returned lists, checks, several
-/// results, text functions, and choosing with `if`. The document shows the last one first.
-fn examples() -> [String; 7] {
+/// results, text functions, choosing with `if`, and `break`. The document shows the last two first.
+fn examples() -> [String; 8] {
     let section = section();
     let mut blocks: Vec<String> = section
         .split("```mls\n")
         .skip(1)
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
-    blocks.rotate_left(1);
-    blocks.try_into().expect("seven ```mls blocks")
+    blocks.rotate_left(2);
+    blocks.try_into().expect("eight ```mls blocks")
 }
 
 /// The module that chooses with `if`, and what the bullets under it say.
@@ -130,6 +130,58 @@ fn the_documented_choices_compile_and_answer() {
     ] {
         assert!(
             with(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
+}
+
+/// The module with `break`, and what the bullets under it say.
+#[test]
+fn the_documented_breaks_compile_and_answer() {
+    let example = &examples()[7];
+    let (_out, m) = load("langref_breaks", example);
+    let months = |debt: i32, payment: i32| {
+        let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(b"mlx_months_to_pay\0").unwrap()) };
+        let mut v = 0;
+        assert_eq!(unsafe { f(debt, payment, &mut v) }, 0);
+        v
+    };
+    assert_eq!(months(0, 10), 0);
+    assert_eq!(months(1000, 1000), 2, "1010 is owed after the first month");
+    assert_eq!(months(1000, 500), 3);
+    assert_eq!(months(1000, 10), -1, "it only pays the interest");
+    let loaded = |weights: &[i32], limit: i32| {
+        let f: unsafe extern "C" fn(*const i32, i32, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(b"mlx_loaded\0").unwrap()) };
+        let mut v = 0;
+        let st = unsafe { f(weights.as_ptr(), weights.len() as i32, limit, &mut v) };
+        assert_eq!(st, 0);
+        v
+    };
+    assert_eq!(loaded(&[4, 5, 6, 1], 10), 2, "not the 1 behind the 6");
+    assert_eq!(loaded(&[4, 5], 10), 2);
+    assert_eq!(loaded(&[11], 10), 0);
+
+    for allowed in [
+        "f(n: i32) -> i32 { for i in 0..n { while true { break } if i > 3 { break } } return n }",
+        "f(n: i32) -> i32! { let mut at_most = 0 for i in 0..n { at_most = i if i * i > n { break } } return at_most }",
+        "f(n: i32) -> i32 { for i in 0..n { if i > 3 { let k = i } } return n }",
+    ] {
+        mlc::compile_to_ir(&format!("export fn {allowed}"))
+            .unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        "f(n: i32) -> i32 { break return n }",
+        "f(n: i32) -> i32 { for i in 0..n { break let k = i } return n }",
+        "f(n: i32) -> i32 { for i in 0..n { for j in 0..n { break 2 } } return n }",
+        "f(n: i32) -> i32 { while true { if n > 0 { break } else { return 1 } } }",
+        "f(n: i32) -> i32 { for i in 0..n { if i > 3 { break } } return i }",
+        "f(n: i32, out k: i32) -> i32 { while true { k = 1 break } return n }",
+        "f(n: i32) -> i32 { for i in 0..n { if i > 3 { continue } } return n }",
+    ] {
+        assert!(
+            mlc::compile_to_ir(&format!("export fn {refused}")).is_err(),
             "LANGUAGE.md refuses this: {refused}"
         );
     }

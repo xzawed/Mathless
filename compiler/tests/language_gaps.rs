@@ -67,10 +67,6 @@ fn readable(label: &str, msg: &str) {
 #[test]
 fn control_flow_that_does_not_exist_yet() {
     rejected(
-        "break",
-        "export fn f(a: f64, b: f64) -> f64 { while a > b { break }  return a }",
-    );
-    rejected(
         "continue",
         "export fn f(a: f64, b: f64) -> f64 { while a > b { continue }  return a }",
     );
@@ -275,7 +271,7 @@ const GAPS: &[(&str, &str)] = &[
     ("`enum`", "enum declaration"),
     ("option", "option type"),
     ("원소 반복 `for v in xs`", "for over elements"),
-    ("break", "break"),
+    ("`continue`", "continue"),
     ("복합 대입", "compound assign"),
     ("비트", "bitwise &"),
     ("import", "host fn import"),

@@ -133,7 +133,7 @@ pub enum IrStmt {
         other: Vec<IrStmt>,
     },
     /// `while <cond> { <body> }`. Deliberately **not** a terminator (see
-    /// [`block_always_returns`]): the body may run zero times.
+    /// [`block_always_leaves`]): the body may run zero times.
     While { cond: IrExpr, body: Vec<IrStmt> },
     /// `for <var> in <from>..<to> { <body> }` (SPEC-for-range §2). Both bounds are i32 and are
     /// evaluated once, `from` first, before the first pass; `to` is not visited; `var` is a new
@@ -145,6 +145,9 @@ pub enum IrStmt {
         to: IrExpr,
         body: Vec<IrStmt>,
     },
+    /// `break` — end the innermost `While` or `For` around it. Nothing more of that loop is
+    /// computed, its condition included. Always the last statement of its block.
+    Break,
     /// In a function that returns an array this is the name of one: a list, which goes to the
     /// caller, or a parameter, of which the caller gets a copy.
     Return(IrExpr),
@@ -258,9 +261,12 @@ pub enum IrManyDest {
 }
 
 impl IrStmt {
-    /// Does this statement leave the function, so that anything after it in the same block is
-    /// dead? The single answer to that question: [`block_always_returns`] asks it of a block's
-    /// last statement, and the typechecker's dead-code scan asks it of every earlier one.
+    /// Does this statement leave its block for good, so that anything after it there is dead?
+    /// `break` does, and it does not end the function. One answer still serves both questions,
+    /// because `break` stands only in a loop and a loop answers `false`, whatever its body does.
+    ///
+    /// This is the single answer: [`block_always_leaves`] asks it of a block's last statement,
+    /// and the typechecker's dead-code scan asks it of every earlier one.
     ///
     /// **Written as an exhaustive `match`, not a `matches!` list, on purpose.** A positive
     /// `matches!` list is invisible to the crate's `wildcard_enum_match_arm` deny, so a new
@@ -277,6 +283,7 @@ impl IrStmt {
                 IrManyDest::Return => true,
                 IrManyDest::Let(_) => false,
             },
+            IrStmt::Break => true,
             // `return try f(x)` leaves the function on BOTH arms — the value on success, the
             // propagated status on failure — so it terminates a block exactly as a plain
             // `return` does. The other destinations bind or assign and fall through.
@@ -293,7 +300,7 @@ impl IrStmt {
             IrStmt::ResultLen(_) | IrStmt::ResultSet { .. } => false,
             // One of the two blocks runs, and an `if` without an `else` has an empty second one.
             IrStmt::If { body, other, .. } => {
-                block_always_returns(body) && block_always_returns(other)
+                block_always_leaves(body) && block_always_leaves(other)
             }
             // `while` may run zero times, so it does not end a block however its body ends
             // (SPEC-while DP-W2).
@@ -518,7 +525,7 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().find_map(first_index_in)
         }
-        IrStmt::Fail(_) | IrStmt::ReturnNothing => None,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => None,
     })
 }
 
@@ -597,6 +604,7 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
             | IrStmt::Return(_)
             | IrStmt::ReturnMany(_)
             | IrStmt::ReturnNothing
+            | IrStmt::Break
             | IrStmt::Fail(_) => {}
         }
     }
@@ -641,6 +649,7 @@ pub fn list_makers(module: &IrModule) -> BTreeSet<&str> {
                 | IrStmt::Return(_)
                 | IrStmt::ReturnMany(_)
                 | IrStmt::ReturnNothing
+                | IrStmt::Break
                 | IrStmt::Fail(_) => {}
             }
         }
@@ -772,7 +781,7 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().find_map(|a| in_expr(a, false))
         }
-        IrStmt::Fail(_) | IrStmt::ReturnNothing => None,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => None,
     })
 }
 
@@ -849,7 +858,7 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
-        IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
     })
 }
 
@@ -952,7 +961,7 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
-        IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
     })
 }
 
@@ -1045,7 +1054,7 @@ pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
                     }
                     args.iter().for_each(|a| in_expr(a, out));
                 }
-                IrStmt::Fail(_) | IrStmt::ReturnNothing => {}
+                IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => {}
             }
         }
     }
@@ -1159,7 +1168,8 @@ pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
             | IrStmt::Fail(_)
-            | IrStmt::ReturnNothing => false,
+            | IrStmt::ReturnNothing
+            | IrStmt::Break => false,
         })
     }
     let names: BTreeSet<&str> = module.functions.iter().map(|f| f.name.as_str()).collect();
@@ -1280,7 +1290,7 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(|a| in_expr(a, false)),
-            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -1341,7 +1351,7 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
-        IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+        IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
     })
 }
 
@@ -1367,7 +1377,8 @@ fn returned(body: &[IrStmt]) -> Vec<&IrExpr> {
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
             | IrStmt::Fail(_)
-            | IrStmt::ReturnNothing => {}
+            | IrStmt::ReturnNothing
+            | IrStmt::Break => {}
         }
     }
     out
@@ -1431,15 +1442,15 @@ pub fn piece_that_can_fail(body: &[IrStmt]) -> Option<&'static str> {
         })
 }
 
-/// Whether a statement list is guaranteed to exit the function: its last statement is a
-/// `return`, (in a fallible function) a `fail`, or an `if` whose every branch ends so. An `if`
-/// without an `else` can fall through, and a `while` may run zero times. Shared
-/// by the typechecker (frontend error) and codegen (backend safety net for directly-built IR).
+/// Whether the end of a statement list is never reached: its last statement is a `return`, a
+/// `break`, (in a fallible function) a `fail`, or an `if` whose every branch ends so. An `if`
+/// without an `else` can fall through, and a loop may run zero times. Of a function's own body
+/// this asks whether every path returns, since a `break` never ends one. Shared by the typechecker (frontend error) and codegen (backend safety net for directly-built IR).
 ///
 /// `while true { … }` is NOT special-cased: proving it diverges would need constant folding
 /// plus divergence typing, and `while 1 == 1` would immediately fall outside whatever rule we
 /// wrote (SPEC-while DP-W2).
-pub fn block_always_returns(body: &[IrStmt]) -> bool {
+pub fn block_always_leaves(body: &[IrStmt]) -> bool {
     body.last().is_some_and(IrStmt::is_terminator)
 }
 
@@ -1491,6 +1502,7 @@ mod tests {
             IrStmt::Fail(1),
             try_call(IrTryDest::Return),
             IrStmt::ReturnNothing,
+            IrStmt::Break,
             IrStmt::ReturnMany(vec![expr(), expr()]),
             call_many(IrManyDest::Return),
             either(vec![IrStmt::Return(expr())], vec![IrStmt::Fail(1)]),
@@ -1504,7 +1516,7 @@ mod tests {
             ),
         ];
         for s in &terminating {
-            assert!(s.is_terminator(), "{s:?} ends the function");
+            assert!(s.is_terminator(), "{s:?} ends its block");
         }
 
         let falls_through = [
@@ -1518,6 +1530,11 @@ mod tests {
             IrStmt::While {
                 cond: expr(),
                 body: vec![IrStmt::Return(expr())],
+            },
+            // One that ends early goes on after it, and no function ends there.
+            IrStmt::While {
+                cond: expr(),
+                body: vec![IrStmt::Break],
             },
             IrStmt::Let {
                 name: "x".into(),
@@ -1574,11 +1591,11 @@ mod tests {
     /// The shape #161 was made of: `return try` ends a block, and the two views of that
     /// question have to agree. They are one function now, and this states the agreement.
     #[test]
-    fn block_always_returns_agrees_with_the_statement_it_ends_on() {
-        assert!(block_always_returns(&[try_call(IrTryDest::Return)]));
-        assert!(!block_always_returns(&[try_call(IrTryDest::Assign(
+    fn block_always_leaves_agrees_with_the_statement_it_ends_on() {
+        assert!(block_always_leaves(&[try_call(IrTryDest::Return)]));
+        assert!(!block_always_leaves(&[try_call(IrTryDest::Assign(
             "x".into()
         ))]));
-        assert!(!block_always_returns(&[]));
+        assert!(!block_always_leaves(&[]));
     }
 }

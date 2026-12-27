@@ -1,0 +1,55 @@
+// break slice: a loop that learns only while it runs that it is over.
+//
+// Before this slice such a loop needed a flag: declared before the loop, asked in its condition,
+// set where the loop is over, and everything after that place indented one level under an `else`.
+
+error E_NOBODY = 1
+error E_BAD_SUM = 2
+
+// Who pays whom so that everybody is even. Plus is owed money, minus owes. The one who owes most
+// pays the one who is owed most, until nobody owes anything. Three numbers for each payment: from,
+// to, amount.
+export fn settle(balances: [i32]) -> [i32]! {
+  let n = len(balances)
+  if n == 0 { fail E_NOBODY }
+  let mut sum = 0.0
+  for i in 0..n { sum = sum + balances[i] as f64 }
+  if sum != 0.0 { fail E_BAD_SUM }
+
+  let mut open = balances
+  // Every payment brings somebody to 0, so there are fewer than n of them.
+  let mut paid = [0; n * 3]
+  let mut used = 0
+  while true {
+    let mut from = 0
+    let mut to = 0
+    for i in 1..n {
+      if open[i] < open[from] { from = i }
+      if open[i] > open[to] { to = i }
+    }
+    if open[from] == 0 { break }
+    let amount = min(-open[from], open[to])
+    open[from] = open[from] + amount
+    open[to] = open[to] - amount
+    paid[used] = from
+    paid[used + 1] = to
+    paid[used + 2] = amount
+    used = used + 3
+  }
+
+  result used
+  for i in 0..used { result[i] = paid[i] }
+}
+
+// How many of these bills, in their order, the money covers. The first one it does not cover ends
+// it, even if a later one is smaller.
+export fn covered(bills: [i32], money: i32) -> i32! {
+  let mut left = money
+  let mut count = 0
+  for i in 0..len(bills) {
+    if bills[i] > left { break }
+    left = left - bills[i]
+    count = count + 1
+  }
+  return count
+}

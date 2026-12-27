@@ -3,7 +3,7 @@
 //!
 //! Every defect closed by #360, #361 and #365 was a legal source nobody had written. This file
 //! writes 400 functions per seed — `let`, assignment, `if` and `else`, bounded `while`, `for`,
-//! `return`, `fail`, i32 arithmetic, `min` and `max`, an `if` that gives a value, `len`, `xs[i]`,
+//! `break`, `return`, `fail`, i32 arithmetic, `min` and `max`, an `if` that gives a value, `len`, `xs[i]`,
 //! conditions, `out` parameters, `result n`, `result[i] = e`, and
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
@@ -114,14 +114,17 @@ enum Cond {
 enum Stmt {
     Let(usize, bool, Num),
     Set(usize, Num),
-    /// With an `else` when the second block is not empty. At most one of the two leaves the
-    /// function, unless this ends the body: what follows would be dead code, and is refused.
+    /// With an `else` when the second block is not empty. At most one of the two leaves, unless
+    /// this ends the block: what follows would be dead code, and is refused.
     If(Cond, Vec<Stmt>, Vec<Stmt>),
     /// `let mut c = 0`, then `while c < limit && extra { body; c = c + 1 }`. The body never
     /// assigns `c`, so every generated loop ends.
     While(usize, Num, Option<Cond>, Vec<Stmt>),
     /// `for v in from..to { body }`.
     For(usize, Num, Num, Vec<Stmt>),
+    /// Only in a loop, and last in its block. The body of a `While` never ends with one, or with
+    /// an `if` that always leaves: its step follows.
+    Break,
     Return(Num),
     Fail(i32),
     /// Assign the `out` parameter with this number, `0..OUTS`.
@@ -272,6 +275,8 @@ struct Gen<'a> {
     /// i32 variables readable here, and the ones an assignment may target.
     readable: Vec<usize>,
     mutable: Vec<usize>,
+    /// How many loops stand around the statement being written.
+    loops: usize,
     /// Loop counters in scope: the likeliest index to be in range.
     counters: Vec<usize>,
     /// Lists in scope, and whether they may be written into.
@@ -456,6 +461,7 @@ impl<'a> Gen<'a> {
             reads: false,
             readable: vec![A, B],
             mutable: Vec::new(),
+            loops: 0,
             counters: Vec::new(),
             lists: Vec::new(),
             vars,
@@ -731,7 +737,7 @@ impl<'a> Gen<'a> {
             2 | 3 if depth > 0 => {
                 let cond = self.cond(2);
                 let mut body = self.block(depth - 1);
-                match self.rng.below(4) {
+                match self.rng.below(5) {
                     // An array-returning body has no `return`.
                     0 | 1 if self.returns != Returns::Array => {
                         self.assign_missing_outs(&mut body);
@@ -740,6 +746,7 @@ impl<'a> Gen<'a> {
                     2 if self.returns != Returns::Plain && !self.declared => {
                         body.push(Stmt::Fail(1 + self.rng.below(2) as i32));
                     }
+                    3 if self.loops > 0 => body.push(Stmt::Break),
                     _ => {}
                 }
                 let mut other = Vec::new();
@@ -786,7 +793,9 @@ impl<'a> Gen<'a> {
                 let counter = self.new_var();
                 self.readable.push(counter);
                 self.counters.push(counter);
+                self.loops += 1;
                 let body = self.block(depth - 1);
+                self.loops -= 1;
                 self.counters.pop();
                 Stmt::While(counter, limit, extra, body)
             }
@@ -829,9 +838,33 @@ impl<'a> Gen<'a> {
         let counter = self.new_var();
         self.readable.push(counter);
         self.counters.push(counter);
-        let body = self.block(depth - 1);
+        self.loops += 1;
+        let mut body = self.block(depth - 1);
+        if self.chance(6) {
+            body.push(self.ends_the_pass(depth - 1));
+        }
+        self.loops -= 1;
         self.leave(counter);
         Stmt::For(counter, from, to, body)
+    }
+
+    /// A last statement after which no other pass begins: `break`, alone or in one branch or both
+    /// of an `if`.
+    fn ends_the_pass(&mut self, depth: u32) -> Stmt {
+        if self.chance(2) {
+            return Stmt::Break;
+        }
+        let cond = self.cond(1);
+        let mut body = self.block(depth);
+        body.push(Stmt::Break);
+        let mut other = self.block(depth);
+        if self.returns != Returns::Array && self.chance(2) {
+            self.assign_missing_outs(&mut other);
+            other.push(self.leaves(1));
+        } else {
+            other.push(Stmt::Break);
+        }
+        Stmt::If(cond, body, other)
     }
 
     /// The variable of a `for` ends with it. A `while` counter is an ordinary local.
@@ -981,8 +1014,8 @@ fn assigns_every_out(f: &Function) -> bool {
     end.is_some_and(|end| end.is_none_or(|assigned| assigned == [true; OUTS]))
 }
 
-/// What is assigned where `body` ends: `Some(None)` when every path leaves before that, and
-/// `None` when one returns too early.
+/// What is assigned where `body` ends: `Some(None)` when every path leaves before that, by a
+/// `break` too, and `None` when one returns too early.
 fn assigned_after(body: &[Stmt], mut assigned: [bool; OUTS]) -> Option<Option<[bool; OUTS]>> {
     for s in body {
         match s {
@@ -990,7 +1023,7 @@ fn assigned_after(body: &[Stmt], mut assigned: [bool; OUTS]) -> Option<Option<[b
             Stmt::Return(_) | Stmt::ReturnText(_) | Stmt::ReturnArray(_) | Stmt::HandOn(_) => {
                 return (assigned == [true; OUTS]).then_some(None);
             }
-            Stmt::Fail(_) => return Some(None),
+            Stmt::Fail(_) | Stmt::Break => return Some(None),
             Stmt::If(_, body, other) => {
                 let ends = [
                     assigned_after(body, assigned)?,
@@ -1217,6 +1250,9 @@ impl Writer<'_> {
                 }
                 Stmt::Check(call) => {
                     let _ = writeln!(out, "{pad}{}", self.call(call));
+                }
+                Stmt::Break => {
+                    let _ = writeln!(out, "{pad}break");
                 }
                 Stmt::Leave => {
                     let _ = writeln!(out, "{pad}return");
@@ -1452,6 +1488,14 @@ struct Eval<'a> {
 /// `Err` is a status: a domain error, `-1`, `-2` or `-3`.
 type Step<T> = Result<T, i32>;
 
+/// How the statements of a block ended.
+enum End {
+    Ran,
+    Broke,
+    /// With the results.
+    Returned(Vec<i32>),
+}
+
 /// The answer, and whether an intermediate left i32 on the way.
 fn expected(f: &Function, args: &Args) -> (Expected, bool) {
     let mut e = Eval {
@@ -1645,8 +1689,16 @@ impl Eval<'_> {
         })
     }
 
-    /// The results, once a `return` ran.
+    /// The body of a function: the results, once a `return` ran.
     fn block(&mut self, body: &[Stmt]) -> Step<Option<Vec<i32>>> {
+        Ok(match self.run(body)? {
+            End::Ran => None,
+            End::Returned(values) => Some(values),
+            End::Broke => unreachable!("a `break` outside a loop was generated"),
+        })
+    }
+
+    fn run(&mut self, body: &[Stmt]) -> Step<End> {
         for s in body {
             let done = match s {
                 Stmt::Let(v, _, e) | Stmt::Set(v, e) => {
@@ -1655,8 +1707,12 @@ impl Eval<'_> {
                 }
                 Stmt::If(c, body, other) => {
                     let chosen = if self.cond(c)? { body } else { other };
-                    self.block(chosen)?
+                    match self.run(chosen)? {
+                        End::Ran => None,
+                        left => return Ok(left),
+                    }
                 }
+                Stmt::Break => return Ok(End::Broke),
                 Stmt::While(v, limit, extra, body) => self.repeat(*v, limit, extra, body)?,
                 Stmt::For(v, from, to, body) => {
                     // Both ends once, in order, before the first pass; the step is not
@@ -1665,9 +1721,13 @@ impl Eval<'_> {
                     let mut done = None;
                     for i in from..to {
                         self.vars[*v] = i128::from(i);
-                        done = self.block(body)?;
-                        if done.is_some() {
-                            break;
+                        match self.run(body)? {
+                            End::Ran => {}
+                            End::Broke => break,
+                            End::Returned(values) => {
+                                done = Some(values);
+                                break;
+                            }
                         }
                     }
                     done
@@ -1739,11 +1799,11 @@ impl Eval<'_> {
                     None
                 }
             };
-            if done.is_some() {
-                return Ok(done);
+            if let Some(values) = done {
+                return Ok(End::Returned(values));
             }
         }
-        Ok(None)
+        Ok(End::Ran)
     }
 
     fn repeat(
@@ -1763,8 +1823,11 @@ impl Eval<'_> {
                     return Ok(None);
                 }
             }
-            if let Some(value) = self.block(body)? {
-                return Ok(Some(value));
+            match self.run(body)? {
+                End::Ran => {}
+                // The step and the condition belong to the loop that is over.
+                End::Broke => return Ok(None),
+                End::Returned(values) => return Ok(Some(values)),
             }
             self.vars[counter] += 1;
         }
@@ -2356,6 +2419,18 @@ fn explore(seed: u64) {
         shapes.iter().all(|n| *n > 0),
         "a shape is missing: {shapes:?}"
     );
+    // And with a `break`, by the loop it ends and by what stands around it.
+    let mut shapes = [0; 4];
+    for f in &functions {
+        for body in f.helpers.iter().map(|h| &h.body).chain([&f.body]) {
+            count_breaks(body, None, &mut shapes);
+        }
+    }
+    println!("  seed {seed:#x}, `break` in `while`, in `for`, alone, in both branches: {shapes:?}");
+    assert!(
+        shapes.iter().all(|n| *n > 0),
+        "a shape is missing: {shapes:?}"
+    );
     let tally = compare(&functions, &plain, &calls, &dir, seed);
     println!("  seed {seed:#x}, plain names: {tally:?}");
     assert!(
@@ -2420,6 +2495,27 @@ fn explore(seed: u64) {
         "  seed {seed:#x}, hostile names: {} functions, {tally:?}",
         hostile.len()
     );
+}
+
+/// `around` is the innermost loop, `true` for a `for`.
+fn count_breaks(body: &[Stmt], around: Option<bool>, found: &mut [usize; 4]) {
+    let breaks = |body: &[Stmt]| body.last() == Some(&Stmt::Break);
+    for s in body {
+        match s {
+            Stmt::Break => found[usize::from(around.expect("a loop around it"))] += 1,
+            Stmt::If(_, body, other) => {
+                found[3] += usize::from(breaks(body) && breaks(other));
+                count_breaks(body, around, found);
+                count_breaks(other, around, found);
+            }
+            Stmt::While(.., body) => count_breaks(body, Some(false), found),
+            Stmt::For(.., body) => {
+                found[2] += usize::from(breaks(body));
+                count_breaks(body, Some(true), found);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn compile(function: &str) -> Result<String, mlc::CompileError> {

@@ -501,6 +501,10 @@ export fn guarded(xs: [i32], n: i32) -> [i32]! { return xs[0..min(n, len(xs))] }
             "LANGUAGE.md refuses this: {refused}"
         );
     }
+    let unmarked = "export fn f(xs: [i32]) -> i32 { let ys = xs[0..1] return len(ys) }";
+    assert!(mlc::compile_to_ir(unmarked).is_err());
+    let marked = unmarked.replace("-> i32", "-> i32!");
+    mlc::compile_to_ir(&marked).unwrap_or_else(|e| panic!("{e}\n{marked}"));
 }
 
 /// The module with functions that only check, and what the bullets under it say.

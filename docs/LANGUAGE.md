@@ -211,7 +211,7 @@ export fn different_items(items: [i32], kinds: i32) -> i32! {
 }
 ```
 
-- 값은 `i32` · `f64` · `bool`이고 길이는 아무 `i32` 식이다. 길이가 음수면 빈 목록이다. 길이는 나중에 바뀌지 않고, 원소를 나열하는 `[1, 2, 3]`은 없다.
+- 값은 `i32` · `f64` · `bool`이고 길이는 아무 `i32` 식이다. 길이가 음수면 빈 목록이다. 원소를 나열하는 `[1, 2, 3]`은 없다. 길이를 늘리는 것은 아래의 `push`뿐이다.
 - **`[값; 길이]`는 `let xs =` · `let mut xs =` · `xs =`의 오른쪽 전체에만 선다.** 인자로 넘기거나 `len`을 재려면 먼저 이름을 붙인다.
 - **배열을 `=`로 받으면 복사다**: `let mut left = stock`. 그 뒤 하나를 고쳐도 다른 하나는 그대로다. 원소 수만큼 일하므로 반복문 안에서는 조심한다.
 - 읽기 `xs[i]` · `len(xs)` · 배열 파라미터에 넘기기는 파라미터와 같다. 받은 함수는 읽기만 한다. 배열 **파라미터**의 원소는 고칠 수 없다 — 복사한 목록을 고친다.
@@ -256,7 +256,36 @@ export fn sum_of_top(values: [i32], count: i32) -> i32! {
 - **배열을 돌려주는 방법은 둘이고 한 함수에서 섞지 않는다.** 목록을 만들어 `return xs`로 끝내거나, 위 `window_sums`처럼 `result n`으로 길이를 적고 원소를
   하나씩 쓴다. 호스트에게는 같은 함수로 보인다. 호스트가 길이만 물어도 `return xs`인 함수는 끝까지 돌고, `result n`인 함수는 거기서 멈춘다.
   길이를 일찍 알고 원소 계산이 길면 `result n`이 낫다.
-- 길이를 끝에 가서야 알면 넉넉한 길이로 만든 목록에 채우며 개수 `k`를 세고, `result k` 뒤에 앞의 `k`개를 옮긴다. 목록을 자르는 방법은 없다.
+
+**길이를 끝에 가서야 아는 목록은 비워 두고 시작해 `push(xs, v)`로 하나씩 더한다**(SPEC-growing-lists):
+
+```mls
+error STRANDED = 1
+
+export fn stops(stations: [i32], distance: i32, reach: i32) -> [i32]! {
+  let mut filled = [0; 0]
+  let mut here = 0
+  while distance - here > reach {
+    let mut next = -1
+    for i in 0..len(stations) {
+      if stations[i] > here && stations[i] - here <= reach { next = i }
+    }
+    if next < 0 { fail STRANDED }
+    push(filled, next)
+    here = stations[next]
+  }
+  return filled
+}
+```
+
+- 빈 목록은 `[0; 0]` · `[0.0; 0]` · `[false; 0]`이다. 앞의 값은 원소의 타입만 정한다. 길이를 적어 만든 목록, 복사한 목록, 함수에서 받은 목록에도 더할 수 있다.
+- **`push`는 값을 주지 않는 문장이다.** 한 줄에 `push(xs, v)`만 쓰고 `try`를 붙이지 않는다. `xs.push(v)`와 `xs + [v]`는 없다.
+- `let mut` 목록에만 더한다. 배열 파라미터에는 더할 수 없으므로 복사해서 더하고 `return`한다.
+- `v`를 먼저 계산하고 그다음 늘린다: `push(xs, len(xs))`가 더하는 값은 늘기 전의 길이다. 뒤의 `len(xs)`와 `xs[i]`는 늘어난 목록을 본다.
+- `for i in 0..len(xs)`는 시작할 때의 길이만큼 돌고, `while i < len(xs)`는 바퀴마다 길이를 다시 본다.
+- 메모리가 없으면 목록을 만들 때처럼 `-4`다. 길이를 처음부터 알면 `[0; n]`을 만들어 `xs[i] = v`로 채우는 쪽이 빠르다.
+- 키워드가 아니며, 모듈이 `fn push`를 선언했으면 그 모듈에서는 **그 함수가 불린다**.
+- 다 만든 목록의 앞부분만 돌려주려면 `result k` 뒤에 `k`개를 옮긴다. 목록을 자르는 방법은 없다.
 
 **검사만 하는 내부 함수는 결과를 적지 않는다**(SPEC-check-functions). `!`를 매개변수 바로 뒤에 붙이고, 부를 때는 `try`로 한 줄을 쓴다:
 
@@ -623,6 +652,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 - **내장 함수** `floor(x)` · `ceil(x)` · `round(x)` · `trunc(x)` — `f64 -> f64`, **C의 `<math.h>`와
   정확히 같다**(0의 부호·NaN·inf 포함, 실제 C 호스트에서 대조). `round`는 0에서 먼 쪽 사사오입.
   **키워드가 아니라 내장 시그니처**라 `let round = 0` 같은 이름은 계속 쓸 수 있다. 동명 함수 선언은 거부
+- **내장 문장** `push(xs, v)` — 목록의 끝에 원소 하나를 더한다(위의 표기 절). 함수 선언 `fn push`는 `min`처럼 허용된다.
 - **내장 함수** `min(a, b)` · `max(a, b)` — `i32` 둘이나 `f64` 둘(위의 표기 절). NaN을 돌려주므로 C의 `fmin`과 **다르다**(DP-AD6).
   위의 넷과 달리 동명 함수를 선언할 수 있고, 그러면 그 함수가 이긴다(DP-AD4). `-0.0`과 `0.0`은 같으므로 첫째가 나온다
 - **명시적 변환** `e as f64` / `e as i32`. 단항보다 **느슨하게**, `*`·`/`보다 **강하게** 결합한다

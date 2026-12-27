@@ -229,13 +229,13 @@
 
 > ## ▶ 여기서 시작한다
 >
-> ### 2026-12-27 기준 (4) — **새 작성자 다섯이 `break`를 스스로 썼다 (§9-98)**
+> ### 2026-12-27 기준 (5) — **`push(xs, v)`가 들어왔다 (§9-99)**
 >
-> `split`이 아닌 새 업무 모듈 넷에서 다섯 모두 `break`를 썼고 150,000호출에 틀린 답이 없다. `continue`는 쓴 작성자가 없고 둘만 없다고 적어 닫힌 채로 둔다.
+> `push`를 쓰는 열다섯 벌이 165,000호출 모두 원본과 같고, 전에 컴파일되던 소스 1,637개의 생성 코드는 바이트까지 같다. 목록의 일부 `xs[from..to]`는 확정됐고 아직 없다.
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로(순서는 측정에서 나온 권고이고, SPEC은 사용자 확인이 먼저다):
 >
-> 1. **GL-1: `push(xs, v)` 구현** — `docs/slices/SPEC-growing-lists.md` §6(확정, 구현 전). 이어서 GL-2(`xs[from..to]`), GL-3(새 작성자 측정). 세기와 시제품 측정은 그 SPEC의 §0에 있다. 처음으로 목록의 길이가 대입 없이 바뀌므로 §6의 함정부터 읽는다.
+> 1. **GL-2: `xs[from..to]` 구현** — `docs/slices/SPEC-growing-lists.md` §2.2와 §6(확정). `return`과, 이름이 복사가 되는 `=`의 오른쪽에 선다. 두 기능을 함께 쓰는 예제와 C 호스트, §1의 모듈도 여기서 한다. 이어서 GL-3(새 작성자 측정).
 > 2. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
 > 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors` · `choose` · `fresh` · `break` · `stop` · `prefix`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
@@ -247,8 +247,8 @@
 > **컴파일러 PR에서 `…_for_the_compiler_source_seed`가 빨개지면** 그 PR이 만든 결함이 아닐 수 있다 — `compiler/src`가 바뀌면
 > 새 입력을 본다. 보고된 소스로 `main`에서 재현해 보고, 거기서도 나면 그 결함을 먼저 고친다(DP-X5, §9-81).
 >
-> 📌 **본문은 §9-98이다**(`docs/history/9-98.md`). 그 앞의 항목(`break` 구현)은
-> 바이트 그대로 옮겼다 — 지금은 `docs/history/start-block-072.md`다.
+> 📌 **본문은 §9-99다**(`docs/history/9-99.md`). 그 앞의 항목(`break`의 새 작성자 측정)은
+> 바이트 그대로 옮겼다 — 지금은 `docs/history/start-block-073.md`다.
 >
 >
 > ### 그 앞의 항목들 — **본문은 `docs/history/start-block-NNN.md`로 옮긴다 (2026-09-23부터)**

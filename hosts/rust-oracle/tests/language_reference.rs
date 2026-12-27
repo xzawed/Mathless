@@ -313,6 +313,10 @@ fn the_documented_returned_lists_compile_and_answer() {
         "export fn f(xs: [i32]) -> i32! { let ys = try ranking(xs) return len(ys) }",
         "fn counted(n: i32) -> [i32]! { result n }\n\
          export fn f(n: i32) -> i32! { let ys = try counted(n) return len(ys) }",
+        "export fn f(n: i32) -> [i32]! { let empty = [0; 0] return empty }",
+        "export fn f(xs: [i32]) -> [i32]! { return xs[0..0] }",
+        "export fn f(n: i32) -> [f64]! { let ys = [0.5; n] return ys }",
+        "export fn f(n: i32) -> [bool]! { let ys = [true; n] return ys }",
     ] {
         with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
     }
@@ -327,6 +331,9 @@ fn the_documented_returned_lists_compile_and_answer() {
         "export fn f(s: string) -> [string]! { result 1 }",
         "export fn f(xs: [i32]) -> [i32]! { if len(xs) == 0 { return xs } result 1 }",
         "export fn f(xs: [i32]) -> [i32]! { result 1 return xs }",
+        "export fn f(n: i32) -> [i32]! { return [0; 0] }",
+        "export fn f(n: i32) -> [i32]! { let out = [0; n] return out }",
+        "export fn f(n: i32) -> [i32]! { let result = [0; n] return result }",
     ] {
         assert!(
             with(refused).is_err(),

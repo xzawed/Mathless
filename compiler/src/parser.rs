@@ -1306,11 +1306,13 @@ impl Parser {
         match self.peek() {
             Token::Assign => self.err(format!(
                 "there is no `..=` in Mathless — the element at the end of a range is not in the \
-                 part, so to include the one at `b` write `{name}[a..b + 1]`"
+                 part, so to include the one at `b` write `{name}[a..b + 1]`, or for a string \
+                 `byte_slice({name}, a, b + 1)`"
             )),
             Token::RBracket => self.err(format!(
                 "a part of an array has both ends written — up to its last element it is \
-                 `{name}[from..len({name})]`"
+                 `{name}[from..len({name})]`, or for a string \
+                 `byte_slice({name}, from, byte_len({name}))`"
             )),
             _ => {
                 let to = self.parse_expr()?;
@@ -1668,7 +1670,7 @@ impl Parser {
                     if self.peek() == &Token::DotDot {
                         return self.err_as_written(format!(
                             "a part of an array has both ends written — from the front it is \
-                             `{s}[0..to]`"
+                             `{s}[0..to]`, or for a string `byte_slice({s}, 0, to)`"
                         ));
                     }
                     let index = self.parse_expr()?;

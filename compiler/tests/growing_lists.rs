@@ -440,6 +440,22 @@ fn a_part_that_is_refused_says_what_to_write() {
             &["'s' is a string", "`byte_slice(s, from, to)`"],
             "if byte_slice(s, 0, 3) == \"abc\" { return 1 } return 0",
         ),
+        // The parser speaks before anybody knows what `s` is, so it says both.
+        (
+            "if s[..3] == \"abc\" { return 1 } return 0",
+            &["both ends", "string", "`byte_slice(s, 0, to)`"],
+            "let to = 3 if byte_slice(s, 0, to) == \"abc\" { return 1 } return 0",
+        ),
+        (
+            "if s[n..] == \"abc\" { return 1 } return 0",
+            &["both ends", "string", "`byte_slice(s, from, byte_len(s))`"],
+            "let from = n if byte_slice(s, from, byte_len(s)) == \"abc\" { return 1 } return 0",
+        ),
+        (
+            "if s[0..=2] == \"abc\" { return 1 } return 0",
+            &["no `..=`", "string", "`byte_slice(s, a, b + 1)`"],
+            "let a = 0 let b = 2 if byte_slice(s, a, b + 1) == \"abc\" { return 1 } return 0",
+        ),
         (
             "let xs = n[0..3] return 0",
             &["'n' is i32, not an array"],

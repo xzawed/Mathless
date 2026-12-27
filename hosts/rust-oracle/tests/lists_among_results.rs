@@ -249,6 +249,67 @@ fn a_new_list_can_be_returned_at_once() {
 }
 
 /// The type of the list is there because the declaration names it: no statement here makes one.
+/// What `LANGUAGE.md` advises: a sum that can leave i32 is handed on as `f64`, and only the export
+/// that answers with it converts. An export that wants the other list is then left alone. Two of
+/// five new authors shared an i32 sum and lost the other answer with it (HISTORY 9-103).
+#[test]
+fn a_sum_kept_as_f64_does_not_take_the_other_list_with_it() {
+    let host = Host::new(
+        r#"
+fn whole(xs: [i32]) -> (signs: [i32], sums: [i32])! {
+  let mut signs = [0; 0]
+  let mut sums = [0; 0]
+  let mut sum = 0
+  for i in 0..len(xs) {
+    sum = sum + xs[i]
+    push(signs, if xs[i] < 0 { -1 } else { 1 })
+    push(sums, sum)
+  }
+  return (signs, sums)
+}
+fn wide(xs: [i32]) -> (signs: [i32], sums: [f64])! {
+  let mut signs = [0; 0]
+  let mut sums = [0.0; 0]
+  let mut sum = 0.0
+  for i in 0..len(xs) {
+    sum = sum + xs[i] as f64
+    push(signs, if xs[i] < 0 { -1 } else { 1 })
+    push(sums, sum)
+  }
+  return (signs, sums)
+}
+export fn whole_signs(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let (signs, _) = try whole(xs)
+  return signs
+}
+export fn wide_signs(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let (signs, _) = try wide(xs)
+  return signs
+}
+export fn wide_sums(xs: [i32], a: i32, b: i32) -> [i32]! {
+  let (_, sums) = try wide(xs)
+  let mut answer = [0; len(sums)]
+  for i in 0..len(sums) { answer[i] = sums[i] as i32 }
+  return answer
+}
+"#,
+        "sum_as_f64",
+    );
+    let far = [i32::MAX, 1, -5];
+    host.same("whole_signs", &far, 0, 0, Err(OVERFLOW));
+    host.same("wide_signs", &far, 0, 0, Ok(vec![1, 1, -1]));
+    host.same("wide_sums", &far, 0, 0, Err(OVERFLOW));
+    let near = [i32::MAX, -1, 1];
+    host.same("whole_signs", &near, 0, 0, Ok(vec![1, -1, 1]));
+    host.same(
+        "wide_sums",
+        &near,
+        0,
+        0,
+        Ok(vec![i32::MAX, i32::MAX - 1, i32::MAX]),
+    );
+}
+
 #[test]
 fn a_module_that_only_declares_a_list_builds() {
     let src = "error BAD = 7

@@ -9,24 +9,6 @@ error E_LENGTHS = 1
 error E_NO_ITEM = 2
 error E_BAD_COUNT = 3
 
-const NOBODY = -1
-
-// The positions of the values, the largest first. Of two equal ones the first comes first.
-fn largest_first(values: [i32]) -> [i32]! {
-  let n = len(values)
-  let mut used = [false; n]
-  let mut order = [0; n]
-  for place in 0..n {
-    let mut best = NOBODY
-    for i in 0..n {
-      if !used[i] && (best == NOBODY || values[i] > values[best]) { best = i }
-    }
-    used[best] = true
-    order[place] = best
-  }
-  return order
-}
-
 fn check_orders(stock: [i32], items: [i32], wanted: [i32], urgency: [i32])! {
   if len(wanted) != len(items) || len(urgency) != len(items) { fail E_LENGTHS }
   for i in 0..len(items) {
@@ -38,7 +20,8 @@ fn check_orders(stock: [i32], items: [i32], wanted: [i32], urgency: [i32])! {
 // `let mut left = stock` is a copy. The host's array is borrowed, and stays what it was.
 fn filled(stock: [i32], items: [i32], wanted: [i32], urgency: [i32]) -> [bool]! {
   try check_orders(stock, items, wanted, urgency)
-  let order = try largest_first(urgency)
+  // Where the orders stand, the most urgent first. Of two equally urgent the first comes first.
+  let order = positions_desc(urgency)
   let mut left = stock
   let mut done = [false; len(items)]
   for place in 0..len(order) {

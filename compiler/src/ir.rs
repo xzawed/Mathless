@@ -261,6 +261,17 @@ pub enum IrListFrom {
         from: IrExpr,
         to: IrExpr,
     },
+    /// The positions `0..len` of the arrays in `keys`, in the order of their elements
+    /// (SPEC-sorted-positions). There is at least one key.
+    ///
+    /// The first key decides; where it is equal, the next; and where all are, the lower position
+    /// comes first. A number comes before what is no number whichever way the order runs, two that
+    /// are no number are equal, and so are the two zeros. Arrays of different lengths are
+    /// [`crate::abi::ML_ST_INDEX_OUT_OF_RANGE`], judged before any memory is asked for.
+    Positions {
+        keys: Vec<(String, IrArrayElem)>,
+        descending: bool,
+    },
 }
 
 impl IrListFrom {
@@ -269,7 +280,7 @@ impl IrListFrom {
         match self {
             IrListFrom::Fill { value, length } => vec![value, length],
             IrListFrom::Part { from, to, .. } => vec![from, to],
-            IrListFrom::Copy(_) => vec![],
+            IrListFrom::Copy(_) | IrListFrom::Positions { .. } => vec![],
         }
         .into_iter()
     }
@@ -548,6 +559,9 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         IrStmt::NewList { from, .. } => match from {
             IrListFrom::Part { array, .. } => Some(array.clone()),
             IrListFrom::Fill { .. } | IrListFrom::Copy(_) => from.exprs().find_map(first_index_in),
+            // Several of different lengths fail too, but nothing here is indexed. A body that is
+            // refused for the memory hears about that.
+            IrListFrom::Positions { .. } => None,
         },
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)
@@ -656,12 +670,30 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
 
 /// Is there a `push` in this module? Then its lists carry a capacity beside the length.
 pub fn module_pushes(module: &IrModule) -> bool {
-    fn pushes(body: &[IrStmt]) -> bool {
+    has_statement(module, |s| matches!(s, IrStmt::Push { .. }))
+}
+
+/// Does this module put positions in order? Then it carries the code that does.
+pub fn module_orders(module: &IrModule) -> bool {
+    has_statement(module, |s| {
+        matches!(
+            s,
+            IrStmt::NewList {
+                from: IrListFrom::Positions { .. },
+                ..
+            }
+        )
+    })
+}
+
+fn has_statement(module: &IrModule, wanted: fn(&IrStmt) -> bool) -> bool {
+    fn found(body: &[IrStmt], wanted: fn(&IrStmt) -> bool) -> bool {
         body.iter().any(|s| match s {
-            IrStmt::Push { .. } => true,
-            IrStmt::If { body, other, .. } => pushes(body) || pushes(other),
-            IrStmt::While { body, .. } | IrStmt::For { body, .. } => pushes(body),
+            _ if wanted(s) => true,
+            IrStmt::If { body, other, .. } => found(body, wanted) || found(other, wanted),
+            IrStmt::While { body, .. } | IrStmt::For { body, .. } => found(body, wanted),
             IrStmt::NewList { .. }
+            | IrStmt::Push { .. }
             | IrStmt::SetElem { .. }
             | IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
@@ -677,7 +709,7 @@ pub fn module_pushes(module: &IrModule) -> bool {
             | IrStmt::Fail(_) => false,
         })
     }
-    module.functions.iter().any(|f| pushes(&f.body))
+    module.functions.iter().any(|f| found(&f.body, wanted))
 }
 
 impl IrFunction {
@@ -924,7 +956,12 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         // an INPUT array.
         IrStmt::ResultSet { .. } | IrStmt::SetElem { .. } => true,
         IrStmt::NewList { from, .. } => {
-            matches!(from, IrListFrom::Part { .. }) || from.exprs().any(in_expr)
+            let outside = match from {
+                IrListFrom::Part { .. } => true,
+                IrListFrom::Positions { keys, .. } => keys.len() > 1,
+                IrListFrom::Fill { .. } | IrListFrom::Copy(_) => false,
+            };
+            outside || from.exprs().any(in_expr)
         }
         IrStmt::ResultLen(e)
         | IrStmt::Return(e)

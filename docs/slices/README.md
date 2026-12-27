@@ -77,7 +77,7 @@ TDD 구현 → Grok 검증 → PR** 순서를 따른다(`CLAUDE.md` "개발 방�
 | [`break`](SPEC-break.md) | ✅ **구현 완료** (2026-12-27) | 가장 안쪽의 `for`나 `while`을 끝낸다 — 회차를 계산해 봐야 끝을 아는 반복에서 깃발이 필요 없다. `continue`는 넣지 않는다 | #410 / #411 · §9-97 |
 | [늘어나는 목록과 목록의 일부](SPEC-growing-lists.md) | ✅ **구현 완료** (2026-12-27) | `push(xs, v)`와 `xs[from..to]` — 길이를 끝에 가서야 아는 결과에서 넉넉한 길이의 어림, 개수 변수, 옮기는 반복문이 필요 없다 | #413 / #414, #415 · §9-101 |
 | [목록과 다른 결과를 함께 돌려주기](SPEC-lists-among-results.md) | ✅ **구현 완료** (2026-12-27) | `-> (vans: [i32], loads: [i32])!`와 `return [0; 0]` — 한 계산이 아는 목록 둘을 다시 계산하거나 한 목록에 이어 담지 않는다 | #417 / #418 · #419 |
-| [순서대로 늘어놓은 위치](SPEC-sorted-positions.md) | 🔨 **SPEC 확정 · 구현 전** (2026-12-27) | `positions_desc(points, differences)` — 큰 것부터의 위치를 새 목록으로 준다. 손으로 쓴 정렬을 대신한다 | #421 / — |
+| [순서대로 늘어놓은 위치](SPEC-sorted-positions.md) | ✅ **완료** (2026-12-27) | `positions_desc(points, differences)` — 큰 것부터의 위치를 새 목록으로 준다. 손으로 쓴 정렬을 대신한다 | #421 / #422 |
 
 > **2026-09-25에 행을 한 줄로 접었다.** 접기 전의 서술은 [`../history/slices-index.md`](../history/slices-index.md)에
 > 바이트 그대로 있다. **새 행도 한 줄로 쓴다** — 행당 400 B(`every_slice_index_row_is_one_line`)이고, 경위는 그

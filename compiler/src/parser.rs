@@ -1209,6 +1209,16 @@ impl Parser {
                 Self::RECEIVE_THEN_ASSIGN
             )),
             Token::Semicolon => self.err(Self::NO_SEPARATOR),
+            // `f(xs)[0]` and `xs[0..n][1]`: the value before it ended, and an index was meant.
+            Token::LBracket
+                if self.pos > 0
+                    && matches!(self.toks[self.pos - 1].tok, Token::RParen | Token::RBracket) =>
+            {
+                self.err(
+                    "only a name is followed by `[…]` — give the list before it a name first, \
+                     `let xs = …`, and read `xs[…]`",
+                )
+            }
             // The name is not what is wrong, the end after it is. That also lets the lexer speak
             // when it stopped there: `xs.push(1)` and `c.tier = 1` were told about `xs` and `c`.
             Token::Ident(name) if self.peek_at(1) == &Token::Eof => {

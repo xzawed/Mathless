@@ -154,6 +154,12 @@ pub const MAX_BUILTIN: &str = "max";
 /// may be declared by the module, and then the module's own is the one called.
 pub const PUSH_BUILTIN: &str = "push";
 
+/// `positions_desc(xs, …)` and `positions_asc(xs, …)` (`SPEC-sorted-positions`), which the module
+/// may declare as well. The word says what is given: a position and an i32 element have one type,
+/// so nothing but the name can tell an author which it is (DP-SP2).
+pub const POSITIONS_DESC_BUILTIN: &str = "positions_desc";
+pub const POSITIONS_ASC_BUILTIN: &str = "positions_asc";
+
 /// The most decimal places `fixed` will produce. An f64 carries about 15–16 significant
 /// digits, so a tenth place is past what the value can justify — and this slice exists
 /// because silently producing digits nobody can trust is the defect it closes.
@@ -1461,13 +1467,40 @@ fn unknown_function(fname: &str, callee: &str) -> TypeError {
              no value — it is a statement of its own, without `try`: `{PUSH_BUILTIN}(xs, value)`"
         ));
     }
+    if is_sort(callee) {
+        return TypeError::new(format!("function '{fname}': {}", sorting()));
+    }
     TypeError::new(format!(
         "function '{fname}': unknown function '{callee}' — a function is declared in the same \
          file with `fn`, and the only built-ins are `floor`, `ceil`, `round`, `trunc`, \
          `{MIN_BUILTIN}`, `{MAX_BUILTIN}`, `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, \
-         `{BYTE_SLICE_BUILTIN}`, `{FIXED_BUILTIN}`, `{GROUPED_BUILTIN}` and the statement \
+         `{BYTE_SLICE_BUILTIN}`, `{FIXED_BUILTIN}`, `{GROUPED_BUILTIN}`, \
+         `{POSITIONS_DESC_BUILTIN}`, `{POSITIONS_ASC_BUILTIN}` and the statement \
          `{PUSH_BUILTIN}(xs, value)`. An i32 becomes text with `n as string`"
     ))
+}
+
+/// What other languages call putting a list in order.
+pub(crate) fn is_sort(name: &str) -> bool {
+    matches!(name, "sort" | "sorted")
+}
+
+/// What someone who writes [`is_sort`] is told, as a function and as a method.
+pub(crate) fn sorting() -> String {
+    format!(
+        "no list is put in order in place — `let order = {POSITIONS_ASC_BUILTIN}(xs)` gives the \
+         positions of its elements, the smallest first (`{POSITIONS_DESC_BUILTIN}(xs)`: the \
+         largest), and `xs[order[i]]` reads them in that order"
+    )
+}
+
+/// Whether the name of one of the two that give positions runs from the largest.
+fn positions_run_down(name: &str) -> Option<bool> {
+    match name {
+        POSITIONS_DESC_BUILTIN => Some(true),
+        POSITIONS_ASC_BUILTIN => Some(false),
+        _ => None,
+    }
 }
 
 /// The built-ins whose text can only stand in a `return`.
@@ -1480,6 +1513,7 @@ fn is_builtin(name: &str) -> bool {
     is_text_builtin(name)
         || matches!(name, LEN_BUILTIN | BYTE_LEN_BUILTIN)
         || chooser(name).is_some()
+        || positions_run_down(name).is_some()
 }
 
 /// The operator a call to `min` or `max` lowers to. Unlike every other built-in, these two may be
@@ -1685,6 +1719,11 @@ fn check_call_alone(
             TypeError::new(format!(
                 "function '{fname}': `{callee}` gives text, and nothing here receives it — a \
                  text is returned: `return {callee}(…)`"
+            ))
+        } else if positions_run_down(callee).is_some() {
+            TypeError::new(format!(
+                "function '{fname}': `{callee}` changes no list — it gives a new one, of \
+                 positions, and nothing here receives it: write `let order = {callee}(…)`"
             ))
         } else if is_builtin(callee) {
             TypeError::new(format!(
@@ -2062,7 +2101,12 @@ fn check_call_many(
                 "function '{fname}': `{callee}` has one result, a string, and there is nowhere \
                  for one to live in a local — write it in the `return`"
             )),
-            LEN_BUILTIN | BYTE_LEN_BUILTIN | MIN_BUILTIN | MAX_BUILTIN => TypeError::new(format!(
+            LEN_BUILTIN
+            | BYTE_LEN_BUILTIN
+            | MIN_BUILTIN
+            | MAX_BUILTIN
+            | POSITIONS_DESC_BUILTIN
+            | POSITIONS_ASC_BUILTIN => TypeError::new(format!(
                 "function '{fname}': `{callee}` has one result — write `let {} = {callee}(…)`",
                 one_name()
             )),
@@ -2711,9 +2755,11 @@ fn check_stmt(
             }
             // A list that never gets a name. One that has a name is an expression, and what a
             // backend does with it depends on whose it is.
-            if matches!(e, Expr::Part { .. } | Expr::NewList { .. }) {
+            if matches!(e, Expr::Part { .. } | Expr::NewList { .. })
+                || called_positions(e, sigs).is_some()
+            {
                 let Bound::List(elem, from) = check_bound(e, scope, fname, sigs)? else {
-                    unreachable!("a part and a new list are lists");
+                    unreachable!("a part, a new list and positions are lists");
                 };
                 if ret != IrType::Array(elem) {
                     return Err(returns_another_type(fname, IrType::Array(elem), sigs));
@@ -2941,9 +2987,11 @@ impl Bound {
     fn copied(&self) -> Option<&str> {
         match self {
             Bound::List(_, IrListFrom::Copy(array)) => Some(array),
-            Bound::List(_, IrListFrom::Fill { .. } | IrListFrom::Part { .. }) | Bound::Value(_) => {
-                None
-            }
+            Bound::List(
+                _,
+                IrListFrom::Fill { .. } | IrListFrom::Part { .. } | IrListFrom::Positions { .. },
+            )
+            | Bound::Value(_) => None,
         }
     }
 }
@@ -2976,6 +3024,13 @@ fn check_bound(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<Boun
         let (elem, from) = check_part(name, from, to, scope, fname, sigs)?;
         return Ok(Bound::List(elem, from));
     }
+    if let Some((name, descending, args)) = called_positions(e, sigs) {
+        let keys = check_keys(name, args, scope, fname)?;
+        return Ok(Bound::List(
+            IrArrayElem::I32,
+            IrListFrom::Positions { keys, descending },
+        ));
+    }
     let value = check_expr(e, scope, fname, sigs)?;
     let IrType::Array(elem) = value.ty else {
         return Ok(Bound::Value(value));
@@ -2984,6 +3039,54 @@ fn check_bound(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<Boun
         unreachable!("no expression but a name is an array: {:?}", value.kind);
     };
     Ok(Bound::List(elem, IrListFrom::Copy(array)))
+}
+
+/// A call to one of the two built-ins that give positions, and not to a function of this file
+/// with that name: which, whether it runs from the largest, and what it is given.
+fn called_positions<'a>(e: &'a Expr, sigs: &Sigs) -> Option<(&'a str, bool, &'a [Expr])> {
+    let Expr::Call { name, args } = e else {
+        return None;
+    };
+    let descending = positions_run_down(name).filter(|_| !sigs.contains_key(name))?;
+    Some((name, descending, args))
+}
+
+/// What `positions_desc` and `positions_asc` are given: one name or more, each of an array of
+/// numbers. Which lengths they have is known at run time.
+fn check_keys(
+    callee: &str,
+    args: &[Expr],
+    scope: &Scope,
+    fname: &str,
+) -> Result<Vec<(String, IrArrayElem)>, TypeError> {
+    let refuse = |why: String| Err(TypeError::new(format!("function '{fname}': {why}")));
+    if args.is_empty() {
+        return refuse(format!(
+            "`{callee}` takes at least one list — `{callee}(xs)`, or `{callee}(xs, ys)`, where \
+             `ys` decides between elements of `xs` that are equal"
+        ));
+    }
+    let mut keys = Vec::with_capacity(args.len());
+    for arg in args {
+        let Expr::Var(name) = arg else {
+            return refuse(format!(
+                "`{callee}` takes the name of each list, of [i32] or [f64] — give a list that is \
+                 made here a name first, with `let xs = …`"
+            ));
+        };
+        let elem = match scope.get(name) {
+            Some((IrType::Array(elem @ (IrArrayElem::I32 | IrArrayElem::F64)), _)) => *elem,
+            Some((ty, _)) => {
+                return refuse(format!(
+                    "'{name}' is {ty}, and `{callee}` orders the elements of a list of [i32] or \
+                     [f64]"
+                ))
+            }
+            None => array_to_read(name, scope, fname)?,
+        };
+        keys.push((name.clone(), elem));
+    }
+    Ok(keys)
 }
 
 /// The element type of the array `name`, for reading an element of it or a part.
@@ -3637,6 +3740,10 @@ fn check_branch(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrE
             }
         }
     }
+    if let Some((name, _, args)) = called_positions(e, sigs) {
+        check_keys(name, args, scope, fname)?;
+        return refused("an array");
+    }
     match e {
         Expr::NewList { .. } => return refused("an array"),
         // Of a string, or of nothing at all, it is another mistake.
@@ -4017,6 +4124,14 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
         Expr::TryCall { name, .. } => Err(misplaced_try(name, scope, fname, sigs)),
         Expr::Call { name, args } => {
             let Some(sig) = sigs.get(name) else {
+                if let Some((name, _, args)) = called_positions(e, sigs) {
+                    check_keys(name, args, scope, fname)?;
+                    return Err(TypeError::new(format!(
+                        "function '{fname}': `{name}(…)` is a list of its own, and stands alone \
+                         after `return`, `let xs =` or `xs =` — give it a name first, and use \
+                         the name here"
+                    )));
+                }
                 return match chooser(name) {
                     Some(op) => check_chooser(op, name, args, scope, fname, sigs),
                     None => Err(unknown_function(fname, name)),

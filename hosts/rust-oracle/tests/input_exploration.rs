@@ -8,7 +8,7 @@
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
 //! helpers without a result, called by `try` as a statement, and lists of i32, made, copied,
-//! written into, made longer by `push`, cut, replaced, passed on, and returned, to the host or to
+//! written into, made longer by `push`, cut, put in order, replaced, passed on, and returned, to the host or to
 //! a caller in the module — builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
 //! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
@@ -176,6 +176,8 @@ enum Made {
     Copy(usize),
     /// `array[from..to]`
     Part(usize, Num, Num),
+    /// `positions_desc(array, …)`, or `positions_asc` where this is `false`.
+    Order(bool, Vec<usize>),
     /// `try helper(…)`
     Call(Call2),
 }
@@ -561,7 +563,9 @@ impl<'a> Gen<'a> {
             }
         }
         if self.chance(2) {
-            return if self.chance(2) {
+            return if self.chance(3) {
+                self.order()
+            } else if self.chance(2) {
                 self.part()
             } else {
                 Made::Copy(self.array())
@@ -590,6 +594,15 @@ impl<'a> Gen<'a> {
             }
         };
         Made::Part(array, from, to)
+    }
+
+    /// The positions of one array or more, which have one length mostly when they are one array.
+    fn order(&mut self) -> Made {
+        let mut keys = vec![self.array()];
+        while keys.len() < 3 && self.chance(3) {
+            keys.push(self.array());
+        }
+        Made::Order(self.chance(2), keys)
     }
 
     /// The length of a list.
@@ -700,8 +713,9 @@ impl<'a> Gen<'a> {
 
     /// A list in a `return`, where no call may stand beside others.
     fn given_back(&mut self, depth: u32) -> Made {
-        match self.rng.below(6) {
+        match self.rng.below(7) {
             0 | 1 => self.part(),
+            6 => self.order(),
             2 => {
                 let value = self.expr(depth);
                 Made::Fill(value, self.short())
@@ -1287,6 +1301,11 @@ impl Writer<'_> {
                 let (from, to) = (self.num(from, 0), self.num(to, 0));
                 format!("{}[{from}..{to}]", self.names[*array])
             }
+            Made::Order(down, keys) => {
+                let way = if *down { "desc" } else { "asc" };
+                let keys: Vec<&str> = keys.iter().map(|k| self.names[*k].as_str()).collect();
+                format!("positions_{way}({})", keys.join(", "))
+            }
             Made::Call(call) => self.call(call),
         }
     }
@@ -1832,6 +1851,19 @@ impl Eval<'_> {
                     return Err(OUT_OF_RANGE);
                 }
                 self.array(*array)[from as usize..to as usize].to_vec()
+            }
+            // The library's stable sort, by the last key first: equal ones stay as they stood.
+            Made::Order(down, keys) => {
+                let len = self.array(keys[0]).len();
+                if keys.iter().any(|k| self.array(*k).len() != len) {
+                    return Err(OUT_OF_RANGE);
+                }
+                let mut order: Vec<i32> = (0..len as i32).collect();
+                for key in keys.iter().rev() {
+                    let of = |at: &i32| i64::from(self.array(*key)[*at as usize]);
+                    order.sort_by_key(|at| if *down { -of(at) } else { of(at) });
+                }
+                order
             }
             Made::Call(call) => one(self.call(call)?),
         })
@@ -2521,6 +2553,31 @@ fn explore(seed: u64) {
         "  seed {seed:#x}, lists: made, made for good, copied, replaced, by a copy, written \
          into, measured, passed, made longer, by a length, by the `while` it bounds, by the \
          `for`, a part declared, assigned, returned: {shapes:?}"
+    );
+    assert!(
+        shapes.iter().all(|n| *n > 0),
+        "a shape is missing: {shapes:?}"
+    );
+    // And with positions in order.
+    fn orders(l: &str) -> bool {
+        l.contains("positions_")
+    }
+    let shapes = [
+        lines(|l| orders(l) && l.starts_with("let")),
+        lines(|l| orders(l) && l.starts_with('v')),
+        lines(|l| orders(l) && l.starts_with("return positions_")),
+        lines(|l| orders(l) && l.starts_with("return (")),
+        lines(|l| l.contains("positions_desc(")),
+        lines(|l| l.contains("positions_asc(")),
+        lines(|l| {
+            let (_, keys) = l.split_once("positions_").unwrap_or_default();
+            keys.split_once(')')
+                .is_some_and(|(keys, _)| keys.contains(", "))
+        }),
+    ];
+    println!(
+        "  seed {seed:#x}, positions: declared, assigned, returned, among results, the largest \
+         first, the smallest first, by several lists: {shapes:?}"
     );
     assert!(
         shapes.iter().all(|n| *n > 0),

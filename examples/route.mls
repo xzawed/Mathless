@@ -22,23 +22,8 @@ export fn stops(stations: [i32], distance: i32, reach: i32) -> [i32]! {
   return filled
 }
 
-fn largest_first(values: [i32]) -> [i32]! {
-  let n = len(values)
-  let mut used = [false; n]
-  let mut order = [0; 0]
-  for place in 0..n {
-    let mut best = -1
-    for i in 0..n {
-      if !used[i] && (best < 0 || values[i] > values[best]) { best = i }
-    }
-    used[best] = true
-    push(order, best)
-  }
-  return order
-}
-
 // The `count` largest values, by where they stand; all of them when there are fewer.
 export fn best_items(values: [i32], count: i32) -> [i32]! {
-  let order = try largest_first(values)
+  let order = positions_desc(values)
   return order[0..max(0, min(count, len(order)))]
 }

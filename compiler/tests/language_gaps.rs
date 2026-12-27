@@ -152,10 +152,10 @@ fn string_operations_that_do_not_exist_yet() {
         "export fn f(s: string) -> i32 { return s as i32 }",
     );
     // `s[0..2]` is STILL rejected, but as of 2026-09-13 not because substring is missing —
-    // `byte_slice(s, 0, 2)` compiles. What is missing is `..` itself, which the LEXER refuses
-    // for the whole language (`SPEC-string-slice` DP-B3: opening it drags in `for` ranges and
-    // array slices). Same distinction `byte_len` left behind for `s.len`: the capability
-    // exists, the syntax does not, and they are different gaps (§9-38.1).
+    // `byte_slice(s, 0, 2)` compiles. What is missing is `..` for a STRING: a range stands in the
+    // header of a `for` and in a part of an array (`SPEC-growing-lists` §2.3). Same distinction
+    // `byte_len` left behind for `s.len`: the capability exists, the syntax does not, and they
+    // are different gaps (§9-38.1).
     rejected(
         "range syntax",
         "export fn f(s: string) -> string! { return s[0..2] }",

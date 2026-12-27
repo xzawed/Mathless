@@ -1069,25 +1069,50 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
         }
         // Giving a name another list drops the one it had, after the new one is made: Rust's
         // assignment is the contract. The arguments run left to right, as `IrListFrom` says.
-        IrStmt::NewList { name, to, from, .. } => {
-            let (make, args) = match from {
-                IrListFrom::Fill { value, length } => (
-                    "fill",
-                    format!("{}, {}", emit_expr(value, cx), emit_expr(length, cx)),
+        IrStmt::NewList { to, from, .. } => {
+            let made = match from {
+                IrListFrom::Fill { value, length } => format!(
+                    "MlList::fill({}, {})",
+                    emit_expr(value, cx),
+                    emit_expr(length, cx)
                 ),
                 IrListFrom::Copy(array) => {
                     let (elements, len) = array_parts(array, cx);
-                    ("copy", format!("{elements}, {len}"))
+                    format!("MlList::copy({elements}, {len})")
+                }
+                // Both ends, then the range, and only then the memory. An array of no elements
+                // may have no address, and then the only part of it is empty.
+                IrListFrom::Part { array, from, to } => {
+                    let (elements, len) = array_parts(array, cx);
+                    format!(
+                        "{{ let __f = {}; let __t = {}; \
+                         if __f < 0 || __t < __f || __t > {len} {{ {} }} \
+                         MlList::copy({elements}.wrapping_add(__f as usize), __t - __f) }}",
+                        emit_expr(from, cx),
+                        emit_expr(to, cx),
+                        out_of_range_bail(cx)
+                    )
                 }
             };
             let to = match to {
-                IrListTo::Let { mutable: true } => "let mut ",
-                IrListTo::Let { mutable: false } => "let ",
-                IrListTo::Assign => "",
+                IrListTo::Let {
+                    name,
+                    mutable: true,
+                } => format!("let mut {name}"),
+                IrListTo::Let {
+                    name,
+                    mutable: false,
+                } => format!("let {name}"),
+                IrListTo::Assign(name) => name.clone(),
+                // The caller's from here on, and so is the status when there was no memory.
+                IrListTo::Return => {
+                    let _ = writeln!(out, "{pad}return {made};");
+                    return;
+                }
             };
             let _ = writeln!(
                 out,
-                "{pad}{to}{name} = match MlList::{make}({args}) {{ Ok(__v) => __v, Err(__e) => {} }};",
+                "{pad}{to} = match {made} {{ Ok(__v) => __v, Err(__e) => {} }};",
                 abi.propagate()
             );
         }

@@ -38,9 +38,10 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
-/// The complete modules the section shows: an array return, lists, returned lists, `push`, checks,
-/// several results, text functions, choosing with `if`, and `break`. The document shows the last two first.
-fn examples() -> [String; 9] {
+/// The complete modules the section shows: an array return, lists, returned lists, `push`, a
+/// part of a list, checks, several results, text functions, choosing with `if`, and `break`. The
+/// document shows the last two first.
+fn examples() -> [String; 10] {
     let section = section();
     let mut blocks: Vec<String> = section
         .split("```mls\n")
@@ -48,13 +49,13 @@ fn examples() -> [String; 9] {
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
     blocks.rotate_left(2);
-    blocks.try_into().expect("nine ```mls blocks")
+    blocks.try_into().expect("ten ```mls blocks")
 }
 
 /// The module that chooses with `if`, and what the bullets under it say.
 #[test]
 fn the_documented_choices_compile_and_answer() {
-    let example = &examples()[7];
+    let example = &examples()[8];
     let (_out, m) = load("langref_choices", example);
     let shipping = |goods: i32, coupon: &core::ffi::CStr, island: bool| {
         let f: unsafe extern "C" fn(i32, *const core::ffi::c_char, bool) -> i32 =
@@ -138,7 +139,7 @@ fn the_documented_choices_compile_and_answer() {
 /// The module with `break`, and what the bullets under it say.
 #[test]
 fn the_documented_breaks_compile_and_answer() {
-    let example = &examples()[8];
+    let example = &examples()[9];
     let (_out, m) = load("langref_breaks", example);
     let months = |debt: i32, payment: i32| {
         let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
@@ -356,12 +357,6 @@ export fn asks_again(n: i32) -> [i32]! {
   while i < len(xs) { if len(xs) < n { push(xs, i) } i = i + 1 }
   push(xs, i)
   return xs
-}
-export fn front(k: i32) -> [i32]! {
-  let mut xs = [0; 0]
-  for i in 0..5 { push(xs, i * i) }
-  result k
-  for i in 0..k { result[i] = xs[i] }
 }";
     let (_out, m) = load("langref_push", &format!("{example}{more}"));
     type Stops = unsafe extern "C" fn(*const i32, i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
@@ -396,7 +391,6 @@ export fn front(k: i32) -> [i32]! {
     assert_eq!(given(b"mlx_before\0", 2), [7, 7, 2, 3]);
     assert_eq!(given(b"mlx_asks_once\0", 3), [1, 1, 1, 2, 2, 2]);
     assert_eq!(given(b"mlx_asks_again\0", 4), [1, 0, 1, 2, 4]);
-    assert_eq!(given(b"mlx_front\0", 3), [0, 1, 4]);
 
     let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
     for allowed in [
@@ -418,7 +412,6 @@ export fn f(n: i32) -> i32 { return push(n, 1) }";
         "export fn f(n: i32) -> i32! { let mut xs = [0; 0] xs = xs + [n] return n }",
         "export fn f(n: i32) -> i32! { let xs = [0; 0] push(xs, n) return n }",
         "export fn f(xs: [i32]) -> i32! { push(xs, 1) return 0 }",
-        "export fn f(xs: [i32]) -> [i32]! { return xs[0..1] }",
     ] {
         assert!(
             with(refused).is_err(),
@@ -427,10 +420,97 @@ export fn f(n: i32) -> i32 { return push(n, 1) }";
     }
 }
 
+/// The module that takes parts of arrays, and what the bullets under it say.
+#[test]
+fn the_documented_parts_compile_and_answer() {
+    let example = &examples()[4];
+    let more = "
+export fn mine(xs: [i32], n: i32) -> [i32]! {
+  let mut ys = xs
+  ys = ys[1..len(ys)]
+  let zs = ys[0..n]
+  ys[0] = 99
+  return zs
+}
+export fn ends(xs: [i32], n: i32) -> [i32]! { return xs[xs[n]..n + 2147483647] }
+export fn guarded(xs: [i32], n: i32) -> [i32]! { return xs[0..min(n, len(xs))] }";
+    let (_out, m) = load("langref_part", &format!("{example}{more}"));
+    type Part = unsafe extern "C" fn(*const i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
+    let part = |name: &[u8], n: i32| {
+        let f: Part = unsafe { std::mem::transmute(m.symbol(name).unwrap()) };
+        let xs = [4, 5, 6, 7];
+        let (mut buf, mut needed) = ([-1; 6], -1);
+        match unsafe { f(xs.as_ptr(), 4, n, buf.as_mut_ptr(), 6, &mut needed) } {
+            0 => Ok(buf[..needed as usize].to_vec()),
+            status => Err(status),
+        }
+    };
+    let last_days = b"mlx_last_days\0";
+    assert_eq!(part(last_days, 2), Ok(vec![6, 7]));
+    assert_eq!(part(last_days, 9), Ok(vec![4, 5, 6, 7]));
+    assert_eq!(part(last_days, 0), Ok(vec![]));
+    assert_eq!(part(last_days, -1), Err(1));
+    assert_eq!(part(b"mlx_mine\0", 2), Ok(vec![5, 6]));
+    // Not as many as there are.
+    assert_eq!(part(b"mlx_mine\0", 4), Err(-2));
+    assert_eq!(part(b"mlx_mine\0", -1), Err(-2));
+    // The start is computed first, and then the end.
+    assert_eq!(part(b"mlx_ends\0", 4), Err(-2));
+    assert_eq!(part(b"mlx_ends\0", 1), Err(-3));
+    assert_eq!(part(b"mlx_guarded\0", 9), Ok(vec![4, 5, 6, 7]));
+
+    let ends: unsafe extern "C" fn(*const i32, i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_without_ends\0").unwrap()) };
+    let without_ends = |scores: &[i32]| {
+        let mut v = -7;
+        let status = unsafe { ends(scores.as_ptr(), scores.len() as i32, &mut v) };
+        (status, v)
+    };
+    assert_eq!(without_ends(&[100, 4, 6, 0]), (0, 5));
+    assert_eq!(without_ends(&[1, 2]), (2, -7));
+
+    let body = |stmts: &str| {
+        mlc::compile_to_ir(&format!(
+            "fn sum(xs: [i32]) -> i32! {{ return xs[0] }}\n\
+             export fn f(xs: [i32], s: string, n: i32) -> [i32]! {{ {stmts} }}"
+        ))
+    };
+    for allowed in [
+        "return xs[n..n]",
+        "let ys = xs[0..n] return ys",
+        "let mut ys = xs[0..n] push(ys, 1) return ys",
+        "let mut ys = xs ys = ys[1..len(ys)] return ys",
+        "let ys = xs[0..n] let k = try sum(ys) return ys[0..len(ys)]",
+        "if byte_slice(s, 0, 3) == \"abc\" { return xs[1..2] } return xs",
+    ] {
+        body(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    for refused in [
+        "let k = try sum(xs[0..n]) return xs",
+        "let k = len(xs[0..n]) return xs",
+        "return xs[..n]",
+        "return xs[n..]",
+        "return xs[0..=n]",
+        "return xs[-1..n]",
+        "return xs[2..1]",
+        "let mut ys = xs ys[0..n] = 1 return ys",
+        "if s[0..3] == \"abc\" { return xs } return xs",
+    ] {
+        assert!(
+            body(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
+    let unmarked = "export fn f(xs: [i32]) -> i32 { let ys = xs[0..1] return len(ys) }";
+    assert!(mlc::compile_to_ir(unmarked).is_err());
+    let marked = unmarked.replace("-> i32", "-> i32!");
+    mlc::compile_to_ir(&marked).unwrap_or_else(|e| panic!("{e}\n{marked}"));
+}
+
 /// The module with functions that only check, and what the bullets under it say.
 #[test]
 fn the_documented_checks_compile_and_answer() {
-    let example = &examples()[4];
+    let example = &examples()[5];
     let (_out, m) = load("langref_checks", example);
     let total = |price: i32, qty: i32, coupon: &core::ffi::CStr| {
         let f: unsafe extern "C" fn(i32, i32, *const core::ffi::c_char, *mut i32) -> i32 =
@@ -476,7 +556,7 @@ fn the_documented_checks_compile_and_answer() {
 /// The module with several results, and what the bullets under it say.
 #[test]
 fn the_documented_several_results_compile_and_answer() {
-    let example = &examples()[5];
+    let example = &examples()[6];
     let (_out, m) = load("langref_several", example);
     let call = |name: &str, prices: &[i32], island: bool| {
         let f: unsafe extern "C" fn(*const i32, i32, bool, *mut i32) -> i32 =
@@ -532,7 +612,7 @@ fn the_documented_several_results_compile_and_answer() {
 /// twice is counted in `compiler/tests/text_functions.rs`.
 #[test]
 fn the_documented_text_functions_compile_and_answer() {
-    let example = &examples()[6];
+    let example = &examples()[7];
     let more = "\nfn big(n: i32) -> string { return (n * 2) as string }\n\
                 export fn doubled(n: i32, m: i32) -> string! { return \"#\" + big(n) }\n";
     let (_out, m) = load("langref_text", &format!("{example}{more}"));

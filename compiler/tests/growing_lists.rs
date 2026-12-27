@@ -1,4 +1,4 @@
-//! `push(xs, v)` — what is refused, what the analyses see and what a module carries for it
+//! `push(xs, v)` and `xs[from..to]` — what is refused, what the analyses see and what a module carries for it
 //! (`SPEC-growing-lists`).
 //!
 //! The values, the memory and the statuses are measured through a loaded module in
@@ -348,4 +348,316 @@ fn a_module_that_does_not_push_carries_no_capacity() {
             assert!(!src.contains(marker), "{marker}");
         }
     }
+}
+
+// ---- `xs[from..to]` ----
+
+/// `body`, for a function that returns an array.
+fn array_body(stmts: &str) -> String {
+    body(stmts).replace("n: i32) -> i32! {\n", "n: i32) -> [i32]! {\n")
+}
+
+#[test]
+fn a_part_stands_where_a_name_is_a_copy() {
+    for stmts in [
+        "let xs = stock[0..n] return len(xs)",
+        "let mut xs = stock[1..3] push(xs, 1) xs[0] = 2 return len(xs)",
+        "let mut xs = stock xs = xs[1..len(xs)] return len(xs)",
+        "let mut xs = [0; 0] xs = stock[0..LIMIT] return len(xs)",
+        "let xs = rates[0..2] return len(xs)",
+        "let all = [true; n] let xs = all[n / 2..n] return len(xs)",
+        "let xs = stock[stock[0]..thousand(n)] return try sum(xs)",
+        "let xs = stock[if n > 1 { 1 } else { 0 }..max(0, min(n, len(stock)))] return xs[0]",
+        "for i in 0..n { let xs = stock[i..n] if len(xs) == 2 { return i } } return 0",
+        // The largest offsets there are, and an empty part.
+        "let a = stock[0..0] let b = stock[2147483647..2147483647] return 0",
+    ] {
+        accepted(&body(stmts));
+    }
+    for stmts in [
+        "return stock[0..n]",
+        "let xs = try twice(stock) return xs[n..len(xs)]",
+        "if n > 1 { return stock[0..1] } else { return stock[1..2] }",
+        "if n > 1 { return stock } return stock[1..2]",
+        "while true { return stock[0..n] } fail BAD",
+        "result n let xs = stock[0..n] for i in 0..n { result[i] = xs[i] }",
+    ] {
+        accepted(&array_body(stmts));
+    }
+}
+
+/// §2.3 for a part. Each says what to write instead, and that compiles.
+#[test]
+fn a_part_that_is_refused_says_what_to_write() {
+    for (stmts, parts, instead) in [
+        (
+            "return try sum(stock[0..n])",
+            &["`stock[from..to]`", "a list of its own", "name first"][..],
+            "let some = stock[0..n] return try sum(some)",
+        ),
+        (
+            "return len(stock[0..n])",
+            &["`stock[from..to]`", "name first"],
+            "let some = stock[0..n] return len(some)",
+        ),
+        (
+            "let mut xs = [0; 0] push(xs, stock[0..1]) return 0",
+            &["name first"],
+            "let mut xs = [0; 0] push(xs, stock[0]) return 0",
+        ),
+        (
+            "let xs = if n > 1 { stock[0..1] } else { stock[1..2] } return 0",
+            &["a branch", "cannot hold an array"],
+            "let mut xs = [0; 0] if n > 1 { xs = stock[0..1] } else { xs = stock[1..2] } return 0",
+        ),
+        (
+            "return stock[0..n]",
+            &["expected i32", "found [i32]"],
+            "let some = stock[0..n] return some[0]",
+        ),
+        (
+            "let xs = stock[..n] return 0",
+            &["both ends", "`stock[0..to]`"],
+            "let xs = stock[0..n] return 0",
+        ),
+        (
+            "let xs = stock[n..] return 0",
+            &["both ends", "`stock[from..len(stock)]`"],
+            "let xs = stock[n..len(stock)] return 0",
+        ),
+        (
+            "let xs = stock[0..=n] return 0",
+            &["no `..=`", "`stock[a..b + 1]`"],
+            "let xs = stock[0..n + 1] return 0",
+        ),
+        (
+            "let c = s[0..3] return 0",
+            &["'s' is a string", "`byte_slice(s, from, to)`"],
+            "if byte_slice(s, 0, 3) == \"abc\" { return 1 } return 0",
+        ),
+        (
+            "if s[0..3] == \"abc\" { return 1 } return 0",
+            &["'s' is a string", "`byte_slice(s, from, to)`"],
+            "if byte_slice(s, 0, 3) == \"abc\" { return 1 } return 0",
+        ),
+        // The parser speaks before anybody knows what `s` is, so it says both.
+        (
+            "if s[..3] == \"abc\" { return 1 } return 0",
+            &["both ends", "string", "`byte_slice(s, 0, to)`"],
+            "let to = 3 if byte_slice(s, 0, to) == \"abc\" { return 1 } return 0",
+        ),
+        (
+            "if s[n..] == \"abc\" { return 1 } return 0",
+            &["both ends", "string", "`byte_slice(s, from, byte_len(s))`"],
+            "let from = n if byte_slice(s, from, byte_len(s)) == \"abc\" { return 1 } return 0",
+        ),
+        (
+            "if s[0..=2] == \"abc\" { return 1 } return 0",
+            &["no `..=`", "string", "`byte_slice(s, a, b + 1)`"],
+            "let a = 0 let b = 2 if byte_slice(s, a, b + 1) == \"abc\" { return 1 } return 0",
+        ),
+        (
+            "let xs = n[0..3] return 0",
+            &["'n' is i32, not an array"],
+            "let xs = stock[0..3] return 0",
+        ),
+        (
+            "let xs = goods[0..3] return 0",
+            &["unknown name 'goods'"],
+            "let xs = stock[0..3] return 0",
+        ),
+        (
+            "let xs = stock[0..1.5] return 0",
+            &["i32", "f64", "end"],
+            "let xs = stock[0..1.5 as i32] return 0",
+        ),
+        (
+            "let xs = stock[true..2] return 0",
+            &["i32", "bool", "start"],
+            "let xs = stock[0..2] return 0",
+        ),
+        (
+            "let xs = stock[-1..2] return 0",
+            &["negative start", "-1"],
+            "let xs = stock[0..2] return 0",
+        ),
+        (
+            "let xs = stock[3..2] return 0",
+            &["`stock[3..2]`", "backwards", "`stock[3..5]`"],
+            "let xs = stock[3..5] return 0",
+        ),
+        (
+            "let xs = stock[3..-1] return 0",
+            &["`stock[3..-1]`", "backwards"],
+            "let xs = stock[3..len(stock) - 1] return 0",
+        ),
+        (
+            "let mut xs = [0; 3] xs[0..2] = 1 return 0",
+            &["a range", "one element at a time"],
+            "let mut xs = [0; 3] for i in 0..2 { xs[i] = 1 } return 0",
+        ),
+        (
+            "stock = stock[0..2] return 0",
+            &["'stock'", "parameter"],
+            "let mut left = stock left = left[0..2] return 0",
+        ),
+        (
+            "let xs = [0; 3] xs = stock[0..2] return 0",
+            &["'xs' is immutable"],
+            "let mut xs = [0; 3] xs = stock[0..2] return 0",
+        ),
+        (
+            "let mut xs = [0; 3] xs = rates[0..2] return 0",
+            &["[f64]", "'xs'", "[i32]"],
+            "let mut xs = [0.0; 3] xs = rates[0..2] return 0",
+        ),
+        (
+            "let xs = [0..3] return 0",
+            &["`[value; length]`"],
+            "let xs = [0; 3] return 0",
+        ),
+    ] {
+        let msg = refusal(&body(stmts));
+        says(&msg, parts);
+        accepted(&body(instead));
+    }
+    says(
+        &refusal(&array_body("return rates[0..n]")),
+        &["expected [i32]", "found [f64]"],
+    );
+    // Where neither kind of range has a place, both places are named.
+    says(
+        &refusal(&body("let k = 0..n return k")),
+        &[
+            "`for i in a..b { … }`",
+            "`xs[a..b]`",
+            "`byte_slice(s, from, to)`",
+        ],
+    );
+    // `result` is the host's buffer in a function that fills it, and is not read.
+    says(
+        &refusal(&array_body("result n let xs = result[0..1]")),
+        &["write-only"],
+    );
+}
+
+#[test]
+fn a_function_that_takes_a_part_needs_the_mark() {
+    let src = |ret: &str| {
+        format!("export fn f(xs: [i32]) -> {ret} {{ let ys = xs[0..1] return len(ys) }}")
+    };
+    says(&refusal(&src("i32")), &["'f'", "'ys'", "`-> i32!`"]);
+    accepted(&src("i32!"));
+    says(
+        &refusal("fn f(xs: [i32]) -> [i32] { return xs[0..1] }"),
+        &["'f'", "`-> [i32]!`"],
+    );
+}
+
+/// `return xs[a..b]` ends a function as `return xs` does: nothing stands after it, the body needs
+/// no other, and every `out` is assigned before it.
+#[test]
+fn a_returned_part_is_a_return() {
+    says(
+        &refusal(&array_body("return stock[0..n] fail BAD")),
+        &["unreachable"],
+    );
+    says(
+        &refusal(&array_body("if n > 1 { return stock[0..n] }")),
+        &["not on every path"],
+    );
+    says(
+        &refusal(&array_body("result n return stock[0..n]")),
+        &["`result"],
+    );
+    let out =
+        |stmts: &str| format!("export fn f(stock: [i32], out k: i32) -> [i32]! {{ {stmts} }}");
+    says(
+        &refusal(&out(
+            "if len(stock) > 3 { return stock[0..3] } k = 1 return stock",
+        )),
+        &["'k'", "not assigned"],
+    );
+    accepted(&out("k = 1 return stock[0..3]"));
+    // A function without a result has nothing to give.
+    says(
+        &refusal("fn check(xs: [i32])! { return xs[0..1] }"),
+        &["'check'"],
+    );
+}
+
+/// Each construct stands ONLY in an end of the part, in each of the places a part has.
+#[test]
+fn the_analyses_look_inside_the_ends() {
+    let places = |ends: &str| {
+        [
+            format!("let xs = stock[{ends}] return xs"),
+            format!("let mut xs = [0; 0] xs = stock[{ends}] return xs"),
+            format!("return stock[{ends}]"),
+        ]
+        .map(|stmts| {
+            format!(
+                "fn thousand(n: i32) -> i32 {{ return n * 1000 }}\n\
+                 export fn f(stock: [i32], s: string, n: i32) -> [i32]! {{ {stmts} }}"
+            )
+        })
+    };
+    for (e, overflows, helper) in [
+        ("n", false, ""),
+        ("n + 1", true, ""),
+        ("thousand(n)", true, "fn ml_ck_thousand("),
+        ("floor(n as f64 / 2.0) as i32", true, "fn ml_floor("),
+        ("byte_len(s)", false, "fn ml_slen("),
+        ("if s == \"a\" { 1 } else { 0 }", false, "fn ml_streq("),
+        (
+            "if byte_slice(s, 0, 1) == \"a\" { 1 } else { 0 }",
+            false,
+            "fn ml_subeq(",
+        ),
+    ] {
+        for ends in [format!("{e}..n"), format!("0..{e}")] {
+            for src in places(&ends) {
+                assert_eq!(
+                    declares(&src, "ML_ST_OVERFLOW"),
+                    (overflows, overflows),
+                    "{src}"
+                );
+                // A part can be out of range whatever its ends are.
+                for always in ["ML_ST_INDEX_OUT_OF_RANGE", "ML_ST_OUT_OF_MEMORY"] {
+                    assert_eq!(declares(&src, always), (true, true), "{always}: {src}");
+                }
+                says(&compile_to_rust(&src).unwrap(), &[helper]);
+            }
+        }
+    }
+    for src in places("0..n") {
+        let without = src.replace("[0..n]", "");
+        assert!(
+            !declares(&without, "ML_ST_INDEX_OUT_OF_RANGE").0,
+            "{without}"
+        );
+    }
+    for ends in ["if s == \"\u{AC00}\" { 1 } else { 0 }..n", "0..nothing(n)"] {
+        for src in places(ends) {
+            says(
+                &refusal(&src),
+                &[if ends.starts_with('i') {
+                    "non-ASCII"
+                } else {
+                    "nothing"
+                }],
+            );
+        }
+    }
+    says(
+        &refusal(
+            "fn a(xs: [i32]) -> [i32]! { return xs[0..b(1)] }\n\
+             fn b(n: i32) -> i32 { return c(n) }\n\
+             fn c(n: i32) -> i32 { return b(n) }\n\
+             export fn f(xs: [i32]) -> [i32]! { return try a(xs) }",
+        ),
+        &["recurs"],
+    );
+    // A constant is known in both ends.
+    accepted("const K = 2 export fn f(xs: [i32]) -> [i32]! { return xs[K - 1..K] }");
 }

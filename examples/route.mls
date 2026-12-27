@@ -1,0 +1,44 @@
+// growing-lists slice: a list whose length is known only at its end, and the first part of one.
+//
+// Before this slice such a list was made as long as it could ever get, with a count beside it, and
+// its first elements were moved into `result` one by one.
+
+error STRANDED = 1
+
+// Which of the stations to stop at, on a drive of this distance with this reach on a full tank:
+// always the last one that can still be reached. The stations stand in the order they are passed.
+export fn stops(stations: [i32], distance: i32, reach: i32) -> [i32]! {
+  let mut filled = [0; 0]
+  let mut here = 0
+  while distance - here > reach {
+    let mut next = -1
+    for i in 0..len(stations) {
+      if stations[i] > here && stations[i] - here <= reach { next = i }
+    }
+    if next < 0 { fail STRANDED }
+    push(filled, next)
+    here = stations[next]
+  }
+  return filled
+}
+
+fn largest_first(values: [i32]) -> [i32]! {
+  let n = len(values)
+  let mut used = [false; n]
+  let mut order = [0; 0]
+  for place in 0..n {
+    let mut best = -1
+    for i in 0..n {
+      if !used[i] && (best < 0 || values[i] > values[best]) { best = i }
+    }
+    used[best] = true
+    push(order, best)
+  }
+  return order
+}
+
+// The `count` largest values, by where they stand; all of them when there are fewer.
+export fn best_items(values: [i32], count: i32) -> [i32]! {
+  let order = try largest_first(values)
+  return order[0..max(0, min(count, len(order)))]
+}

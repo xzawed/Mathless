@@ -318,7 +318,7 @@ Every row below is copied from a header `mlc` generated from the [examples](exam
 | `0` | `ML_ST_OK` | Success | **Yes** |
 | `> 0` | `ML_<MODULE>_ERR_<NAME>` | Your own `error NAME = N`, raised by `fail NAME` | No |
 | `-1` | `ML_ST_INSUFFICIENT_BUFFER` | The host's buffer is too small; `*ml_needed` holds the exact size; nothing was written | No |
-| `-2` | `ML_ST_INDEX_OUT_OF_RANGE` | An array index was out of bounds | No |
+| `-2` | `ML_ST_INDEX_OUT_OF_RANGE` | An array index, or an end of `xs[from..to]`, was out of bounds | No |
 | `-3` | `ML_ST_OVERFLOW` | An `i32` overflow, or an `f64 as i32` with no value, inside a `-> T!` function | No |
 | `-4` | `ML_ST_OUT_OF_MEMORY` | There was no memory for a list the module makes for itself; a larger buffer does not help | No |
 
@@ -390,7 +390,7 @@ Neither helper reaches the export table.
 | **Conversions** | Explicit `as` between the numeric types; `i32 as string` renders a number |
 | **Strings** | Parameters and `-> string!` returns. An internal function may return text too, `-> string`, and the caller joins it in its own `return`. `==` and `!=` compare bytes. `+` concatenates and `byte_slice` cuts, but neither result can be named: a concatenation can only be returned, and a slice returned or compared. |
 | **Arrays** | Read-only borrowed parameters; `len(xs)`; bounds-checked `xs[i]`, so a function that indexes must be `-> T!`. Returned as a list, `return xs`, or by declaring the length first, `result n`, then writing `result[i] = e`. |
-| **Lists** | `let mut xs = [0; n]` makes one of `i32`, `f64` or `bool`, `xs[i] = v` writes an element, `push(xs, v)` adds one to the end of a list, and `let mut left = stock` copies an array. An internal function returns one too, `let order = try ranked(xs)`. The memory is given back when the block that made it ends. The function must be marked `!`, because there may be no memory. |
+| **Lists** | `let mut xs = [0; n]` makes one of `i32`, `f64` or `bool`, `xs[i] = v` writes an element, `push(xs, v)` adds one to the end of a list, `let mut left = stock` copies an array, and `xs[from..to]` copies a part of one. An internal function returns one too, `let order = try ranked(xs)`. The memory is given back when the block that made it ends. The function must be marked `!`, because there may be no memory. |
 | **Errors** | `-> T!`, `error NAME = N`, `fail NAME`; `try f(x)` passes a callee's failure straight up. An internal function that only checks has no result, `fn check(x: i32)!`, and is called as `try check(x)` |
 | **Several results** | `out` parameters on exported functions; `-> (a: i32, b: i32)` on internal ones, received with `let (a, b) = …` |
 | **Constants** | `const N = 8` takes no type, the value decides it; `const` stays inside the module; `export const` is an `i32` the header names `ML_<MODULE>_CONST_<NAME>`, and the fingerprint covers it |

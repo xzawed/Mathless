@@ -731,7 +731,7 @@ fn a_refusal_says_what_to_write_instead() {
         ),
         (
             "export fn f(s: string) -> string! { return s[0..2] }",
-            &["range", "byte_slice(s, from, to)"][..],
+            &["'s' is a string", "byte_slice(s, from, to)"][..],
             "a range used to cut a string",
         ),
         (

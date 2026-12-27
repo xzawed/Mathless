@@ -121,11 +121,11 @@ fn the_bounds_must_be_i32() {
     }
 }
 
-/// `..` exists only in the header. Everywhere else the old, helpful refusal stands.
+/// `..` exists only in the header and in the brackets of a part of an array
+/// (`growing_lists.rs`). Everywhere else the old, helpful refusal stands.
 #[test]
 fn a_range_anywhere_else_is_still_named_as_one() {
     for src in [
-        "export fn f(s: string) -> string! { return s[0..3] }",
         "export fn f(a: i32, b: i32) -> i32 { let x = a..b return a }",
         "export fn f(a: i32) -> i32 { return a..3 }",
         "export fn f(a: i32) -> i32 { let x = 0..3 return a }",

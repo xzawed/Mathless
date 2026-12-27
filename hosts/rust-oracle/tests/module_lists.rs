@@ -410,6 +410,34 @@ export fn endless(xs: [i32], how: i32, n: i32) -> i32! {
   while how > 0 { push(a, a[0]) }
   return len(a) + len(kept)
 }
+// The same for parts: every pass makes three, and each way out holds some of them.
+export fn parts(xs: [i32], how: i32, n: i32) -> [i32]! {
+  let mut a = xs[0..len(xs)]
+  for i in 0..n {
+    push(a, i)
+    a = a[0..len(a)]
+    let own = a[1..len(a)]
+    let none = a[len(a)..len(a)]
+    if i == 40 {
+      if how == 1 { return own[1..3] }
+      if how == 2 { return own[1..2147483647] }
+      if how == 3 { a = a[len(a)..i] }
+      if how == 4 { a = own[0..2147483647 + n] }
+      if how == 5 { fail BAD }
+      if how == 6 { a = none[0..0] }
+      if how == 7 { break }
+      if how == 8 { let b = a[2..n - 10] return try longer(b, 9) }
+      if how == 9 { let b = a[a[len(a)]..n] }
+    }
+  }
+  return a[1..len(a)]
+}
+// G and C: a part there is no memory for, and one that is out of range before it is large.
+export fn part_of(xs: [i32], how: i32, n: i32) -> i32! {
+  let a = xs
+  let b = a[how..n]
+  return len(b)
+}
 
 // One call that makes many lists. If a pass kept its memory, the last one would find none.
 export fn passes(xs: [i32], count: i32, n: i32) -> i32! {
@@ -545,6 +573,8 @@ fn the_child_measures_the_memory() {
     let gives: Array = sym(&m, "gives");
     let grows: Array = sym(&m, "grows");
     let endless: F = sym(&m, "endless");
+    let parts: Array = sym(&m, "parts");
+    let part_of: F = sym(&m, "part_of");
 
     // The largest request below is 16 GB. What a test machine has must not decide the answer.
     limit_this_process(256 << 20);
@@ -701,6 +731,32 @@ fn the_child_measures_the_memory() {
             });
         }
     }
+    for (how, status, len) in [
+        (0, 0, 52),
+        (1, 0, 2),
+        (2, OUT_OF_RANGE, 0),
+        (3, OUT_OF_RANGE, 0),
+        (4, OVERFLOW, 0),
+        (5, BAD, 0),
+        (6, 0, 8),
+        (7, 0, 43),
+        (8, 0, 47),
+        (9, OUT_OF_RANGE, 0),
+    ] {
+        for cap in [70, 0, 1] {
+            steady(&format!("parts {how}, {cap}"), &mut || {
+                let (mut buf, mut needed) = ([-1i32; 70], -777);
+                let got = parts(p, n, how, 50, buf.as_mut_ptr(), cap, &mut needed);
+                let want = match status {
+                    0 if cap < len => (TOO_SMALL, len),
+                    0 => (0, len),
+                    _ => (status, -777),
+                };
+                assert_eq!((got, needed), want, "parts {how}");
+                assert_eq!(buf == [-1; 70], got != 0, "parts {how}");
+            });
+        }
+    }
     // The limit stops it at some power of two, with 64 MB or more in hand. One call that kept
     // its list would leave too little for the next to come as far, and would show here.
     let before = taken();
@@ -730,7 +786,22 @@ fn the_child_measures_the_memory() {
     let mut v = -777;
     let status = takes(big.as_ptr(), big.len() as i32, 1, 0, &mut v);
     assert_eq!((status, v), (OUT_OF_MEMORY, -777));
-    drop((big, more));
+    drop(more);
+    let len = big.len() as i32;
+    for (from, to, want) in [
+        (0, len, (OUT_OF_MEMORY, -777)),
+        (len - 5, len, (0, 5)),
+        // Asking for this much would be -4.
+        (0, i32::MAX, (OUT_OF_RANGE, -777)),
+        (len, len + 1, (OUT_OF_RANGE, -777)),
+    ] {
+        steady(&format!("part_of {from}..{to}"), &mut || {
+            let mut v = -777;
+            let status = part_of(big.as_ptr(), len, from, to, &mut v);
+            assert_eq!((status, v), want, "part_of {from}..{to}");
+        });
+    }
+    drop(big);
     let mut v = -777;
     assert_eq!((takes(p, n, 0, i32::MAX, &mut v), v), (OUT_OF_MEMORY, -777));
     assert_eq!((takes(p, n, 0, 10, &mut v), v), (0, 1010));

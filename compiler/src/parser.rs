@@ -163,6 +163,10 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                     work.push((Node::E(value), d + 1));
                     work.push((Node::E(length), d + 1));
                 }
+                Expr::Part { from, to, .. } => {
+                    work.push((Node::E(from), d + 1));
+                    work.push((Node::E(to), d + 1));
+                }
                 Expr::Number(_) | Expr::Str(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Var(_) => {}
             },
         }
@@ -299,13 +303,14 @@ impl Parser {
     }
 
     fn err<T>(&self, msg: impl Into<String>) -> Result<T, ParseError> {
-        // `..` is a token so that a `for` can use it, and no other rule accepts one. So wherever
-        // the parser stops ON it the range is what is wrong, whichever token was expected there:
-        // `s[0..3]` would otherwise be told about a `]`.
+        // Only the header of a `for` and the brackets after a name accept a `..`. So wherever
+        // the parser stops ON one the range is what is wrong, whichever token was expected
+        // there: `let k = 0..n` would otherwise be told about a statement.
         if self.peek() == &Token::DotDot {
             return self.err_as_written(
-                "a range `a..b` belongs only in the header of a loop, `for i in a..b { … }` — \
-                 cut a string with `byte_slice(s, from, to)`",
+                "a range `a..b` belongs only in the header of a loop, `for i in a..b { … }`, and \
+                 in the brackets of a part of an array, `xs[a..b]` — cut a string with \
+                 `byte_slice(s, from, to)`",
             );
         }
         self.err_as_written(msg)
@@ -1142,6 +1147,12 @@ impl Parser {
                 let name = self.ident("the name of a list")?;
                 self.pos += 1; // '['
                 let index = self.parse_expr()?;
+                if self.peek() == &Token::DotDot {
+                    return self.err_as_written(format!(
+                        "a range of elements is not written at once — a list is written one \
+                         element at a time: `for i in a..b {{ {name}[i] = … }}`"
+                    ));
+                }
                 self.eat(&Token::RBracket, "`]` after the index")?;
                 if let Some(op) = self.compound_assignment(0) {
                     return self.err(format!(
@@ -1287,6 +1298,32 @@ impl Parser {
             to,
             body,
         })
+    }
+
+    /// `..to]`, after `name[from` (SPEC-growing-lists §2.2).
+    fn parse_part(&mut self, name: String, from: Expr) -> Result<Expr, ParseError> {
+        self.pos += 1; // `..`
+        match self.peek() {
+            Token::Assign => self.err(format!(
+                "there is no `..=` in Mathless — the element at the end of a range is not in the \
+                 part, so to include the one at `b` write `{name}[a..b + 1]`, or for a string \
+                 `byte_slice({name}, a, b + 1)`"
+            )),
+            Token::RBracket => self.err(format!(
+                "a part of an array has both ends written — up to its last element it is \
+                 `{name}[from..len({name})]`, or for a string \
+                 `byte_slice({name}, from, byte_len({name}))`"
+            )),
+            _ => {
+                let to = self.parse_expr()?;
+                self.eat(&Token::RBracket, "`]` after the end of a part")?;
+                Ok(Expr::Part {
+                    name,
+                    from: Box::new(from),
+                    to: Box::new(to),
+                })
+            }
+        }
     }
 
     /// `break`, at the word (SPEC-break §2.3).
@@ -1626,11 +1663,20 @@ impl Parser {
                     let args = self.parse_args()?;
                     return Ok(Expr::Call { name: s, args });
                 }
-                // `name[i]` is an index. Only a NAME can be indexed: an array is a parameter
-                // or a list, and both have one.
+                // `name[i]` is an index, and `name[a..b]` a part. Only a NAME can be indexed: an
+                // array is a parameter or a list, and both have one.
                 if self.peek() == &Token::LBracket {
                     self.pos += 1;
+                    if self.peek() == &Token::DotDot {
+                        return self.err_as_written(format!(
+                            "a part of an array has both ends written — from the front it is \
+                             `{s}[0..to]`, or for a string `byte_slice({s}, 0, to)`"
+                        ));
+                    }
                     let index = self.parse_expr()?;
+                    if self.peek() == &Token::DotDot {
+                        return self.parse_part(s, index);
+                    }
                     self.eat(&Token::RBracket, "']' to close the index")?;
                     return Ok(Expr::Index {
                         name: s,

@@ -5,16 +5,17 @@
 //! with that of every other list in `module_lists.rs`.
 #![cfg(windows)]
 
-use core::ffi::c_void;
-
-use ml_oracle::{pe, Module};
+use ml_oracle::pe;
 use mlc::abi::{
     ML_ST_INDEX_OUT_OF_RANGE as OUT_OF_RANGE, ML_ST_INSUFFICIENT_BUFFER as TOO_SMALL,
     ML_ST_OVERFLOW as OVERFLOW,
 };
 use mlc::emit::emit_artifacts;
 
+#[path = "common/array_host.rs"]
+mod array_host;
 mod common;
+use array_host::Host;
 
 /// Every export here takes `(xs, xs_len, a, b)` and gives an array of i32.
 const SRC: &str = r#"
@@ -202,75 +203,6 @@ export fn start_over(xs: [i32], a: i32, b: i32) -> [i32]! { return xs[a + 214748
 export fn end_over(xs: [i32], a: i32, b: i32) -> [i32]! { return xs[a..b + 2147483647] }
 "#;
 
-type F<T> = extern "C" fn(*const i32, i32, i32, i32, *mut T, i32, *mut i32) -> i32;
-
-struct Host {
-    m: Module,
-    _out: common::TempOut,
-}
-
-impl Host {
-    fn new(tag: &str) -> Host {
-        let out = common::TempOut::new(tag);
-        let arts = emit_artifacts(SRC, tag, &out).unwrap_or_else(|e| panic!("{e}"));
-        let m = Module::load(arts.dll.to_str().unwrap()).expect("load the module");
-        Host { m, _out: out }
-    }
-
-    fn f<T>(&self, name: &str) -> F<T> {
-        let p = self
-            .m
-            .symbol(format!("mlx_{name}\0").as_bytes())
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(size_of::<F<T>>(), size_of::<*mut c_void>());
-        unsafe { std::mem::transmute_copy(&p) }
-    }
-
-    /// Acceptance H on every call: the length first, then a buffer one too short, a negative
-    /// capacity, and one that fits, with a spare element that nobody may touch.
-    fn ask<T: Copy + PartialEq + core::fmt::Debug>(
-        &self,
-        name: &str,
-        xs: &[i32],
-        a: i32,
-        b: i32,
-        spare: T,
-    ) -> Result<Vec<T>, i32> {
-        let f = self.f::<T>(name);
-        let before = xs.to_vec();
-        let call = |buf: *mut T, cap: i32| {
-            let mut needed = -777;
-            let status = f(xs.as_ptr(), xs.len() as i32, a, b, buf, cap, &mut needed);
-            assert_eq!(xs, before, "{name} changed the host's array");
-            (status, needed)
-        };
-        let (status, needed) = call(core::ptr::null_mut(), 0);
-        if status != 0 && status != TOO_SMALL {
-            assert_eq!(needed, -777, "{name} failed and wrote a length");
-            let mut buf = [spare; 64];
-            assert_eq!(call(buf.as_mut_ptr(), 64), (status, -777), "{name}");
-            assert_eq!(buf, [spare; 64], "{name} failed and wrote elements");
-            return Err(status);
-        }
-        assert_eq!(status == 0, needed == 0, "{name}: {status}, {needed}");
-        let mut buf = vec![spare; needed as usize + 1];
-        for cap in [needed - 1, -1, i32::MIN] {
-            let want = if needed == 0 { 0 } else { TOO_SMALL };
-            assert_eq!(call(buf.as_mut_ptr(), cap), (want, needed), "{name}");
-            assert!(buf.iter().all(|v| *v == spare), "{name} wrote at {cap}");
-        }
-        assert_eq!(call(buf.as_mut_ptr(), needed), (0, needed), "{name}");
-        assert_eq!(buf.pop(), Some(spare), "{name} wrote past the end");
-        Ok(buf)
-    }
-
-    #[track_caller]
-    fn same(&self, name: &str, xs: &[i32], a: i32, b: i32, want: Result<Vec<i32>, i32>) {
-        let got = self.ask::<i32>(name, xs, a, b, -5_555);
-        assert_eq!(got, want, "{name}({xs:?}, {a}, {b})");
-    }
-}
-
 /// The lengths around which a list has to move: each capacity it may have had, and its
 /// neighbours. The last is past every one below a thousand.
 fn lengths() -> impl Iterator<Item = i32> {
@@ -282,7 +214,7 @@ fn lengths() -> impl Iterator<Item = i32> {
 /// Acceptance B.
 #[test]
 fn a_list_grows_from_wherever_it_came() {
-    let h = Host::new("push_from");
+    let h = Host::new(SRC, "push_from");
     let xs = [3, 1, 4];
     for n in lengths() {
         h.same("from_none", &xs, n, 3, Ok((0..n).map(|i| i * 3).collect()));
@@ -319,7 +251,7 @@ fn a_list_grows_from_wherever_it_came() {
 /// nothing behind.
 #[test]
 fn the_value_comes_before_the_growing() {
-    let h = Host::new("push_order");
+    let h = Host::new(SRC, "push_order");
     for n in lengths() {
         let xs = [7, 8];
         let mut want = xs.to_vec();
@@ -348,7 +280,7 @@ fn the_value_comes_before_the_growing() {
 /// Acceptance D.
 #[test]
 fn everything_after_a_push_sees_the_new_length() {
-    let h = Host::new("push_length");
+    let h = Host::new(SRC, "push_length");
     for n in lengths() {
         let xs: Vec<i32> = (1..=n).collect();
         if n > 0 {
@@ -384,7 +316,7 @@ fn everything_after_a_push_sees_the_new_length() {
 /// no room the call returns before the loop, and a failure after it has written the length.
 #[test]
 fn a_push_after_result_leaves_the_declared_length() {
-    let h = Host::new("push_after_result");
+    let h = Host::new(SRC, "push_after_result");
     let f = h.f::<i32>("after_result");
     for (a, b, cap, status) in [
         (3, 3, 5, 0),
@@ -425,7 +357,7 @@ fn a_push_adds_no_import() {
 /// Acceptance E: every pair of ends around every length, in every place, of both kinds of array.
 #[test]
 fn a_part_is_the_elements_from_one_end_up_to_the_other() {
-    let h = Host::new("part_ends");
+    let h = Host::new(SRC, "part_ends");
     let (mut found, mut refused) = (0, 0);
     for len in [0i32, 1, 2, 7, 8, 9, 17] {
         let xs: Vec<i32> = (0..len).map(|i| i * 10 - 30).collect();
@@ -474,7 +406,7 @@ fn a_part_is_the_elements_from_one_end_up_to_the_other() {
 /// A list that is cut and given its own name again, until nothing is left.
 #[test]
 fn a_list_may_become_a_part_of_itself() {
-    let h = Host::new("part_tails");
+    let h = Host::new(SRC, "part_tails");
     for n in lengths() {
         let xs: Vec<i32> = (0..n).map(|i| i * 3).collect();
         let want = (0..n).map(|i| i * 3 + (n - i)).collect();
@@ -485,7 +417,7 @@ fn a_list_may_become_a_part_of_itself() {
 /// Acceptance C for a part: the start, then the end, and the range only after both.
 #[test]
 fn the_start_of_a_part_comes_before_its_end() {
-    let h = Host::new("part_order");
+    let h = Host::new(SRC, "part_order");
     let xs = [1, 0, 2];
     for (name, a, b, want) in [
         ("start_first", 3, 1, Err(OUT_OF_RANGE)),
@@ -504,11 +436,7 @@ fn the_start_of_a_part_comes_before_its_end() {
 /// Acceptance A: the module of the SPEC's §1, which is an example.
 #[test]
 fn the_route_example_answers() {
-    let out = common::TempOut::new("route");
-    let src = include_str!("../../../examples/route.mls");
-    let arts = emit_artifacts(src, "route", &out).unwrap_or_else(|e| panic!("{e}"));
-    let m = Module::load(arts.dll.to_str().unwrap()).expect("load the module");
-    let h = Host { m, _out: out };
+    let h = Host::new(include_str!("../../../examples/route.mls"), "route");
 
     let stations = [100, 180, 350, 420];
     for (distance, reach, want) in [

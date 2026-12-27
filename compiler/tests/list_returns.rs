@@ -166,13 +166,6 @@ fn what_is_refused_says_what_to_write() {
             &["'f'", "every path", "`return xs`"],
             "for i in 0..n { return stock } return stock",
         ),
-        // A list has a name before anything is done with it.
-        (
-            EXPORT,
-            "return [0; n]",
-            &["`[value; length]`", "name"],
-            "let xs = [0; n] return xs",
-        ),
         // One value where a list belongs, and the other way round.
         (EXPORT, "return n", &["[i32]", "i32"], "return stock"),
         (EXPORT, "return stock[0]", &["[i32]", "i32"], "return stock"),
@@ -325,17 +318,6 @@ fn a_function_that_returns_a_list_needs_the_mark() {
     };
     says(&refusal(&src("")), &["'g'", "`-> i32!`"]);
     accepted(&src("!"));
-}
-
-/// Several results hold no list, and the reason is not the one it used to be.
-#[test]
-fn a_list_among_several_results_is_refused() {
-    let msg = refusal("fn f(n: i32) -> (a: i32, b: [i32])! { let xs = [0; n] return (n, xs) }");
-    says(
-        &msg,
-        &["'b'", "array", "returned alone", "`fn … -> [i32]!`"],
-    );
-    assert!(!msg.contains("only an `export fn`"), "{msg}");
 }
 
 /// A cycle through a call that receives a list is a cycle.

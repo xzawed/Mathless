@@ -1,0 +1,43 @@
+// lists-among-results slice: one computation that knows two lists, and gives both.
+//
+// Which van a parcel goes into depends on what every van carries by then, so the loop that finds
+// the first list has the second in hand. Before this slice a function could return only one of
+// them, and the other was added up again from the parcels.
+
+error BAD_VALUE = 1
+
+// Each parcel goes into the first van that can still take it, or into a new one.
+fn placed(weights: [i32], limit: i32) -> (van_of_each: [i32], load_of_each: [i32])! {
+  if limit <= 0 { fail BAD_VALUE }
+  let mut vans = [0; 0]
+  let mut loads = [0; 0]
+  for i in 0..len(weights) {
+    if weights[i] <= 0 || weights[i] > limit { fail BAD_VALUE }
+    let mut van = 0
+    while van < len(loads) {
+      if loads[van] + weights[i] <= limit { break }
+      van = van + 1
+    }
+    if van == len(loads) { push(loads, 0) }
+    loads[van] = loads[van] + weights[i]
+    push(vans, van)
+  }
+  return (vans, loads)
+}
+
+export fn van_of(weights: [i32], limit: i32) -> [i32]! {
+  let (vans, _) = try placed(weights, limit)
+  return vans
+}
+
+export fn van_loads(weights: [i32], limit: i32) -> [i32]! {
+  let (_, loads) = try placed(weights, limit)
+  return loads
+}
+
+// One page of a long list; past its end a page is empty.
+export fn page(rows: [i32], number: i32, size: i32) -> [i32]! {
+  if number < 0 || size <= 0 { fail BAD_VALUE }
+  if number > len(rows) / size { return [0; 0] }
+  return rows[number * size..min(len(rows), number * size + size)]
+}

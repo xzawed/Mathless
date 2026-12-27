@@ -73,6 +73,7 @@
 #include "parking.h"
 #include "settlement.h"
 #include "route.h"
+#include "vans.h"
 #include "order.h"
 /* Included for the header alone (N1): these are exercised by the Rust oracle, but
  * until now no C compiler had read the headers that ship beside them. `shapes.h` is the
@@ -201,6 +202,11 @@ typedef int32_t (*covered_fn)(const int32_t *, int32_t, int32_t, int32_t *);
 typedef int32_t (*stops_fn)(const int32_t *, int32_t, int32_t, int32_t, int32_t *, int32_t,
                             int32_t *);
 typedef int32_t (*best_items_fn)(const int32_t *, int32_t, int32_t, int32_t *, int32_t, int32_t *);
+/* vans.mls: two lists out of one computation (SPEC-lists-among-results). */
+typedef int32_t (*van_of_fn)(const int32_t *, int32_t, int32_t, int32_t *, int32_t, int32_t *);
+typedef int32_t (*van_loads_fn)(const int32_t *, int32_t, int32_t, int32_t *, int32_t, int32_t *);
+typedef int32_t (*page_fn)(const int32_t *, int32_t, int32_t, int32_t, int32_t *, int32_t,
+                           int32_t *);
 /* shapes.mls: the nine export shapes a wrong adapter reproduces without complaint. Their
    header was included here from N1 onward and none of them was ever CALLED by a C host - the
    values lived only behind hand-written transmutes in the Rust oracle, which is the emitter's
@@ -1451,6 +1457,45 @@ int main(int argc, char **argv) {
         }
     }
     FreeLibrary(route);
+
+    /* --- vans.dll: two lists out of one computation (SPEC-lists-among-results) --- */
+    HMODULE vans = load(dir, "vans.dll", expected_abi, ML_VANS_IFACE_HASH);
+    if (vans == NULL) {
+        return 1;
+    }
+    {
+        van_of_fn van_of = (van_of_fn)sym(vans, "mlx_van_of");
+        van_loads_fn van_loads = (van_loads_fn)sym(vans, "mlx_van_loads");
+        page_fn page = (page_fn)sym(vans, "mlx_page");
+        if (van_of && van_loads && page) {
+            const int32_t weights[5] = {4, 3, 3, 6, 1};
+            const int32_t of_each[5] = {0, 0, 1, 2, 1};
+            const int32_t carried[3] = {7, 4, 6};
+            int32_t buf[6] = {-1, -1, -1, -1, -1, -1};
+            int32_t need = -7;
+            check(van_loads(weights, 5, 7, NULL, 0, &need) == ML_ST_INSUFFICIENT_BUFFER &&
+                      need == 3,
+                  "the second list tells its own length first");
+            check(van_loads(weights, 5, 7, buf, 6, &need) == 0 && need == 3 &&
+                      memcmp(buf, carried, sizeof carried) == 0 && buf[3] == -1,
+                  "and gives its elements, and no more");
+            check(van_of(weights, 5, 7, buf, 6, &need) == 0 && need == 5 &&
+                      memcmp(buf, of_each, sizeof of_each) == 0 && buf[5] == -1,
+                  "the first list of the same computation is the other export's");
+            need = -7;
+            check(van_of(weights, 5, 5, buf, 6, &need) == ML_VANS_ERR_BAD_VALUE && need == -7,
+                  "a refusal inside arrives as its own code");
+
+            const int32_t rows[5] = {1, 2, 3, 4, 5};
+            need = -7;
+            check(page(rows, 5, 2, 2, buf, 6, &need) == 0 && need == 1 && buf[0] == 5,
+                  "the last page has what is left");
+            need = -7;
+            check(page(rows, 5, 3, 2, buf, 6, &need) == 0 && need == 0,
+                  "`return [0; 0]` is a page with nothing on it");
+        }
+    }
+    FreeLibrary(vans);
 
     /* --- shapes.dll: the nine export shapes a wrong adapter gets wrong QUIETLY ---
      *

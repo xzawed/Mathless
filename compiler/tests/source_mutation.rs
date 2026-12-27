@@ -68,7 +68,7 @@ fn tokens(src: &str) -> Vec<String> {
                 }
             } else {
                 let two: String = chars[i..].iter().take(2).collect();
-                let pair = ["->", "==", "!=", "<=", ">=", "&&", "||"].contains(&two.as_str());
+                let pair = ["->", "==", "!=", "<=", ">=", "&&", "||", ".."].contains(&two.as_str());
                 i += if pair { 2 } else { 1 };
             }
             out.push(chars[start..i].iter().collect());

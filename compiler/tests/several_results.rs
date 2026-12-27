@@ -100,7 +100,7 @@ fn a_declaration_that_cannot_work_is_refused_with_the_one_that_does() {
     );
     says(
         &f("(a: i32, b: [i32])"),
-        &["'b'", "array", "`fn … -> [i32]!`"],
+        &["'b'", "array", "`-> (a: i32, b: [i32])!`"],
     );
 
     let msg = refusal("export fn f(n: i32) -> (a: i32, b: i32) { return (n, n) }");

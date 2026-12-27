@@ -292,6 +292,10 @@ fn a_real_c_host_loads_and_calls_the_module() {
     let route = emit_artifacts(include_str!("../../../examples/route.mls"), "route", &work)
         .expect("emit route");
 
+    // SPEC-lists-among-results acceptance M.
+    let vans = emit_artifacts(include_str!("../../../examples/vans.mls"), "vans", &work)
+        .expect("emit vans");
+
     let carrier = emit_artifacts(
         include_str!("../../../examples/carrier.mls"),
         "carrier",
@@ -719,6 +723,7 @@ export fn boxes_checked(qty: i32, per_box: i32) -> i32! {
         &parking.dll,
         &settlement.dll,
         &route.dll,
+        &vans.dll,
     ] {
         let mut ours = pe::read_exports(dll).expect("our PE reader");
         ours.sort();

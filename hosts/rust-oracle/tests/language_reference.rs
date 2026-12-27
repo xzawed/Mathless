@@ -600,6 +600,26 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
     ok(&halves("let y = try half(n) xs[0] = y"));
     ok("export fn f(s: string, n: i32) -> string! { return if n > 0 { s } else { \"none\" } }");
     refused("export fn f(n: i32) -> string! { return if n > 0 { n as string } else { \"none\" } }");
+    for name in ["to", "until", "at", "type", "unit"] {
+        assert!(section().contains(&format!("`{name}`")), "{name}");
+        refused(&format!(
+            "export fn f({name}: i32) -> i32 {{ return {name} }}"
+        ));
+        // `type` is a Rust word too, so it stays refused everywhere.
+        if name != "type" {
+            ok(&format!("fn g({name}: i32) -> i32 {{ return {name} }}\nexport fn f(n: i32) -> i32 {{ return g(n) }}"));
+        }
+    }
+    let sized = |before: &str, after: &str| {
+        format!(
+            "fn half(n: i32) -> i32! {{ if n < 0 {{ fail E }} return n / 2 }}\nerror E = 1\n\
+             export fn f(n: i32) -> [i32]! {{ let mut k = 0 {before} result k {after} }}"
+        )
+    };
+    ok(&sized("for i in 0..n { k = k + 1 }", ""));
+    ok(&sized("k = try half(n)", ""));
+    refused(&sized("", "let y = try half(n)"));
+    refused(&sized("", "if n < 0 { fail E }"));
     refused("export fn f(s: string) -> string! { return byte_slice(s, 3, 1) }");
     refused("export fn f(s: string) -> string! { return byte_slice(s, -1, 1) }");
     refused("export fn f(n: i32) -> string! { return byte_slice(n as string, 0, 1) }");

@@ -280,6 +280,14 @@ fn a_real_c_host_loads_and_calls_the_module() {
     )
     .expect("emit parking");
 
+    // SPEC-break acceptance I.
+    let settlement = emit_artifacts(
+        include_str!("../../../examples/settlement.mls"),
+        "settlement",
+        &work,
+    )
+    .expect("emit settlement");
+
     let carrier = emit_artifacts(
         include_str!("../../../examples/carrier.mls"),
         "carrier",
@@ -705,6 +713,7 @@ export fn boxes_checked(qty: i32, per_box: i32) -> i32! {
         &allocate.dll,
         &picking.dll,
         &parking.dll,
+        &settlement.dll,
     ] {
         let mut ours = pe::read_exports(dll).expect("our PE reader");
         ours.sort();

@@ -459,7 +459,7 @@ fn fold_block(
                 fold_block(body, literal, fname)?;
             }
             Stmt::Return(e) | Stmt::ResultLen(e) => fold_expr(e, literal),
-            Stmt::Fail(_) | Stmt::ReturnNothing => {}
+            Stmt::Fail(_) | Stmt::ReturnNothing | Stmt::Break => {}
             Stmt::Let { name, value, .. } => {
                 hides(name)?;
                 fold_expr(value, literal);
@@ -808,7 +808,7 @@ fn collect_calls(body: &[Stmt], out: &mut Vec<String>) {
                     expr(v, out);
                 }
             }
-            Stmt::Fail(_) | Stmt::ReturnNothing => {}
+            Stmt::Fail(_) | Stmt::ReturnNothing | Stmt::Break => {}
         }
     }
 }
@@ -1093,7 +1093,7 @@ fn check_function(
     //
     // A function without a result has none either: the end of its body is its success.
     let ends_in_success = f.ret == Type::Nothing || uses_result(&f.body);
-    if matches!(f.ret, Type::Array(_)) && !ends_in_success && !block_always_returns(&body) {
+    if matches!(f.ret, Type::Array(_)) && !ends_in_success && !block_always_leaves(&body) {
         return Err(TypeError::new(format!(
             "function '{}' returns an array, and not on every path — end each with `return xs`, \
              a list or an array parameter, or with `fail`. Or declare the length first with \
@@ -1101,7 +1101,7 @@ fn check_function(
             f.name
         )));
     }
-    if !ends_in_success && !block_always_returns(&body) {
+    if !ends_in_success && !block_always_leaves(&body) {
         return Err(TypeError::new(format!(
             "function '{}' may not return on all paths — end it with a `return`{}",
             f.name,
@@ -1267,8 +1267,8 @@ fn check_outs_assigned<'a>(
                 for branch in [body, other] {
                     let mut inner = assigned.clone();
                     check_outs_assigned(branch, outs, &mut inner, fname)?;
-                    // One that leaves the function has no say in what holds after the `if`.
-                    if !block_always_returns(branch) {
+                    // One that leaves, by a `break` too, has no say in what holds after the `if`.
+                    if !block_always_leaves(branch) {
                         if let Some(before) = after {
                             inner.retain(|o| before.contains(o));
                         }
@@ -1324,7 +1324,10 @@ fn check_outs_assigned<'a>(
                 // Neither does a call that receives nothing.
                 IrTryDest::Let { .. } | IrTryDest::Assign(_) | IrTryDest::Nothing => {}
             },
+            // `break` is no return: what follows the loop is asked there, and counts nothing the
+            // loop assigned.
             IrStmt::Fail(_)
+            | IrStmt::Break
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::CallMany {
@@ -1358,7 +1361,7 @@ fn check_block(
     // all-paths-return check below report "may not return on all paths" — which sends the
     // reader hunting for a missing `return` that is right there in front of them.
     //
-    // `return try g(x)` counts too. It is a terminator by `ir::block_always_returns`'s
+    // `return try g(x)` counts too. It is a terminator by `ir::block_always_leaves`'s
     // reckoning — that is why the all-paths check accepts it — and this scan kept its OWN
     // list that matched only `Return` and `Fail`, so the two views of "ends the block"
     // disagreed. Measured: a `return 999` after a `return try half(n)` compiled and shipped a
@@ -1380,7 +1383,7 @@ fn check_block(
         let what = match &out[i] {
             IrStmt::Fail(_) => "`fail`",
             IrStmt::TryCall { .. } | IrStmt::CallMany { tried: true, .. } => "`return try`",
-            IrStmt::If { .. } => "an `if` whose every branch leaves the function",
+            IrStmt::If { .. } => "an `if` whose every branch ends with `return`, `fail` or `break`",
             _ => "`return`",
         };
         return Err(TypeError::new(format!(
@@ -2185,6 +2188,7 @@ fn uses_result(body: &[Stmt]) -> bool {
         Stmt::SetElem { .. }
         | Stmt::Return(_)
         | Stmt::ReturnNothing
+        | Stmt::Break
         | Stmt::ReturnMany(_)
         | Stmt::Fail(_)
         | Stmt::Let { .. }
@@ -2205,6 +2209,7 @@ fn has_return(body: &[Stmt]) -> bool {
         Stmt::ResultLen(_)
         | Stmt::ResultSet { .. }
         | Stmt::SetElem { .. }
+        | Stmt::Break
         | Stmt::Fail(_)
         | Stmt::Let { .. }
         | Stmt::Assign { .. }
@@ -2231,6 +2236,7 @@ fn names_a_local_result(body: &[Stmt]) -> bool {
         | Stmt::SetElem { .. }
         | Stmt::Return(_)
         | Stmt::ReturnNothing
+        | Stmt::Break
         | Stmt::ReturnMany(_)
         | Stmt::Fail(_)
         | Stmt::Assign { .. }
@@ -2308,6 +2314,7 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
                 | ast::Stmt::SetElem { .. }
                 | ast::Stmt::Return(_)
                 | ast::Stmt::ReturnNothing
+                | ast::Stmt::Break
                 | ast::Stmt::Fail(_)
                 | ast::Stmt::Let { .. }
                 | ast::Stmt::Assign { .. }
@@ -2380,6 +2387,7 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
             | ast::Stmt::SetElem { .. }
             | ast::Stmt::Return(_)
             | ast::Stmt::ReturnNothing
+            | ast::Stmt::Break
             | ast::Stmt::Fail(_)
             | ast::Stmt::Let { .. }
             | ast::Stmt::Assign { .. }
@@ -2409,7 +2417,7 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
             | ast::Stmt::ResultSet { .. }
             | ast::Stmt::SetElem { .. }
             | ast::Stmt::Return(_)
-            | ast::Stmt::ReturnNothing
+            | ast::Stmt::ReturnNothing | ast::Stmt::Break
             | ast::Stmt::ReturnMany(_)
             // Refused wherever it stands, by a message about the call itself.
             | ast::Stmt::Call { .. }
@@ -2500,6 +2508,7 @@ fn check_stmt(
             let body = check_block(body, scope, ret, fname, fallible, errors, sigs)?;
             Ok(IrStmt::While { cond, body })
         }
+        Stmt::Break => Ok(IrStmt::Break),
         Stmt::For {
             var,
             from,
@@ -3387,6 +3396,12 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
             None if name == "_" => Err(TypeError::new(format!(
                 "function '{fname}': `_` cannot be read — it says that a result is not used. \
                  Give the result a name where it is received"
+            ))),
+            // Here and not in the parser: a constant may have this name.
+            None if name == "break" => Err(TypeError::new(format!(
+                "function '{fname}': `break` is a statement and has no value. Each branch of an \
+                 `if` that gives a value holds one expression — to end the loop in one of them, \
+                 use an `if` statement with an `else`: `if c {{ break }} else {{ … }}`"
             ))),
             None => Err(TypeError::new(format!(
                 "function '{fname}': unknown variable '{name}'"

@@ -140,7 +140,7 @@ fn tree_depth(body: &[Stmt]) -> u32 {
                 | Stmt::Call { args, .. }
                 | Stmt::LetMany { args, .. }
                 | Stmt::ReturnMany(args) => work.extend(args.iter().map(|a| (Node::E(a), d + 1))),
-                Stmt::Fail(_) | Stmt::ReturnNothing => {}
+                Stmt::Fail(_) | Stmt::ReturnNothing | Stmt::Break => {}
             },
             Node::E(e) => match e {
                 Expr::Unary { operand, .. } | Expr::Cast { operand, .. } => {
@@ -229,6 +229,9 @@ struct Parser {
     pos: usize,
     /// Current recursive-descent depth — see [`MAX_NESTING`].
     depth: u32,
+    /// How many loops stand around the cursor. A function holds no other function, so this is 0
+    /// at the start of each.
+    loops: u32,
 }
 
 impl Parser {
@@ -237,6 +240,7 @@ impl Parser {
             toks,
             pos: 0,
             depth: 0,
+            loops: 0,
         }
     }
 
@@ -541,8 +545,6 @@ impl Parser {
     /// ordinary names, and this only improves the message where a statement was expected.
     fn unsupported_statement(name: &str) -> Option<&'static str> {
         match name {
-            "break" => Some("`break` statements"),
-            "continue" => Some("`continue` statements"),
             "switch" | "match" | "case" => Some("`switch`/`match` statements"),
             "do" | "repeat" => Some("`do`/`repeat` loops"),
             _ => None,
@@ -957,6 +959,14 @@ impl Parser {
         stmts
     }
 
+    /// The body of a `while` or a `for`.
+    fn parse_loop_body(&mut self) -> Result<Vec<Stmt>, ParseError> {
+        self.loops += 1;
+        let body = self.parse_block();
+        self.loops -= 1;
+        body
+    }
+
     fn parse_block_body(&mut self) -> Result<Vec<Stmt>, ParseError> {
         self.eat(&Token::LBrace, "'{'")?;
         let mut stmts = Vec::new();
@@ -980,7 +990,7 @@ impl Parser {
             Token::While => {
                 self.pos += 1;
                 let cond = self.parse_expr()?;
-                let body = self.parse_block()?;
+                let body = self.parse_loop_body()?;
                 Ok(Stmt::While { cond, body })
             }
             // `try check(x)`. Whether the callee has a result is the typechecker's question.
@@ -1076,6 +1086,12 @@ impl Parser {
                 self.pos += 1;
                 self.parse_for()
             }
+            // No keyword either: `fn break(…)` and what calls it are older than the statement.
+            Token::Ident(name) if name == "break" => self.parse_break(),
+            Token::Ident(name) if name == "continue" => self.err(
+                "`continue` is not in Mathless yet — put the rest of the loop body in an `if` \
+                 with the opposite condition",
+            ),
             Token::Ident(name) if name == "foreach" => self.err(Self::FOR_COUNTS),
             // Control flow the language does not have yet arrives here as a plain identifier,
             // so the fallback below names the token instead of the gap — the same defect the
@@ -1083,8 +1099,8 @@ impl Parser {
             Token::Ident(name) if Self::unsupported_statement(name).is_some() => {
                 let gap = Self::unsupported_statement(name).expect("checked in the guard");
                 self.err(format!(
-                    "{gap} are not in Mathless yet — a statement is if, while, for, return, \
-                     fail, let, or an assignment"
+                    "{gap} are not in Mathless yet — a statement is if, while, for, break, \
+                     return, fail, let, or an assignment"
                 ))
             }
             // `result[i] = v` — write one element of an array return (SPEC-array-return §2.4).
@@ -1182,7 +1198,7 @@ impl Parser {
             )),
             Token::Semicolon => self.err(Self::NO_SEPARATOR),
             other => self.err(format!(
-                "expected statement (if|while|for|return|fail|let|try|assignment), found {}",
+                "expected statement (if|while|for|break|return|fail|let|try|assignment), found {}",
                 other.shown()
             )),
         }
@@ -1256,13 +1272,34 @@ impl Parser {
             );
         }
         let to = self.parse_expr()?;
-        let body = self.parse_block()?;
+        let body = self.parse_loop_body()?;
         Ok(Stmt::For {
             var,
             from,
             to,
             body,
         })
+    }
+
+    /// `break`, at the word (SPEC-break §2.3).
+    fn parse_break(&mut self) -> Result<Stmt, ParseError> {
+        if self.loops == 0 {
+            return self.err_as_written(
+                "`break` ends a loop, and there is none around it here — to end the function, \
+                 use `return`",
+            );
+        }
+        self.pos += 1;
+        match self.peek() {
+            Token::RBrace => Ok(Stmt::Break),
+            Token::Semicolon => self.err(Self::NO_SEPARATOR),
+            Token::Eof => self.err("unexpected end of input after `break` (missing '}')"),
+            _ => self.err_as_written(
+                "`break` is the last statement of its block and takes no number and no name — it \
+                 ends the innermost loop around it. To leave several loops at once, put them in \
+                 a function of their own and `return` from it",
+            ),
+        }
     }
 
     /// `if` as a statement, with every `else` that belongs to it.

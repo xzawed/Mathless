@@ -302,7 +302,7 @@ fn emit_checked_copy(
             f.name
         )));
     }
-    if !block_always_returns(&f.body) {
+    if !block_always_leaves(&f.body) {
         return Err(CodegenError::new(format!(
             "function '{}' may not return on all paths",
             f.name
@@ -373,7 +373,7 @@ fn emit_text_writer(
             f.name
         )));
     }
-    if !block_always_returns(&f.body) {
+    if !block_always_leaves(&f.body) {
         return Err(CodegenError::new(format!(
             "function '{}' may not return on all paths",
             f.name
@@ -418,7 +418,7 @@ fn emit_list_maker(
         )));
     };
     let fills = f.fills_result();
-    if !fills && !block_always_returns(&f.body) {
+    if !fills && !block_always_leaves(&f.body) {
         return Err(CodegenError::new(format!(
             "function '{}' may not return on all paths",
             f.name
@@ -490,7 +490,7 @@ fn emit_function(
     // fail here with a message about the one thing that was not wrong (measured).
     //
     // A function without a result ends in success as well: see the end of the body, below.
-    let ends = block_always_returns(&f.body);
+    let ends = block_always_leaves(&f.body);
     if !matches!(f.ret, IrType::Array(_) | IrType::Nothing) && !ends {
         // Backend safety net: typeck rejects this for real source (see `typeck::check`), but
         // directly-built IR could still fall off the end without returning a typed value.
@@ -1157,6 +1157,10 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 }
             },
         },
+        // Both loops are emitted as Rust loops, one for one, so the innermost is the same one.
+        IrStmt::Break => {
+            let _ = writeln!(out, "{pad}break;");
+        }
         IrStmt::ReturnNothing => {
             debug_assert!(
                 abi == RetAbi::Fallible,
@@ -1871,7 +1875,7 @@ fn emit_expr(e: &IrExpr, cx: Cx<'_>) -> String {
         }
         IrExprKind::Unary { op, operand } => {
             // Backend safety net for directly-built IR, in the same spirit as
-            // `block_always_returns`: Rust's `!` is a *bitwise* complement on integers, so
+            // `block_always_leaves`: Rust's `!` is a *bitwise* complement on integers, so
             // emitting `Not` on a non-bool would silently mean something else. Source can't
             // get here — typeck rejects it — but the IR is a public type (Grok verify).
             debug_assert!(
@@ -2554,7 +2558,7 @@ fn uses_byte_len(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2613,7 +2617,7 @@ fn builds_strings(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
         })
     }
     // A writer appends even a lone borrowed string with `ml_wstr`, where an export has
@@ -2799,7 +2803,7 @@ fn compares_strings(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2878,7 +2882,7 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -2962,7 +2966,8 @@ fn returns_a_span(module: &IrModule) -> bool {
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
             | IrStmt::Fail(_)
-            | IrStmt::ReturnNothing => false,
+            | IrStmt::ReturnNothing
+            | IrStmt::Break => false,
         })
     }
     module.functions.iter().any(|f| in_stmts(&f.body))
@@ -3102,7 +3107,7 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
                         walk_expr(a, found);
                     }
                 }
-                IrStmt::Fail(_) | IrStmt::ReturnNothing => {}
+                IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => {}
             }
         }
     }
@@ -3251,7 +3256,7 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
-            IrStmt::Fail(_) | IrStmt::ReturnNothing => false,
+            IrStmt::Fail(_) | IrStmt::ReturnNothing | IrStmt::Break => false,
         })
     }
     module

@@ -71,6 +71,7 @@
 #include "allocate.h"
 #include "picking.h"
 #include "parking.h"
+#include "settlement.h"
 #include "order.h"
 /* Included for the header alone (N1): these are exercised by the Rust oracle, but
  * until now no C compiler had read the headers that ship beside them. `shapes.h` is the
@@ -192,6 +193,9 @@ typedef int32_t (*voucher_note_fn)(int32_t, int32_t, const char *, int32_t, char
 typedef int32_t (*fee_fn)(int32_t, bool, int32_t *);
 typedef int32_t (*stay_fn)(int32_t, char *, int32_t, int32_t *);
 typedef int32_t (*longest_full_fn)(const int32_t *, int32_t, int32_t, int32_t *);
+/* settlement.mls: loops that end on a `break` (SPEC-break). */
+typedef int32_t (*settle_fn)(const int32_t *, int32_t, int32_t *, int32_t, int32_t *);
+typedef int32_t (*covered_fn)(const int32_t *, int32_t, int32_t, int32_t *);
 /* shapes.mls: the nine export shapes a wrong adapter reproduces without complaint. Their
    header was included here from N1 onward and none of them was ever CALLED by a C host - the
    values lived only behind hand-written transmutes in the Rust oracle, which is the emitter's
@@ -344,6 +348,10 @@ _Static_assert(_Generic(&mlx_voucher_note, voucher_note_fn: 1, default: 0),
                "generated mlx_voucher_note signature changed");
 _Static_assert(_Generic(&mlx_fee, fee_fn: 1, default: 0), "generated mlx_fee signature changed");
 _Static_assert(_Generic(&mlx_stay, stay_fn: 1, default: 0), "generated mlx_stay signature changed");
+_Static_assert(_Generic(&mlx_settle, settle_fn: 1, default: 0),
+               "generated mlx_settle signature changed");
+_Static_assert(_Generic(&mlx_covered, covered_fn: 1, default: 0),
+               "generated mlx_covered signature changed");
 _Static_assert(_Generic(&mlx_longest_full, longest_full_fn: 1, default: 0),
                "generated mlx_longest_full signature changed");
 
@@ -1363,6 +1371,40 @@ int main(int argc, char **argv) {
         }
     }
     FreeLibrary(lot);
+
+    /* --- settlement.dll: loops that end on a `break` (SPEC-break) --- */
+    HMODULE se = load(dir, "settlement.dll", expected_abi, ML_SETTLEMENT_IFACE_HASH);
+    if (se == NULL) {
+        return 1;
+    }
+    {
+        settle_fn settle = (settle_fn)sym(se, "mlx_settle");
+        covered_fn covered = (covered_fn)sym(se, "mlx_covered");
+        if (settle && covered) {
+            const int32_t owed[4] = {30, -50, 45, -25};
+            const int32_t want[9] = {1, 2, 45, 3, 0, 25, 1, 0, 5};
+            int32_t buf[12];
+            int32_t need = -7;
+            check(settle(owed, 4, buf, 12, &need) == 0 && need == 9 &&
+                      memcmp(buf, want, sizeof want) == 0,
+                  "`while true` ends when nobody owes anything");
+            const int32_t even[2] = {0, 0};
+            need = -7;
+            check(settle(even, 2, buf, 12, &need) == 0 && need == 0,
+                  "and on its first pass when nobody did");
+            const int32_t uneven[2] = {5, -4};
+            need = -7;
+            check(settle(uneven, 2, buf, 12, &need) == ML_SETTLEMENT_ERR_E_BAD_SUM && need == -7,
+                  "a refusal before the loop arrives as its own code");
+
+            const int32_t bills[4] = {30, 50, 40, 5};
+            int32_t v = -7;
+            check(covered(bills, 4, 100, &v) == 0 && v == 2 && covered(bills, 4, 29, &v) == 0 &&
+                      v == 0 && covered(bills, 4, 125, &v) == 0 && v == 4,
+                  "the first bill that is not covered ends the `for`");
+        }
+    }
+    FreeLibrary(se);
 
     /* --- shapes.dll: the nine export shapes a wrong adapter gets wrong QUIETLY ---
      *

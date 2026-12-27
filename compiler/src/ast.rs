@@ -143,6 +143,9 @@ pub enum Stmt {
         to: Expr,
         body: Vec<Stmt>,
     },
+    /// `break` — end the innermost loop around it (SPEC-break). The parser has made sure that
+    /// there is one and that nothing follows in the same block.
+    Break,
     /// `return <expr>`.
     Return(Expr),
     /// `return` alone — leaves a function that has no result, with success.

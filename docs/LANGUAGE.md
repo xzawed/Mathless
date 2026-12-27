@@ -125,6 +125,39 @@ export fn cut(price: i32, percent: i32) -> i32! {
 - **`min(a, b)`와 `max(a, b)`**는 `i32` 둘이나 `f64` 둘을 받는다. 둘 다 왼쪽부터 계산하고, 같으면 첫째를 준다. `f64`에서 하나라도 NaN이면 NaN이다. 셋이면 `min(min(a, b), c)`로 쓴다. 키워드가 아니며, 모듈이 `fn min`을 선언했으면 그 모듈에서는 **그 함수가 불린다**.
 - 문장의 첫 단어가 `if`면 문장이다. `c ? a : b`와 `elif`는 없다.
 
+**`break`는 반복을 도중에 끝낸다.** 돌아 봐야 끝을 아는 반복은 `while true`로 쓰고 끝나는 자리에 `break`를 둔다(SPEC-break):
+
+```mls
+export fn months_to_pay(debt: i32, payment: i32) -> i32! {
+  let mut left = debt
+  let mut months = 0
+  while true {
+    let interest = left / 100
+    if left <= 0 || payment <= interest { break }
+    left = left + interest - payment
+    months = months + 1
+  }
+  return if left > 0 { -1 } else { months }
+}
+
+export fn loaded(weights: [i32], limit: i32) -> i32! {
+  let mut sum = 0
+  let mut count = 0
+  for i in 0..len(weights) {
+    if sum + weights[i] > limit { break }
+    sum = sum + weights[i]
+    count = count + 1
+  }
+  return count
+}
+```
+
+- 자신을 둘러싼 가장 안쪽의 `for`나 `while` 하나만 끝낸다. 그 반복의 남은 문장과 `while`의 조건은 더 계산하지 않고, 그때까지의 대입은 남는다. `for`의 변수는 뒤에서 안 보이므로 멈춘 자리가 필요하면 미리 담는다.
+- 블록의 마지막 문장이고 번호나 이름을 받지 않는다. 여러 겹을 한 번에 나가려면 그 반복들을 함수로 떼어 `return`한다.
+- **반복문은 `break`가 있어도 없어도 함수를 끝내지 않는다.** `while true { … }` 뒤에도 `return`을 적는다. 반복 안에서 `out`에 대입한 것은 반복 뒤에서 대입된 것으로 치지 않는다.
+- `while true`에서 `break`에 이르지 못하면 돌아오지 않는다.
+- `continue`는 없다. 한 회차의 나머지를 건너뛰려면 나머지를 `if`로 감싼다.
+
 배열을 돌려주는 함수 하나를 통째로 쓰면 이렇다:
 
 ```mls
@@ -400,7 +433,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   - 변수를 올리다 넘치는 일은 없다. **경계 식은 넘칠 수 있다**: `n`이 i32의 최댓값이면 `1..n + 1`은 `!` 본문에서 `-3`이고, `!` 없는 함수에서는
     감겨서 **조용히 0번 돈다**(측정).
 - `while cond { … }` — 조건이 참인 동안 돈다. 카운터를 올리는 줄을 빠뜨리면 돌아오지 않는다
-- `break`/`continue`는 `for`에도 `while`에도 아직 없다(함수 탈출은 `return`)
+- `break` — 가장 안쪽의 `for`나 `while`을 끝낸다(위의 표기 절, SPEC-break). `continue`는 없다
 - **단항 연산자** `-e`(f64/i32) · `!e`(bool). `-i32::MIN`은 `!` 본문에서 **`ML_ST_OVERFLOW`(`-3`)**,
   `!` 없는 함수에서 wrap(`-i32::MIN == i32::MIN`) — 둘 다 측정, 규칙은 아래 `+ - *` 항목과 같다
 - **논리 연산자** `a && b` · `a || b` — 양쪽 `bool`, 결과 `bool`. `&&`가 `||`보다 강하게 결합하고
@@ -508,7 +541,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   만들어지지 않는다(대소문자 정확히 일치할 때만이다. `ok`·`OK`는 쓸 수 있다)
 - **대상 언어 예약어는 이름이 실제로 도달하는 곳에서만 막는다**(2026-09-02):
   **export 파라미터와 모듈 이름**은 생성 `.h`·`.pas`에 그대로 나가므로 **Rust·C·Pascal 전부**를
-  피해야 한다. **내부 `fn`의 파라미터와 지역 변수**는 어느 바인딩에도 나가지 않으므로(실측: 각 0회)
+  피해야 한다. 자주 걸리는 것은 Pascal의 `to` · `until` · `at` · `type` · `unit`이다. **내부 `fn`의 파라미터와 지역 변수**는 어느 바인딩에도 나가지 않으므로(실측: 각 0회)
   **Rust·C만** 피하면 된다 — 그래서 `let unit = …`이나 `fn helper(record: f64)`가 합법이다.
   C를 남긴 이유는 D19의 **C-emit 백엔드 슬롯**이며, Pascal을 뺀 이유는 Delphi가 **바인딩 대상이지
   codegen 대상이 아니기** 때문이다
@@ -622,7 +655,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 - struct/record, null 안전 또는 option
 - **`enum`·타입 있는 상수 집합** — 오늘은 이름 붙은 i32 리터럴(`const`·`export const`)뿐이다. 새 타입 · ABI 매핑 ·
   완전성 검사를 여는 일이라 `slices/SPEC-constants.md` §0.3·§5가 남겼다
-- `break`/`continue`, **원소 반복 `for v in xs`** · `..=` · 걸음, 비트 연산자
+- `continue`, **원소 반복 `for v in xs`** · `..=` · 걸음, 비트 연산자
 - **호스트 함수 import**(현재는 모듈 export 단방향), 재귀
 - 다른 정수 폭 **`i64`**, **수학 내장 함수**(`pow`·`exp`·`ln`·`sqrt`·`abs`),
   **배열 리터럴** `[1, 2, 3]` — 셋 다 우회는 된다(곱셈 루프 · `max(x, 0 - x)` · `[값; 길이]`와

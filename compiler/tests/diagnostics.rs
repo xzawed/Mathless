@@ -55,7 +55,7 @@ fn type_errors_quote_the_surface_type_names() {
 
 #[test]
 fn compile_error_display_reports_codegen_errors() {
-    // `block_always_returns` is enforced in typeck now, so reach codegen's own error by
+    // `block_always_leaves` is enforced in typeck now, so reach codegen's own error by
     // constructing the case it still guards: build the IR directly.
     use mlc::codegen;
     use mlc::ir::*;
@@ -229,7 +229,7 @@ fn dead_code_after_return_says_so_instead_of_blaming_the_return() {
 
 /// The compiler holds two views of "this statement ends the block", and they disagreed.
 ///
-/// `ir::block_always_returns` counts `TryCall { dest: IrTryDest::Return, .. }` as a terminator
+/// `ir::block_always_leaves` counts `TryCall { dest: IrTryDest::Return, .. }` as a terminator
 /// "exactly as a plain `return` does" — which is why `return try g(n)` satisfies the
 /// all-paths-return check. The dead-code scan in `check_block` matched only `Return` and
 /// `Fail`, so it did not.
@@ -496,12 +496,12 @@ fn the_earlier_error_wins_even_when_the_later_one_is_a_lex_error() {
 fn control_flow_that_does_not_exist_is_named_in_statement_position() {
     for (src, want) in [
         (
-            "export fn f(a: f64, b: f64) -> f64 { while a > b { break } return a }",
-            "break",
-        ),
-        (
             "export fn f(a: f64, b: f64) -> f64 { while a > b { continue } return a }",
             "continue",
+        ),
+        (
+            "export fn f(a: f64) -> f64 { switch a { } return a }",
+            "switch",
         ),
     ] {
         let shown = compile_to_ir(src)

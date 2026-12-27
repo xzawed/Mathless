@@ -171,6 +171,12 @@ pub struct Spanned {
     pub col: usize,
 }
 
+/// The word these characters start with, which is empty when they start with something else.
+fn word_at(chars: &[char]) -> String {
+    let word = chars.iter().take_while(|c| c.is_alphanumeric() || **c == '_');
+    word.collect()
+}
+
 pub fn tokenize(src: &str) -> Result<Vec<Spanned>, ParseError> {
     match tokenize_partial(src) {
         (tokens, None) => Ok(tokens),
@@ -580,6 +586,9 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
                 "a list has no methods in Mathless — add an element to its end with \
                  `push(xs, value)`"
                     .to_string()
+            }
+            '.' if crate::typeck::is_sort(&word_at(&chars[i + 1..])) => {
+                format!("a list has no methods in Mathless, and {}", crate::typeck::sorting())
             }
             '.' => "field access is not in Mathless yet — `.` is only part of a number literal"
                 .to_string(),

@@ -983,6 +983,89 @@ fn emit_list_runtime(module: &IrModule, out: &mut String) {
         let text = status(text, "TOO_SMALL", crate::abi::ML_ST_INSUFFICIENT_BUFFER);
         out.push_str(&text);
     }
+    if module_orders(module) {
+        out.push_str(POSITIONS_RUNTIME);
+    }
+}
+
+/// What a module that puts positions in order carries besides (SPEC-sorted-positions, DP-SP6).
+///
+/// A heap sort: it needs no memory but the list it gives, and no input makes it slow. It does not
+/// keep equal ones in place, and has none to keep: `before` ends with the position itself, so two
+/// positions are never equal, and there is one answer.
+const POSITIONS_RUNTIME: &str = r#"fn ml_positions(len: i32, before: impl Fn(usize, usize) -> bool) -> Result<MlList<i32>, i32> {
+    let list = MlList::<i32>::room(len)?;
+    let at = list.ptr;
+    let mut end = list.len as usize;
+    for i in 0..end { unsafe { *at.add(i) = i as i32; } }
+    let mut start = end / 2;
+    while end > 1 {
+        let mut hole = 0;
+        let moved = unsafe {
+            if start > 0 {
+                start -= 1;
+                hole = start;
+                *at.add(start)
+            } else {
+                end -= 1;
+                let last = *at.add(end);
+                *at.add(end) = *at;
+                last
+            }
+        };
+        loop {
+            let mut child = 2 * hole + 1;
+            if child >= end { break; }
+            unsafe {
+                if child + 1 < end && before(*at.add(child) as usize, *at.add(child + 1) as usize) { child += 1; }
+                if !before(moved as usize, *at.add(child) as usize) { break; }
+                *at.add(hole) = *at.add(child);
+            }
+            hole = child;
+        }
+        unsafe { *at.add(hole) = moved; }
+    }
+    Ok(list)
+}
+
+"#;
+
+/// `ml_positions(…)` for these keys, after the lengths are compared. A comparison of i32 is one,
+/// and not a subtraction, which wraps; that of f64 asks last whether either is no number.
+fn emit_positions(keys: &[(String, IrArrayElem)], descending: bool, cx: Cx<'_>) -> String {
+    let (first, len) = {
+        let (name, _) = &keys[0];
+        (name, array_parts(name, cx).1)
+    };
+    let mut made = String::from("{ ");
+    let others: Vec<String> = keys[1..]
+        .iter()
+        .filter(|(name, _)| name != first)
+        .map(|(name, _)| format!("{} != {len}", array_parts(name, cx).1))
+        .collect();
+    if !others.is_empty() {
+        let _ = write!(
+            made,
+            "if {} {{ {} }} ",
+            others.join(" || "),
+            out_of_range_bail(cx)
+        );
+    }
+    let _ = write!(made, "ml_positions({len}, |__p, __q| {{ ");
+    let (before, after) = if descending { ('>', '<') } else { ('<', '>') };
+    for (name, elem) in keys {
+        let (elements, _) = array_parts(name, cx);
+        let _ = write!(
+            made,
+            "let (__a, __b) = unsafe {{ (*{elements}.add(__p), *{elements}.add(__q)) }}; \
+             if __a {before} __b {{ return true; }} if __a {after} __b {{ return false; }} "
+        );
+        if *elem == IrArrayElem::F64 {
+            made.push_str("if (__a != __a) != (__b != __b) { return __b != __b; } ");
+        }
+    }
+    made.push_str("__p < __q }) }");
+    made
 }
 
 fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
@@ -1105,6 +1188,9 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                         emit_expr(to, cx),
                         out_of_range_bail(cx)
                     )
+                }
+                IrListFrom::Positions { keys, descending } => {
+                    emit_positions(keys, *descending, cx)
                 }
             };
             let to = match to {

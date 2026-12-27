@@ -229,13 +229,13 @@
 
 > ## ▶ 여기서 시작한다
 >
-> ### 2026-12-27 기준 (7) — **새 작성자 다섯이 `push`와 `xs[from..to]`를 스스로 썼다 (§9-101)**
+> ### 2026-12-27 기준 (8) — **목록이 다른 결과와 함께 나온다 (§9-102)**
 >
-> `LANGUAGE.md`만 본 작성자 다섯의 모듈 스무 개, 180,000호출이 모두 맞다. 미리 정한 기준이 둘 다 찼고 `SPEC-growing-lists`가 닫혔다.
+> 내부 함수가 `-> (vans: [i32], loads: [i32])!`로 돌려주고, `return [0; 0]`도 된다. 바꾼 옛 소스 24개가 정식 컴파일러에서도 원본과 같고, 전에 컴파일되던 소스의 생성 코드는 바이트까지 같다.
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로(순서는 측정에서 나온 권고이고, SPEC은 사용자 확인이 먼저다):
 >
-> 1. **LR-1: 목록과 다른 결과를 함께 돌려주기 구현** — `docs/slices/SPEC-lists-among-results.md` §6(확정, 구현 전). `return [0; 0]`도 함께 연다. 이어서 LR-2(새 작성자 측정). 센 수와 시제품 측정은 그 SPEC의 §0에 있다. §6의 함정부터 읽는다.
+> 1. **LR-2: 새 작성자 측정** — `LANGUAGE.md`만 보고 목록을 다른 결과와 함께 돌려주는가(`docs/slices/SPEC-lists-among-results.md` §6). §9-101과 같은 방법이고, 같은 타입의 두 목록을 자리를 바꿔 받는지와 합쳐서 새 실패를 만드는지를 함께 본다.
 > 2. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
 > 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors` · `choose` · `fresh` · `break` · `stop` · `prefix` · `grow` · `two-lists`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
@@ -247,8 +247,8 @@
 > **컴파일러 PR에서 `…_for_the_compiler_source_seed`가 빨개지면** 그 PR이 만든 결함이 아닐 수 있다 — `compiler/src`가 바뀌면
 > 새 입력을 본다. 보고된 소스로 `main`에서 재현해 보고, 거기서도 나면 그 결함을 먼저 고친다(DP-X5, §9-81).
 >
-> 📌 **본문은 §9-101이다**(`docs/history/9-101.md`). 그 앞의 항목(`xs[from..to]` 구현)은
-> 바이트 그대로 옮겼다 — 지금은 `docs/history/start-block-075.md`다.
+> 📌 **본문은 §9-102다**(`docs/history/9-102.md`). 그 앞의 항목(새 작성자의 `push` 측정)은
+> 바이트 그대로 옮겼다 — 지금은 `docs/history/start-block-076.md`다.
 >
 >
 > ### 그 앞의 항목들 — **본문은 `docs/history/start-block-NNN.md`로 옮긴다 (2026-09-23부터)**

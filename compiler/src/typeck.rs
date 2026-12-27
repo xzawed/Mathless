@@ -50,6 +50,9 @@ enum Binding {
     OutParam,
     Let,
     LetMut,
+    /// Received by `let (…) = f(…)`, where there is no place for a `mut`: a refusal must not
+    /// recommend `let mut` for the same name (SPEC-lists-among-results §2.5).
+    Received,
     /// The variable of a `for`: a local that no declaration can make assignable, so a refusal
     /// must not recommend `let mut` (SPEC-for-range DP-J4).
     Loop,
@@ -689,9 +692,28 @@ fn not_one_value(callee: &str, scope: &Scope, fname: &str, sigs: &Sigs) -> TypeE
 /// more, each with a name.
 fn check_results_declaration(f: &ast::Function) -> Result<(), TypeError> {
     if f.exported && f.ret == Type::Several {
-        let outs: Vec<String> = f.results[1..]
+        // An `out` is a number or a bool, so an array or a string has to be what is returned.
+        let filled = |ty: Type| match ty {
+            Type::Array(_) | Type::Str => true,
+            Type::F64 | Type::Bool | Type::I32 | Type::Several | Type::Nothing => false,
+        };
+        let large = f.results.iter().filter(|r| filled(r.ty)).count();
+        if large > 1 {
+            return Err(TypeError::new(format!(
+                "function '{}' is an `export fn`, and one call gives a host one array or one \
+                 string. Leave the computation in an internal function with these results, and \
+                 give each of them an `export fn` of its own that receives them and returns the \
+                 one",
+                f.name
+            )));
+        }
+        let back = f.results.iter().position(|r| filled(r.ty)).unwrap_or(0);
+        let outs: Vec<String> = f
+            .results
             .iter()
-            .map(|r| format!("out {}: {}", r.name, ir_type(r.ty)))
+            .enumerate()
+            .filter(|(i, _)| *i != back)
+            .map(|(_, r)| format!("out {}: {}", r.name, ir_type(r.ty)))
             .collect();
         return Err(TypeError::new(format!(
             "function '{}' is an `export fn`, and a host receives several values through `out` \
@@ -699,8 +721,8 @@ fn check_results_declaration(f: &ast::Function) -> Result<(), TypeError> {
             f.name,
             f.name,
             outs.join(", "),
-            ir_type(f.results[0].ty),
-            if f.fallible { "!" } else { "" }
+            ir_type(f.results[back].ty),
+            if f.fallible || large > 0 { "!" } else { "" }
         )));
     }
     for (i, r) in f.results.iter().enumerate() {
@@ -723,19 +745,27 @@ fn check_results_declaration(f: &ast::Function) -> Result<(), TypeError> {
             Type::Several | Type::Nothing => {
                 unreachable!("the parser reads one value's type after the name of a result")
             }
-            Type::Array(_) => TypeError::new(format!(
-                "function '{}': result '{}' is an array, and an array is returned alone. Give it \
-                 a function of its own, `fn … -> {}!`; the results of a function are i32, f64 or \
-                 bool",
-                f.name,
-                r.name,
-                ir_type(r.ty)
-            )),
+            Type::Array(_) if f.fallible => continue,
+            Type::Array(_) => {
+                let each: Vec<String> = f
+                    .results
+                    .iter()
+                    .map(|r| format!("{}: {}", r.name, ir_type(r.ty)))
+                    .collect();
+                TypeError::new(format!(
+                    "function '{}': result '{}' is an array, so the function must be declared \
+                     `-> ({})!` -- there may be no memory for the list it gives, and `!` is how \
+                     the surface says the status must be checked",
+                    f.name,
+                    r.name,
+                    each.join(", ")
+                ))
+            }
             Type::Str => TypeError::new(format!(
                 "function '{}': result '{}' is a string, and a string is returned alone — it is \
                  not a value but a piece of the text that goes into the host's buffer. Give it a \
-                 function of its own, `fn … -> string`; the results of a function are i32, f64 \
-                 or bool",
+                 function of its own, `fn … -> string`; the results of a function are i32, f64, \
+                 bool, or an array of one of these",
                 f.name, r.name
             )),
         });
@@ -1373,6 +1403,11 @@ fn check_block(
     let mut scope = parent_scope.clone();
     let mut out = Vec::with_capacity(stmts.len());
     for s in stmts {
+        // The one statement that may become several.
+        if let (Stmt::ReturnMany(values), true) = (s, ret != IrType::Nothing) {
+            check_return_many(values, &scope, fname, sigs, &mut out)?;
+            continue;
+        }
         out.push(check_stmt(
             s, &mut scope, ret, fname, fallible, errors, sigs,
         )?);
@@ -1612,6 +1647,7 @@ fn check_try_call(
                         "function '{fname}': '{name}' is not mutable — declare it `let mut`"
                     )))
                 }
+                Binding::Received => return Err(changes_a_received_name(fname, name)),
                 Binding::Loop => return Err(assigns_the_loop_variable(fname, name)),
                 Binding::Param => {
                     return Err(TypeError::new(format!(
@@ -1735,7 +1771,7 @@ fn returns_from_a_check(
         }
         let types = values
             .iter()
-            .map(|v| Ok(check_expr(v, scope, fname, sigs)?.ty))
+            .map(|v| Ok(check_bound(v, scope, fname, sigs)?.ty()))
             .collect::<Result<Vec<_>, TypeError>>()?;
         Ok(match types.as_slice() {
             [one] => one.to_string(),
@@ -2089,12 +2125,17 @@ fn check_call_many(
                     )));
                 }
             }
+            let mut typed = Vec::with_capacity(names.len());
             for (name, (_, ty)) in names.iter().zip(&sig.results) {
-                let Some(name) = name else { continue };
+                let Some(name) = name else {
+                    typed.push(None);
+                    continue;
+                };
                 check_local_name(name, scope, own.ret, fname, own.fallible)?;
-                scope.insert(name.clone(), (*ty, Binding::Let));
+                scope.insert(name.clone(), (*ty, Binding::Received));
+                typed.push(Some((name.clone(), *ty)));
             }
-            IrManyDest::Let(names.to_vec())
+            IrManyDest::Let(typed)
         }
         None => {
             for (i, ((theirs, ty), (ours, want))) in
@@ -2145,21 +2186,20 @@ fn misplaced(name: &str, at: usize, sig: &Sig) -> Option<usize> {
     (declared != at).then_some(declared)
 }
 
-/// `return (<e>, <e>, …)`.
+/// `return (<e>, <e>, …)`, appended to `out`.
+///
+/// Where a list is among the values, each is a local before any is handed over: in the order they
+/// are written, what has to be computed gets a statement of its own, and so does a list that has
+/// to be copied (SPEC-lists-among-results §2.2). What walks a body then finds a list, a part and
+/// their failures in the statements it knows, and a backend moves names and nothing else.
 fn check_return_many(
     values: &[Expr],
     scope: &Scope,
     fname: &str,
     sigs: &Sigs,
-) -> Result<IrStmt, TypeError> {
+    out: &mut Vec<IrStmt>,
+) -> Result<(), TypeError> {
     let own = &sigs[fname];
-    if matches!(own.ret, IrType::Array(_)) {
-        return Err(TypeError::new(format!(
-            "function '{fname}' returns one array, and this returns {} values — `return` a list \
-             or an array parameter",
-            values.len()
-        )));
-    }
     if own.ret == IrType::Several {
         if values.len() != own.results.len() {
             return Err(TypeError::new(format!(
@@ -2185,31 +2225,74 @@ fn check_return_many(
     }
     let values = values
         .iter()
-        .map(|v| check_expr(v, scope, fname, sigs))
+        .map(|v| check_bound(v, scope, fname, sigs))
         .collect::<Result<Vec<_>, _>>()?;
+    let has_a_list = values.iter().any(|v| matches!(v, Bound::List(..)));
     if own.ret != IrType::Several {
-        let each: Vec<String> = values.iter().map(|v| format!("name: {}", v.ty)).collect();
+        let each: Vec<String> = values.iter().map(|v| format!("name: {}", v.ty())).collect();
         return Err(TypeError::new(format!(
             "function '{fname}' has one result, {}, and this returns {}. An internal function \
-             declares several as `-> ({})`; an `export fn` gives them to the host through `out` \
-             parameters",
+             declares several as `-> ({}){}`; an `export fn` gives numbers to the host through \
+             `out` parameters",
             own.ret,
             values.len(),
-            each.join(", ")
+            each.join(", "),
+            if own.fallible || has_a_list { "!" } else { "" }
         )));
     }
     for (i, (value, (name, want))) in values.iter().zip(&own.results).enumerate() {
-        if value.ty != *want {
+        if value.ty() != *want {
             return Err(TypeError::new(format!(
                 "function '{fname}': result {} ('{}') is {want}, found {} — there is no \
                  implicit conversion",
                 i + 1,
                 name.as_deref().unwrap_or("_"),
-                value.ty
+                value.ty()
             )));
         }
     }
-    Ok(IrStmt::ReturnMany(values))
+
+    // The lists of this function that are handed over as they are: a parameter is somebody
+    // else's, and of a name that stands more than once only the last can be the list itself.
+    let mut handed: Vec<Option<String>> = Vec::with_capacity(values.len());
+    for (i, value) in values.iter().enumerate() {
+        let name = value.copied().filter(|name| {
+            !matches!(scope.get(*name), Some((_, Binding::Param)))
+                && !values[i + 1..].iter().any(|v| v.copied() == Some(*name))
+        });
+        handed.push(name.map(str::to_string));
+    }
+    let mut each = Vec::with_capacity(values.len());
+    for (i, (value, handed)) in values.into_iter().zip(handed).enumerate() {
+        let ty = value.ty();
+        let name = handed.unwrap_or_else(|| format!("__result{i}"));
+        match value {
+            Bound::Value(value) if !has_a_list => {
+                each.push(value);
+                continue;
+            }
+            Bound::Value(value) => out.push(IrStmt::Let {
+                name: name.clone(),
+                value,
+                mutable: false,
+            }),
+            Bound::List(_, IrListFrom::Copy(array)) if array == name => {}
+            Bound::List(elem, from) => out.push(IrStmt::NewList {
+                to: IrListTo::Let {
+                    name: name.clone(),
+                    mutable: false,
+                },
+                elem,
+                from,
+            }),
+        }
+        each.push(IrExpr {
+            ty,
+            kind: IrExprKind::Var(name),
+        });
+    }
+    out.push(IrStmt::ReturnMany(each));
+    Ok(())
 }
 
 /// Does anything in this body name `result` as the array that is returned?
@@ -2607,9 +2690,8 @@ fn check_stmt(
             let e = core::slice::from_ref(e);
             Err(returns_from_a_check(e, called, scope, fname, sigs))
         }
-        Stmt::ReturnMany(values) if ret == IrType::Nothing => {
-            Err(returns_from_a_check(values, None, scope, fname, sigs))
-        }
+        // `check_block` takes every other.
+        Stmt::ReturnMany(values) => Err(returns_from_a_check(values, None, scope, fname, sigs)),
         Stmt::TryCall {
             dest: ast::TryDest::Return,
             callee,
@@ -2627,8 +2709,12 @@ fn check_stmt(
                     return Err(returns_another_type(fname, IrType::Str, sigs));
                 }
             }
-            if let Expr::Part { name, from, to } = e {
-                let (elem, from) = check_part(name, from, to, scope, fname, sigs)?;
+            // A list that never gets a name. One that has a name is an expression, and what a
+            // backend does with it depends on whose it is.
+            if matches!(e, Expr::Part { .. } | Expr::NewList { .. }) {
+                let Bound::List(elem, from) = check_bound(e, scope, fname, sigs)? else {
+                    unreachable!("a part and a new list are lists");
+                };
                 if ret != IrType::Array(elem) {
                     return Err(returns_another_type(fname, IrType::Array(elem), sigs));
                 }
@@ -2724,6 +2810,7 @@ fn check_stmt(
                         "function '{fname}': '{name}' is immutable — declare it `let mut {name} = …` to reassign it"
                     )))
                 }
+                Binding::Received => return Err(changes_a_received_name(fname, name)),
                 Binding::Loop => return Err(assigns_the_loop_variable(fname, name)),
                 Binding::Param => {
                     return Err(TypeError::new(format!(
@@ -2775,7 +2862,6 @@ fn check_stmt(
             callee,
             args,
         } => check_call_many(Some(names), *tried, callee, args, scope, fname, sigs),
-        Stmt::ReturnMany(values) => check_return_many(values, scope, fname, sigs),
         Stmt::Let {
             name,
             value,
@@ -2836,11 +2922,30 @@ fn check_stmt(
     }
 }
 
-/// What stands to the right of `let x =` or `x =`.
+/// What stands to the right of `let x =` or `x =`, after `return`, or in `return (…)`.
 enum Bound {
     /// A list of its own: `[value; length]`, or elements of the array that is named, all or some.
     List(IrArrayElem, IrListFrom),
     Value(IrExpr),
+}
+
+impl Bound {
+    fn ty(&self) -> IrType {
+        match self {
+            Bound::List(elem, _) => IrType::Array(*elem),
+            Bound::Value(value) => value.ty,
+        }
+    }
+
+    /// The array this is the whole of.
+    fn copied(&self) -> Option<&str> {
+        match self {
+            Bound::List(_, IrListFrom::Copy(array)) => Some(array),
+            Bound::List(_, IrListFrom::Fill { .. } | IrListFrom::Part { .. }) | Bound::Value(_) => {
+                None
+            }
+        }
+    }
 }
 
 fn check_bound(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<Bound, TypeError> {
@@ -3019,6 +3124,7 @@ fn check_set_elem(
                  elements"
             ))
         }
+        Binding::Received => return Err(changes_a_received_name(fname, name)),
         Binding::Param => {
             let copy = if name == "left" { "mine" } else { "left" };
             return refuse(format!(
@@ -3071,6 +3177,7 @@ fn check_push(args: &[Expr], scope: &Scope, fname: &str, sigs: &Sigs) -> Result<
                 "the list '{name}' is immutable — declare it `let mut {name} = …` to add to it"
             ))
         }
+        Binding::Received => return Err(changes_a_received_name(fname, name)),
         Binding::Param => {
             let copy = if name == "left" { "mine" } else { "left" };
             return refuse(format!(
@@ -3179,6 +3286,15 @@ fn check_local_name(
         )));
     }
     Ok(())
+}
+
+/// A change to a name from `let (…) = f(…)`: an assignment, a written element or a `push`.
+fn changes_a_received_name(fname: &str, name: &str) -> TypeError {
+    let copy = if name == "mine" { "left" } else { "mine" };
+    TypeError::new(format!(
+        "function '{fname}': '{name}' was received by `let (…)`, and a received name is immutable \
+         — copy it and change the copy: `let mut {copy} = {name}`"
+    ))
 }
 
 fn assigns_the_loop_variable(fname: &str, name: &str) -> TypeError {
@@ -3663,13 +3779,13 @@ fn check_expr(e: &Expr, scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrExp
                 },
             })
         }
-        // Everything to the right of `let xs =` or `xs =` is `check_bound`'s, so one that gets
-        // here is a part of something else.
+        // Everything to the right of `let xs =` or `xs =`, or after `return`, is `check_bound`'s,
+        // so one that gets here is a part of something else.
         Expr::NewList { .. } => Err(TypeError::new(format!(
-            "function '{fname}': a new list `[value; length]` stands alone after `let xs =` or \
-             `xs =` — give it a name first, and use the name here"
+            "function '{fname}': a new list `[value; length]` stands alone after `return`, \
+             `let xs =` or `xs =` — give it a name first, and use the name here"
         ))),
-        // And so is a part, or `return`'s.
+        // And so is a part.
         Expr::Part { name, .. } => {
             array_to_read(name, scope, fname)?;
             Err(TypeError::new(format!(

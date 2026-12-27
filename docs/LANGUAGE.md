@@ -212,7 +212,7 @@ export fn different_items(items: [i32], kinds: i32) -> i32! {
 ```
 
 - 값은 `i32` · `f64` · `bool`이고 길이는 아무 `i32` 식이다. 길이가 음수면 빈 목록이다. 원소를 나열하는 `[1, 2, 3]`은 없다. 길이를 늘리는 것은 아래의 `push`뿐이다.
-- **`[값; 길이]`는 `let xs =` · `let mut xs =` · `xs =`의 오른쪽 전체에만 선다.** 인자로 넘기거나 `len`을 재려면 먼저 이름을 붙인다.
+- **`[값; 길이]`는 `let xs =` · `let mut xs =` · `xs =`의 오른쪽 전체와 `return`에만 선다.** 인자로 넘기거나 `len`을 재려면 먼저 이름을 붙인다.
 - **배열을 `=`로 받으면 복사다**: `let mut left = stock`. 그 뒤 하나를 고쳐도 다른 하나는 그대로다. 원소 수만큼 일하므로 반복문 안에서는 조심한다.
 - 읽기 `xs[i]` · `len(xs)` · 배열 파라미터에 넘기기는 파라미터와 같다. 받은 함수는 읽기만 한다. 배열 **파라미터**의 원소는 고칠 수 없다 — 복사한 목록을 고친다.
 - `xs[i] = v`는 `i`를 계산하고, 범위를 보고, 그다음 `v`를 계산한다. 범위 밖은 `-2`다.
@@ -252,9 +252,9 @@ export fn sum_of_top(values: [i32], count: i32) -> i32! {
 - 돌려주는 함수에는 `!`가 있어야 한다. 부르는 자리는 `let ys =` · `let mut ys =` · `ys =`의 오른쪽 전체와 `return`뿐이다. 인자로 넘기거나
   원소를 읽으려면 먼저 이름을 붙인다.
 - 받은 목록은 받은 함수의 것이다. `let mut`으로 받으면 고칠 수 있다. 배열 파라미터를 `return xs`로 돌려주면 복사한 것이 나간다.
-- `return [0; 0]`은 없다. 빈 목록은 이름을 붙여 돌려주거나(`let empty = [0; 0]` 뒤의 `return empty`) 있는 배열에서 `return xs[0..0]`으로 만든다.
+- 이름을 붙이지 않고 바로 돌려줄 수도 있다: `return [0; 0]`은 빈 목록이다.
 - 원소는 돌려줄 때도 `i32` · `f64` · `bool`이다. 돌려줄 목록의 이름으로 `out`(키워드)과 `result`(아래 `result n`의 이름)는 쓰지 못한다.
-- **돌려주는 배열은 하나이고, 다른 결과와 함께 적을 수 없다.** `-> (order: [i32], sum: i32)!`는 없다. `[string]`도 없다.
+- 호스트에게는 배열을 한 번에 하나만 준다. 내부 함수는 여럿을, 다른 결과와 함께 돌려줄 수 있다(아래 *결과가 여럿인 내부 함수*). `[string]`은 없다.
 - **배열을 돌려주는 방법은 둘이고 한 함수에서 섞지 않는다.** 목록을 만들어 `return xs`로 끝내거나, 위 `window_sums`처럼 `result n`으로 길이를 적고 원소를
   하나씩 쓴다. 호스트에게는 같은 함수로 보인다. 호스트가 길이만 물어도 `return xs`인 함수는 끝까지 돌고, `result n`인 함수는 거기서 멈춘다.
   길이를 일찍 알고 원소 계산이 길면 `result n`이 낫다.
@@ -376,7 +376,7 @@ export fn points(prices: [i32], island: bool) -> i32! {
 }
 ```
 
-- 결과는 둘 이상이고 타입은 `i32` · `f64` · `bool`이며 섞어도 된다. 이름은 모두 적어야 하고 변수를 만들지 않는다. `export fn`은 이렇게 쓰지 못한다 —
+- 결과는 둘 이상이고 타입은 `i32` · `f64` · `bool`과 그 배열이며(아래) 섞어도 된다. 문자열은 혼자 돌려준다. 이름은 모두 적어야 하고 변수를 만들지 않는다. `export fn`은 이렇게 쓰지 못한다 —
   호스트에게는 `out`으로 준다.
 - `let (…)`에는 결과의 수만큼 적고, 쓰지 않는 자리에는 `_`를 적는다(여러 번 적어도 된다). 받은 이름은 바꿀 수 없다. 바꾸려면 `let mut x = goods`로 새로 만든다.
   `let (mut a, b)`와 `(a, b) = …`는 없다.
@@ -385,7 +385,49 @@ export fn points(prices: [i32], island: bool) -> i32! {
 - **다른 자리의 결과 이름을 적으면 거부된다.** `let (ship, goods) = try priced(…)`와 `return (ship, goods)`가 그렇다. 어느 결과의 이름도 아닌
   이름은 검사하지 않으므로 `let (fee, won) = …`가 뒤바뀐 것은 컴파일러가 모른다. 결과의 이름을 그대로 쓰면 그 실수를 잡아 준다.
 - **결과 하나가 넘치면 전체가 `-3`이다** — `!` 함수에서 부르면 `_`로 버린 결과가 넘쳐도 그렇다. 합계 둘을 한 함수로 합치면, 하나만 쓰던 `export`도
-  다른 하나의 넘침으로 실패한다.
+  다른 하나의 넘침으로 실패한다. 목록도 같다: 상태의 목록과 합계를 한 함수가 돌려주면, 목록만 받는 `export`도 합계가 넘칠 때 실패한다.
+
+**목록도 다른 결과와 함께 돌려준다**(SPEC-lists-among-results). 한 반복문이 두 목록을 함께 알게 되면 둘 다 돌려주고 다시 계산하지 않는다:
+
+```mls
+error BAD_VALUE = 1
+
+fn placed(weights: [i32], limit: i32) -> (van_of_each: [i32], load_of_each: [i32])! {
+  if limit <= 0 { fail BAD_VALUE }
+  let mut vans = [0; 0]
+  let mut loads = [0; 0]
+  for i in 0..len(weights) {
+    if weights[i] <= 0 || weights[i] > limit { fail BAD_VALUE }
+    let mut van = 0
+    while van < len(loads) {
+      if loads[van] + weights[i] <= limit { break }
+      van = van + 1
+    }
+    if van == len(loads) { push(loads, 0) }
+    loads[van] = loads[van] + weights[i]
+    push(vans, van)
+  }
+  return (vans, loads)
+}
+
+export fn van_of(weights: [i32], limit: i32) -> [i32]! {
+  let (vans, _) = try placed(weights, limit)
+  return vans
+}
+
+export fn heaviest(weights: [i32], limit: i32) -> i32! {
+  let (_, loads) = try placed(weights, limit)
+  let mut most = 0
+  for i in 0..len(loads) { most = max(most, loads[i]) }
+  return most
+}
+```
+
+- 결과에 배열이 하나라도 있으면 `!`가 있어야 한다. 메모리가 없으면 `-4`다.
+- `return (…)`의 목록 자리에는 목록이나 배열 파라미터의 이름, `xs[from..to]`, `[값; 길이]`를 적는다: `return (vans[0..k], [0; 0], k)`. 왼쪽부터 계산하고 처음 실패한
+  자리에서 나간다. 같은 목록을 두 번 적으면 서로 다른 목록 둘이 된다.
+- 받은 목록도 받은 이름이라 바꿀 수 없다. 고치려면 복사한다: `let mut mine = vans`.
+- **`export`마다 계산은 다시 돈다.** 호스트가 `van_of`와 `heaviest`를 부르면 `placed`는 두 번 돈다. 줄어드는 것은 소스다.
 
 **내부 함수는 문자열도 돌려줄 수 있다**(SPEC-text-functions). 부른 자리에는 그 문자열이 이어 쓰인다. 같은 서식을 여러 문구가 쓰면 한 번만 적는다:
 

@@ -439,6 +439,55 @@ export fn part_of(xs: [i32], how: i32, n: i32) -> i32! {
   return len(b)
 }
 
+// `SPEC-lists-among-results` E: lists among several results, on every way out of both functions.
+fn both(xs: [i32], how: i32, n: i32) -> (own: [i32], count: i32, whole: [i32], again: [i32], halves: [f64])! {
+  let mut a = [n; n]
+  let hs = [0.5; n]
+  push(a, 1)
+  if how == 1 { return (a, 2147483647 + n, xs, a, hs) }
+  if how == 2 { return (a, 1, a[2..len(a) + 1], a, hs) }
+  if how == 3 { return ([n; n], 1, xs, [a[n + 1]; n], hs) }
+  if how == 4 { return ([n; n], 1, xs, a, [0.0; 2147483647]) }
+  if how == 5 { fail BAD }
+  if how == 6 { return (a[1..n], 1, [n; n], xs[0..2], [1.5; n]) }
+  return (a, len(a), xs, a, hs)
+}
+fn on(xs: [i32], how: i32, n: i32) -> (own: [i32], count: i32, whole: [i32], again: [i32], halves: [f64])! {
+  let kept = [n; n]
+  return try both(kept, how, n)
+}
+export fn among(xs: [i32], how: i32, n: i32) -> [i32]! {
+  let mut all = [0; 0]
+  for i in 0..3 {
+    let (a, k, w, b, hs) = try on(xs, how, n)
+    let (_, _, u, _, _) = try both(a, how, n)
+    let (_, k2, _, _, _) = try both(u, 0, n)
+    if how == 7 { return b }
+    if how == 8 { fail BAD }
+    if how == 9 { let huge = [a[0]; 2147483647] }
+    if how == 10 { let (_, _, _, _, x) = try both(w, 4, n) }
+    if how == 11 { break }
+    push(all, k + k2 + len(hs))
+    all = b
+  }
+  return all
+}
+// F: the first list fits and the second does not.
+fn two_lists(xs: [i32], how: i32) -> (one: [i32], other: [i32])! {
+  if how == 0 { return (xs, xs) }
+  let ys = xs
+  return (ys, ys)
+}
+export fn second(xs: [i32], how: i32, n: i32) -> i32! {
+  let (a, b) = try two_lists(xs, how)
+  return len(a) + len(b)
+}
+export fn at_once(xs: [i32], how: i32, n: i32) -> [i32]! {
+  if how == 1 { return [xs[n]; n] }
+  if how == 2 { return [n; 2147483647] }
+  return [n; n]
+}
+
 // One call that makes many lists. If a pass kept its memory, the last one would find none.
 export fn passes(xs: [i32], count: i32, n: i32) -> i32! {
   let mut a = [0; n]
@@ -575,6 +624,9 @@ fn the_child_measures_the_memory() {
     let endless: F = sym(&m, "endless");
     let parts: Array = sym(&m, "parts");
     let part_of: F = sym(&m, "part_of");
+    let among: Array = sym(&m, "among");
+    let at_once: Array = sym(&m, "at_once");
+    let second: F = sym(&m, "second");
 
     // The largest request below is 16 GB. What a test machine has must not decide the answer.
     limit_this_process(256 << 20);
@@ -757,6 +809,37 @@ fn the_child_measures_the_memory() {
             });
         }
     }
+    for (name, f, how, status, len) in [
+        ("among", among, 0, 0, 51),
+        ("among", among, 1, OVERFLOW, 0),
+        ("among", among, 2, OUT_OF_RANGE, 0),
+        ("among", among, 3, OUT_OF_RANGE, 0),
+        ("among", among, 4, OUT_OF_MEMORY, 0),
+        ("among", among, 5, BAD, 0),
+        ("among", among, 6, 0, 2),
+        ("among", among, 7, 0, 51),
+        ("among", among, 8, BAD, 0),
+        ("among", among, 9, OUT_OF_MEMORY, 0),
+        ("among", among, 10, OUT_OF_MEMORY, 0),
+        ("among", among, 11, 0, 0),
+        ("at_once", at_once, 0, 0, 50),
+        ("at_once", at_once, 1, OUT_OF_RANGE, 0),
+        ("at_once", at_once, 2, OUT_OF_MEMORY, 0),
+    ] {
+        for cap in [70, 0, 1] {
+            steady(&format!("{name} {how}, {cap}"), &mut || {
+                let (mut buf, mut needed) = ([-1i32; 70], -777);
+                let got = f(p, n, how, 50, buf.as_mut_ptr(), cap, &mut needed);
+                let want = match status {
+                    0 if cap < len => (TOO_SMALL, len),
+                    0 => (0, len),
+                    _ => (status, -777),
+                };
+                assert_eq!((got, needed), want, "{name} {how}");
+                assert_eq!(buf == [-1; 70], got != 0 || len == 0, "{name} {how}");
+            });
+        }
+    }
     // The limit stops it at some power of two, with 64 MB or more in hand. One call that kept
     // its list would leave too little for the next to come as far, and would show here.
     let before = taken();
@@ -800,6 +883,21 @@ fn the_child_measures_the_memory() {
             let status = part_of(big.as_ptr(), len, from, to, &mut v);
             assert_eq!((status, v), want, "part_of {from}..{to}");
         });
+    }
+    // `SPEC-lists-among-results` F. The host holds 100 MB of the 256, so there is room for one
+    // copy of it and not for two. The first is back each time, or the last call finds no room.
+    for how in [0, 1] {
+        for _ in 0..5 {
+            let mut v = -777;
+            let status = second(big.as_ptr(), len, how, 0, &mut v);
+            assert_eq!((status, v), (OUT_OF_MEMORY, -777), "second {how}");
+        }
+        let mut v = -777;
+        let status = takes(big.as_ptr(), len, 1, 0, &mut v);
+        assert_eq!((status, v), (0, len), "after second {how}");
+        let mut v = -777;
+        let status = second(big.as_ptr(), len / 4, how, 0, &mut v);
+        assert_eq!((status, v), (0, len / 4 * 2), "second {how}, a quarter");
     }
     drop(big);
     let mut v = -777;

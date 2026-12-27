@@ -681,12 +681,25 @@ fn rust_type(t: IrType) -> &'static str {
 }
 
 /// What a body hands back when it succeeds: its value, or a tuple of several
-/// (SPEC-several-results). The tuple stays inside the module — an export never has one.
+/// (SPEC-several-results). The tuple stays inside the module — an export never has one. A list
+/// in it is the caller's, as one that is returned alone is.
 fn body_type(f: &IrFunction) -> String {
     if f.ret != IrType::Several {
         return rust_type(f.ret).to_string();
     }
-    let each: Vec<&str> = f.results.iter().map(|t| rust_type(*t)).collect();
+    let each: Vec<String> = f
+        .results
+        .iter()
+        .map(|t| match t {
+            IrType::Array(elem) => format!("MlList<{}>", rust_type(elem.scalar())),
+            IrType::F64
+            | IrType::I32
+            | IrType::Bool
+            | IrType::Str
+            | IrType::Several
+            | IrType::Nothing => rust_type(*t).to_string(),
+        })
+        .collect();
     format!("({})", each.join(", "))
 }
 
@@ -1248,8 +1261,10 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
             let call = emit_call_many(*tried, callee, args, outs, cx);
             match dest {
                 IrManyDest::Let(names) => {
-                    let each: Vec<&str> =
-                        names.iter().map(|n| n.as_deref().unwrap_or("_")).collect();
+                    let each: Vec<&str> = names
+                        .iter()
+                        .map(|n| n.as_ref().map_or("_", |(name, _)| name))
+                        .collect();
                     let _ = writeln!(out, "{pad}let ({}) = {call};", each.join(", "));
                 }
                 IrManyDest::Return => emit_return_many(&call, &pad, abi, out),

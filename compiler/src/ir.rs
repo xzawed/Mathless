@@ -215,6 +215,10 @@ pub enum IrStmt {
     },
     /// `return (<e>, <e>, …)` — evaluated left to right; the first one that fails leaves the
     /// function, and those after it are not computed (SPEC-several-results §2.4).
+    ///
+    /// With a list among them every one is the name of a local, and no list stands twice: the
+    /// typechecker has put what had to be computed or copied into statements of its own before
+    /// this one (SPEC-lists-among-results §2.2). The lists are the caller's from here on.
     ReturnMany(Vec<IrExpr>),
     /// `return` alone, in a function whose [`IrFunction::ret`] is [`IrType::Nothing`].
     ReturnNothing,
@@ -274,8 +278,9 @@ impl IrListFrom {
 /// Where an [`IrStmt::CallMany`] puts the results.
 #[derive(Debug, PartialEq)]
 pub enum IrManyDest {
-    /// One immutable local for each result; `None` drops it.
-    Let(Vec<Option<String>>),
+    /// One immutable local for each result, with its type; `None` drops the result, and the memory
+    /// of one that is a list goes back at once.
+    Let(Vec<Option<(String, IrType)>>),
     Return,
 }
 
@@ -605,7 +610,17 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
                 IrListTo::Let { name, .. } => out.push(name.as_str()),
                 IrListTo::Assign(_) | IrListTo::Return => {}
             },
-            // A list that a function gave. Whatever else is received is no array.
+            // The lists that a function gave. Whatever else is received is no array.
+            IrStmt::CallMany { dest, .. } => match dest {
+                IrManyDest::Let(names) => out.extend(
+                    names
+                        .iter()
+                        .flatten()
+                        .filter(|(_, ty)| matches!(ty, IrType::Array(_)))
+                        .map(|(name, _)| name.as_str()),
+                ),
+                IrManyDest::Return => {}
+            },
             IrStmt::TryCall { dest, ty, .. } => match dest {
                 IrTryDest::Let { name, .. } => {
                     if matches!(ty, IrType::Array(_)) {
@@ -629,7 +644,6 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
             | IrStmt::Push { .. }
-            | IrStmt::CallMany { .. }
             | IrStmt::Return(_)
             | IrStmt::ReturnMany(_)
             | IrStmt::ReturnNothing
@@ -723,7 +737,10 @@ pub fn list_makers(module: &IrModule) -> BTreeSet<&str> {
 /// Can this module answer `ML_ST_OUT_OF_MEMORY`? Exactly when it makes a list. Both bindings and
 /// the backend ask, so what declares the status and what can return it are one answer.
 pub fn module_can_run_out_of_memory(module: &IrModule) -> bool {
-    !list_makers(module).is_empty() || module.functions.iter().any(|f| !lists(&f.body).is_empty())
+    !list_makers(module).is_empty()
+        || module.functions.iter().any(|f| {
+            !lists(&f.body).is_empty() || f.results.iter().any(|t| matches!(t, IrType::Array(_)))
+        })
 }
 
 /// The first non-ASCII string literal sitting somewhere its bytes are INSPECTED rather than
@@ -1626,7 +1643,7 @@ mod tests {
             try_call(IrTryDest::Assign("x".into())),
             try_call(IrTryDest::AssignOut("o".into())),
             try_call(IrTryDest::Nothing),
-            call_many(IrManyDest::Let(vec![Some("x".into()), None])),
+            call_many(IrManyDest::Let(vec![Some(("x".into(), IrType::I32)), None])),
             IrStmt::For {
                 var: "i".into(),
                 from: expr(),

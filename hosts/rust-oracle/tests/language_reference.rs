@@ -600,14 +600,24 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
     ok(&halves("let y = try half(n) xs[0] = y"));
     ok("export fn f(s: string, n: i32) -> string! { return if n > 0 { s } else { \"none\" } }");
     refused("export fn f(n: i32) -> string! { return if n > 0 { n as string } else { \"none\" } }");
-    for name in ["to", "until", "at", "type", "unit"] {
-        assert!(section().contains(&format!("`{name}`")), "{name}");
+    let names = ["to", "until", "at", "type", "unit"];
+    let listed = names.map(|n| format!("`{n}`")).join(" · ");
+    assert!(section().contains(&listed), "{listed}");
+    for name in names {
         refused(&format!(
             "export fn f({name}: i32) -> i32 {{ return {name} }}"
         ));
-        // `type` is a Rust word too, so it stays refused everywhere.
-        if name != "type" {
-            ok(&format!("fn g({name}: i32) -> i32 {{ return {name} }}\nexport fn f(n: i32) -> i32 {{ return g(n) }}"));
+        let inside = [
+            format!("fn g({name}: i32) -> i32 {{ return {name} }}\nexport fn f(n: i32) -> i32 {{ return g(n) }}"),
+            format!("export fn f(n: i32) -> i32 {{ let {name} = n return {name} }}"),
+        ];
+        for src in &inside {
+            // `type` is a Rust word too, so it is refused everywhere.
+            if name == "type" {
+                refused(src)
+            } else {
+                ok(src);
+            }
         }
     }
     let sized = |before: &str, after: &str| {

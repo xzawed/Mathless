@@ -285,7 +285,32 @@ export fn stops(stations: [i32], distance: i32, reach: i32) -> [i32]! {
 - `for i in 0..len(xs)`는 시작할 때의 길이만큼 돌고, `while i < len(xs)`는 바퀴마다 길이를 다시 본다.
 - 메모리가 없으면 목록을 만들 때처럼 `-4`다. 길이를 처음부터 알면 `[0; n]`을 만들어 `xs[i] = v`로 채우는 쪽이 빠르다.
 - 키워드가 아니며, 모듈이 `fn push`를 선언했으면 그 모듈에서는 **그 함수가 불린다**.
-- 다 만든 목록의 앞부분만 돌려주려면 `result k` 뒤에 `k`개를 옮긴다. 목록을 자르는 방법은 없다.
+
+**배열이나 목록의 일부는 `xs[from..to]`다**(SPEC-growing-lists). `from`부터 `to` **앞까지**이고, 새 목록이다:
+
+```mls
+error BAD_DAYS = 1
+error TOO_FEW = 2
+
+export fn last_days(sales: [i32], days: i32) -> [i32]! {
+  if days < 0 { fail BAD_DAYS }
+  return sales[max(0, len(sales) - days)..len(sales)]
+}
+
+export fn without_ends(scores: [i32]) -> i32! {
+  if len(scores) < 3 { fail TOO_FEW }
+  let middle = scores[1..len(scores) - 1]
+  let mut sum = 0
+  for i in 0..len(middle) { sum = sum + middle[i] }
+  return sum / len(middle)
+}
+```
+
+- **서는 자리는 배열의 이름이 복사가 되는 자리와 같다**: `return` 뒤, `let xs =` · `let mut xs =` · `xs =`의 오른쪽 전체. 인자로 넘기거나 `len`을 재려면 먼저 이름을 붙인다.
+- 복사이므로 하나를 고쳐도 다른 하나는 그대로다. `xs = xs[1..len(xs)]`처럼 자기 일부를 받아도 되고, 원소 수만큼 일한다.
+- `from`, `to`의 순서로 계산한다. `0 <= from <= to <= len(xs)`가 아니면 `-2`이고, 있는 만큼만 주지 않는다. 비어 있는 일부(`xs[i..i]`)는 된다. 끝이 넘을 수 있으면 `min(k, len(xs))`로 막는다.
+- **두 끝을 모두 적는다.** `xs[..k]` · `xs[k..]` · `xs[a..=b]`는 없다. `from`이 음수인 상수이거나 두 상수가 거꾸로면 컴파일되지 않는다.
+- 일부에 한꺼번에 쓰는 `xs[a..b] = …`는 없다. 문자열은 `s[0..3]`이 아니라 `byte_slice(s, 0, 3)`이다.
 
 **검사만 하는 내부 함수는 결과를 적지 않는다**(SPEC-check-functions). `!`를 매개변수 바로 뒤에 붙이고, 부를 때는 `try`로 한 줄을 쓴다:
 
@@ -652,6 +677,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
 - **내장 함수** `floor(x)` · `ceil(x)` · `round(x)` · `trunc(x)` — `f64 -> f64`, **C의 `<math.h>`와
   정확히 같다**(0의 부호·NaN·inf 포함, 실제 C 호스트에서 대조). `round`는 0에서 먼 쪽 사사오입.
   **키워드가 아니라 내장 시그니처**라 `let round = 0` 같은 이름은 계속 쓸 수 있다. 동명 함수 선언은 거부
+- **배열의 일부** `xs[from..to]` — 새 목록이다(위의 표기 절).
 - **내장 문장** `push(xs, v)` — 목록의 끝에 원소 하나를 더한다(위의 표기 절). 함수 선언 `fn push`는 `min`처럼 허용된다.
 - **내장 함수** `min(a, b)` · `max(a, b)` — `i32` 둘이나 `f64` 둘(위의 표기 절). NaN을 돌려주므로 C의 `fmin`과 **다르다**(DP-AD6).
   위의 넷과 달리 동명 함수를 선언할 수 있고, 그러면 그 함수가 이긴다(DP-AD4). `-0.0`과 `0.0`은 같으므로 첫째가 나온다
@@ -680,8 +706,8 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   호스트가 같은 글자를 ANSI 코드 페이지로 보내면 **바이트가 다르다** — 비교는 status 0에 `false`가
   된다(`slices/SPEC-non-ascii-literals.md` DP-U1). 내보내는 쪽은 단방향 계약이라 안전하고,
   생성 바인딩이 **UTF-8임을 한 줄로 말한다**
-- **범위 문법 `a..b`를 `for`의 머리 밖에서 쓰는 것** — 부분문자열은 **내장 함수**로 쓴다
-  (`byte_slice(s, 0, 3)`), `s[0..3]`은 거부된다. 배열 자르기는 없다(`slices/SPEC-for-range.md` §5)
+- **범위 문법 `a..b`를 `for`의 머리와 배열의 일부 `xs[a..b]` 밖에서 쓰는 것** — 부분문자열은 **내장 함수**로 쓴다
+  (`byte_slice(s, 0, 3)`), `s[0..3]`은 거부된다
 - **스팬 대 스팬 비교** — `byte_slice(a,0,1) == byte_slice(b,0,1)`은 거부된다.
   **스팬 대 빌린 문자열은 된다**(`byte_slice(c,0,2) == "AB"`, 2026-09-13). 다만 스팬은 범위 밖일
   수 있으므로 **그 함수는 `!`가 된다** — 배열 인덱싱과 같은 규칙이다

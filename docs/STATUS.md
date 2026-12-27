@@ -235,10 +235,10 @@
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로(순서는 측정에서 나온 권고이고, SPEC은 사용자 확인이 먼저다):
 >
-> 1. **목록과 다른 결과를 함께 돌려주기** — 내부 함수가 목록을 하나만 돌려줄 수 있어 다섯 모두 같은 합을 두 번 냈다(§9-101.4). SPEC을 쓰기 전에 모아 둔 소스에서 그런 자리를 먼저 센다. `return [0; 0]`을 여는 것도 함께 본다.
+> 1. **LR-1: 목록과 다른 결과를 함께 돌려주기 구현** — `docs/slices/SPEC-lists-among-results.md` §6(확정, 구현 전). `return [0; 0]`도 함께 연다. 이어서 LR-2(새 작성자 측정). 센 수와 시제품 측정은 그 SPEC의 §0에 있다. §6의 함정부터 읽는다.
 > 2. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
-> 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors` · `choose` · `fresh` · `break` · `stop` · `prefix` · `grow`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
+> 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors` · `choose` · `fresh` · `break` · `stop` · `prefix` · `grow` · `two-lists`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
 >
 > ⚠ **전체 게이트가 코드와 무관하게 실패하는 환경이 있다**(6회 중 2회, §9-63.5 · 관리자 권한 Git Bash,
 > `CONTRIBUTING.md`) — 실패를 보면 먼저 원인을 읽는다.

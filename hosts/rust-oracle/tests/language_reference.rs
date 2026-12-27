@@ -393,9 +393,11 @@ export fn asks_again(n: i32) -> [i32]! {
 
     let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
     for allowed in [
-        "export fn f(xs: [i32]) -> i32! { let mut a = [0.0; 0] push(a, 1.5) \
-         let mut b = [false; 0] push(b, true) let mut c = xs push(c, 1) \
-         let mut d = try stops(xs, 1, 1) push(d, 1) let mut e = [0; 3] push(e, 1) return 0 }",
+        "export fn f(n: f64) -> f64! { let mut a = [0.0; 0] push(a, n) return a[0] }",
+        "export fn f(n: i32) -> i32! { let mut a = [false; 0] push(a, n > 1) return len(a) }",
+        "export fn f(n: i32) -> i32! { let mut a = [0; 3] push(a, n) return len(a) }",
+        "export fn f(xs: [i32]) -> [i32]! { let mut a = xs push(a, 1) return a }",
+        "export fn f(xs: [i32]) -> [i32]! { let mut a = try stops(xs, 1, 1) push(a, 1) return a }",
     ] {
         with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
     }

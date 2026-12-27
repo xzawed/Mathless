@@ -356,6 +356,12 @@ export fn asks_again(n: i32) -> [i32]! {
   while i < len(xs) { if len(xs) < n { push(xs, i) } i = i + 1 }
   push(xs, i)
   return xs
+}
+export fn front(k: i32) -> [i32]! {
+  let mut xs = [0; 0]
+  for i in 0..5 { push(xs, i * i) }
+  result k
+  for i in 0..k { result[i] = xs[i] }
 }";
     let (_out, m) = load("langref_push", &format!("{example}{more}"));
     type Stops = unsafe extern "C" fn(*const i32, i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
@@ -390,6 +396,7 @@ export fn asks_again(n: i32) -> [i32]! {
     assert_eq!(given(b"mlx_before\0", 2), [7, 7, 2, 3]);
     assert_eq!(given(b"mlx_asks_once\0", 3), [1, 1, 1, 2, 2, 2]);
     assert_eq!(given(b"mlx_asks_again\0", 4), [1, 0, 1, 2, 4]);
+    assert_eq!(given(b"mlx_front\0", 3), [0, 1, 4]);
 
     let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
     for allowed in [

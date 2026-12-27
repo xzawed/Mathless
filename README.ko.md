@@ -381,11 +381,11 @@ export 표에 나타나지 않습니다.
 | **변환** | 숫자 타입 사이의 명시적 `as`. `i32 as string`은 숫자를 글자로 바꿉니다 |
 | **문자열** | 파라미터와 `-> string!` 반환. 내부 함수도 `-> string`으로 돌려줄 수 있고, 부른 함수가 자기 `return`에서 이어 붙입니다. `==`와 `!=`는 바이트를 비교합니다. `+`로 이어 붙이고 `byte_slice`로 자르지만, 어느 결과에도 이름을 붙일 수 없습니다 — 연결은 반환만, 부분문자열은 반환이나 비교만 할 수 있습니다. |
 | **배열** | 읽기 전용으로 빌린 파라미터, `len(xs)`, 경계 검사하는 `xs[i]` — 그래서 인덱싱하는 함수는 `-> T!`여야 합니다. 반환은 목록을 `return xs`로 돌려주거나, 먼저 `result n`으로 길이를 정한 뒤 `result[i] = e`로 씁니다. |
-| **목록** | `let mut xs = [0; n]`은 `i32` · `f64` · `bool`의 목록을 만들고, `xs[i] = v`는 원소를 고치고, `push(xs, v)`는 끝에 하나를 더하며, `let mut left = stock`은 배열을, `xs[from..to]`는 그 일부를 복사합니다. 내부 함수도 목록을 돌려줍니다: `let order = try ranked(xs)`. 다른 결과와 함께 여럿을 돌려줄 수도 있습니다. 메모리는 만든 블록이 끝날 때 돌려줍니다. 메모리가 없을 수 있으므로 그 함수에는 `!`가 있어야 합니다. |
+| **목록** | `let mut xs = [0; n]`은 `i32` · `f64` · `bool`의 목록을 만들고, `xs[i] = v`는 원소를 고치고, `push(xs, v)`는 끝에 하나를 더하며, `let mut left = stock`은 배열을, `xs[from..to]`는 그 일부를 복사합니다. `positions_desc(xs)`와 `positions_asc(xs)`는 원소를 순서대로 늘어놓은 위치를 주고, 배열을 더 적으면 같은 값을 그것으로 가립니다: `positions_desc(points, differences)`. 내부 함수도 목록을 돌려줍니다: `let order = try ranked(xs)`. 다른 결과와 함께 여럿을 돌려줄 수도 있습니다. 메모리는 만든 블록이 끝날 때 돌려줍니다. 메모리가 없을 수 있으므로 그 함수에는 `!`가 있어야 합니다. |
 | **에러** | `-> T!`, `error NAME = N`, `fail NAME`. `try f(x)`는 피호출자의 실패를 그대로 올려 보냅니다. 검사만 하는 내부 함수는 결과 없이 `fn check(x: i32)!`로 적고 `try check(x)`로 부릅니다 |
 | **여러 결과** | export 함수의 `out` 파라미터. 내부 함수는 `-> (a: i32, b: i32)`로 돌려주고 `let (a, b) = …`로 받습니다. 배열을 함께 돌려줄 수 있습니다: `-> (rows: [i32], total: i32)!` |
 | **상수** | `const N = 8`처럼 타입 없이 쓰고 값이 타입을 정합니다. `const`는 모듈 안에만 있고, `export const`는 헤더가 `ML_<MODULE>_CONST_<NAME>`으로 부르는 `i32`이며 지문에 듭니다 |
-| **내장 함수** | `floor`, `ceil`, `round`, `trunc`(C `<math.h>`와 동일), 두 수의 `min`과 `max`, `len`, `byte_len`, `byte_slice`, `fixed`(소수 서식), `grouped`(같은 서식에 천 단위 구분) |
+| **내장 함수** | `floor`, `ceil`, `round`, `trunc`(C `<math.h>`와 동일), 두 수의 `min`과 `max`, `positions_desc`와 `positions_asc`, `len`, `byte_len`, `byte_slice`, `fixed`(소수 서식), `grouped`(같은 서식에 천 단위 구분) |
 
 **알아 둘 산술 규칙.** `i32`를 0으로 나누면 트랩이 아니라 `0`입니다. `-> T!` 함수 안에서 넘치는
 `i32` 결과는 감싸 돌지 않고 `ML_ST_OVERFLOW`로 실패하며, 순수 산술 식은 정확히 계산된 뒤 `i32`로

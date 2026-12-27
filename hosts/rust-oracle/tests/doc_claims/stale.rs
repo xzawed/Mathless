@@ -161,7 +161,7 @@ fn the_language_reference_does_not_deny_what_it_documents() {
         ),
         // An author read the denial and wrote no helper that returns a list (§9-94).
         (
-            "return try largest_first(values)",
+            "return try running(amounts)",
             "-> [T]!인 함수는 아직 부를 수 없다",
             "calling a function that returns an array",
         ),

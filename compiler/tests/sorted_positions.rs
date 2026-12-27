@@ -94,19 +94,37 @@ fn what_is_refused_says_what_to_write() {
     let alone = &["is a list of its own", "`let xs =`", "name first"][..];
     for (stmts, want) in [
         // Not a value inside another.
-        ("let t = try sum(positions_desc(points)) return points", alone),
+        (
+            "let t = try sum(positions_desc(points)) return points",
+            alone,
+        ),
         ("let n2 = len(positions_asc(points)) return points", alone),
-        ("return positions_desc(positions_desc(points))", &["the name of", "name first"]),
-        ("let mut ys = points ys[0] = positions_desc(points) return ys", alone),
-        ("let mut ys = points push(ys, positions_desc(points)) return ys", alone),
-        ("let b = positions_desc(points) == points return points", alone),
+        (
+            "return positions_desc(positions_desc(points))",
+            &["the name of", "name first"],
+        ),
+        (
+            "let mut ys = points ys[0] = positions_desc(points) return ys",
+            alone,
+        ),
+        (
+            "let mut ys = points push(ys, positions_desc(points)) return ys",
+            alone,
+        ),
+        (
+            "let b = positions_desc(points) == points return points",
+            alone,
+        ),
         (
             "let ys = if n > 1 { positions_desc(points) } else { points } return points",
             &["a branch of an `if`", "an array"],
         ),
         // It is no function of the file.
         ("return try positions_desc(points)", &["Drop the `try`"]),
-        ("let o = try positions_asc(points) return o", &["Drop the `try`"]),
+        (
+            "let o = try positions_asc(points) return o",
+            &["Drop the `try`"],
+        ),
         (
             "try positions_asc(points) return points",
             &["changes no list", "`let order = positions_asc(…)`"],
@@ -122,22 +140,47 @@ fn what_is_refused_says_what_to_write() {
         ),
         // What it takes.
         ("return positions_desc()", &["at least one"]),
-        ("return positions_desc(late)", &["'late' is [bool]", "[i32] or [f64]"]),
+        (
+            "return positions_desc(late)",
+            &["'late' is [bool]", "[i32] or [f64]"],
+        ),
         ("return positions_desc(points, late)", &["'late' is [bool]"]),
-        ("return positions_desc(n)", &["'n' is i32", "[i32] or [f64]"]),
-        ("return positions_desc(s)", &["'s' is string", "[i32] or [f64]"]),
+        (
+            "return positions_desc(n)",
+            &["'n' is i32", "[i32] or [f64]"],
+        ),
+        (
+            "return positions_desc(s)",
+            &["'s' is string", "[i32] or [f64]"],
+        ),
         ("return positions_desc(nope)", &["unknown name 'nope'"]),
-        ("return positions_asc(points[0..n])", &["the name of", "name first"]),
-        ("return positions_asc([0; 3])", &["the name of", "name first"]),
+        (
+            "return positions_asc(points[0..n])",
+            &["the name of", "name first"],
+        ),
+        (
+            "return positions_asc([0; 3])",
+            &["the name of", "name first"],
+        ),
         ("return positions_asc(points[0])", &["the name of"]),
         ("return positions_asc(3)", &["the name of"]),
         // Another language's words.
         (
             "return sort(points)",
-            &["positions_asc(xs)`", "positions_desc(xs)`", "`xs[order[i]]`"],
+            &[
+                "positions_asc(xs)`",
+                "positions_desc(xs)`",
+                "`xs[order[i]]`",
+            ],
         ),
-        ("return sorted(points)", &["positions_asc(xs)`", "`xs[order[i]]`"]),
-        ("let mut ys = points sort(ys) return ys", &["positions_asc(xs)`"]),
+        (
+            "return sorted(points)",
+            &["positions_asc(xs)`", "`xs[order[i]]`"],
+        ),
+        (
+            "let mut ys = points sort(ys) return ys",
+            &["positions_asc(xs)`"],
+        ),
         ("return try sort(points)", &["positions_asc(xs)`"]),
     ] {
         says(&refusal(&body(stmts)), want);
@@ -187,7 +230,10 @@ fn a_sort_after_a_dot_is_answered() {
         Err(e) => e.to_string(),
     };
     for e in ["sort()", "sorted()", "sort(1)", "sort"] {
-        says(&msg(e), &["no methods", "positions_asc(xs)`", "`xs[order[i]]`"]);
+        says(
+            &msg(e),
+            &["no methods", "positions_asc(xs)`", "`xs[order[i]]`"],
+        );
     }
     for e in ["sort_key", "sorts", "tier"] {
         says(&msg(e), &["field access"]);
@@ -255,16 +301,16 @@ fn returned_positions_are_a_return() {
 #[test]
 fn a_module_with_its_own_function_keeps_it() {
     let own = "fn positions_desc(a: i32) -> i32 { return a - 1 }";
-    let src = |stmts: &str| {
-        format!("{own}\nexport fn f(xs: [i32], n: i32) -> i32! {{ {stmts} }}")
-    };
+    let src = |stmts: &str| format!("{own}\nexport fn f(xs: [i32], n: i32) -> i32! {{ {stmts} }}");
     accepted(&src("return positions_desc(n) + positions_desc(3)"));
     says(
         &refusal(&src("let o = positions_desc(xs) return 0")),
         &["'positions_desc' argument 1 expects i32"],
     );
     // The other one is not theirs.
-    accepted(&src("let o = positions_asc(xs) return positions_desc(o[0])"));
+    accepted(&src(
+        "let o = positions_asc(xs) return positions_desc(o[0])",
+    ));
     accepted(
         "fn sort(xs: [i32]) -> [i32]! { return positions_asc(xs) }\n\
          export fn f(xs: [i32]) -> [i32]! { return try sort(xs) }",

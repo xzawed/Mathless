@@ -1212,10 +1212,7 @@ impl Parser {
             // `f(xs)[0]` and `xs[0..n][1]`: the value before it ended, and an index was meant.
             Token::LBracket
                 if self.pos > 0
-                    && matches!(
-                        self.toks[self.pos - 1].tok,
-                        Token::RParen | Token::RBracket
-                    ) =>
+                    && matches!(self.toks[self.pos - 1].tok, Token::RParen | Token::RBracket) =>
             {
                 self.err(
                     "only a name is followed by `[…]` — give the list before it a name first, \

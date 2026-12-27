@@ -9,9 +9,7 @@ use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
 use ml_oracle::{pe, Module};
-use mlc::abi::{
-    ML_ST_INDEX_OUT_OF_RANGE as OUT_OF_RANGE, ML_ST_INSUFFICIENT_BUFFER as TOO_SMALL,
-};
+use mlc::abi::{ML_ST_INDEX_OUT_OF_RANGE as OUT_OF_RANGE, ML_ST_INSUFFICIENT_BUFFER as TOO_SMALL};
 use mlc::emit::emit_artifacts;
 
 mod common;
@@ -43,7 +41,10 @@ fn source() -> String {
     }
     // Every other place, all of which give `desc_ab` or `asc_c`.
     export("by_let", "let order = positions_desc(a, b) return order");
-    export("by_mut", "let mut order = positions_desc(a, b) return order");
+    export(
+        "by_mut",
+        "let mut order = positions_desc(a, b) return order",
+    );
     export(
         "by_assign",
         "let mut order = [9; 3] order = positions_desc(a, b) return order",
@@ -362,7 +363,14 @@ fn every_place_gives_the_same_list() {
             .collect();
         let given = (&a[..], &b[..], &c[..]);
         let by_two = want("desc", "ab", given);
-        for name in ["by_let", "by_mut", "by_assign", "of_lists", "of_itself", "goes_on"] {
+        for name in [
+            "by_let",
+            "by_mut",
+            "by_assign",
+            "of_lists",
+            "of_itself",
+            "goes_on",
+        ] {
             assert_eq!(h.ask(name, given), Ok(by_two.clone()), "{name}: {given:?}");
         }
         let floats = want("asc", "c", given);
@@ -389,7 +397,12 @@ fn no_input_is_a_slow_one() {
     up.sort_unstable();
     let down: Vec<i32> = up.iter().rev().copied().collect();
     let few: Vec<i32> = any.iter().map(|v| v % 5).collect();
-    let halves: Vec<i32> = up.iter().step_by(2).chain(down.iter().step_by(2)).copied().collect();
+    let halves: Vec<i32> = up
+        .iter()
+        .step_by(2)
+        .chain(down.iter().step_by(2))
+        .copied()
+        .collect();
     let mut buf = vec![0; N];
     let mut best = |a: &[i32]| -> Duration {
         (0..7)

@@ -2101,7 +2101,11 @@ fn check_call_many(
                 "function '{fname}': `{callee}` has one result, a string, and there is nowhere \
                  for one to live in a local — write it in the `return`"
             )),
-            LEN_BUILTIN | BYTE_LEN_BUILTIN | MIN_BUILTIN | MAX_BUILTIN | POSITIONS_DESC_BUILTIN
+            LEN_BUILTIN
+            | BYTE_LEN_BUILTIN
+            | MIN_BUILTIN
+            | MAX_BUILTIN
+            | POSITIONS_DESC_BUILTIN
             | POSITIONS_ASC_BUILTIN => TypeError::new(format!(
                 "function '{fname}': `{callee}` has one result — write `let {} = {callee}(…)`",
                 one_name()

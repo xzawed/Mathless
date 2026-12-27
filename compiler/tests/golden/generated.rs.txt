@@ -2470,29 +2470,39 @@ impl<T> Drop for MlList<T> {
     }
 }
 
-fn ml_ls_largest_first(values: *const i32, values_len: i32) -> Result<MlList<i32>, i32> {
-    let n = values_len;
-    let mut used = match MlList::fill(false, n) { Ok(__v) => __v, Err(__e) => return Err(__e) };
-    let mut order = match MlList::fill(0i32, n) { Ok(__v) => __v, Err(__e) => return Err(__e) };
-    for place in (0i32)..(n) {
-        let mut best = -1i32;
-        for i in (0i32)..(n) {
-            if ((!{ let __i = i; if __i < 0 || __i >= used.len { return Err(-2); } unsafe { *used.ptr.add(__i as usize) } }) && ((best == -1i32) || ({ let __i = i; if __i < 0 || __i >= values_len { return Err(-2); } unsafe { *values.add(__i as usize) } } > { let __i = best; if __i < 0 || __i >= values_len { return Err(-2); } unsafe { *values.add(__i as usize) } }))) {
-                best = i;
+fn ml_positions(len: i32, before: impl Fn(usize, usize) -> bool) -> Result<MlList<i32>, i32> {
+    let list = MlList::<i32>::room(len)?;
+    let at = list.ptr;
+    let mut end = list.len as usize;
+    for i in 0..end { unsafe { *at.add(i) = i as i32; } }
+    let mut start = end / 2;
+    while end > 1 {
+        let mut hole = 0;
+        let moved = unsafe {
+            if start > 0 {
+                start -= 1;
+                hole = start;
+                *at.add(start)
+            } else {
+                end -= 1;
+                let last = *at.add(end);
+                *at.add(end) = *at;
+                last
             }
+        };
+        loop {
+            let mut child = 2 * hole + 1;
+            if child >= end { break; }
+            unsafe {
+                if child + 1 < end && before(*at.add(child) as usize, *at.add(child + 1) as usize) { child += 1; }
+                if !before(moved as usize, *at.add(child) as usize) { break; }
+                *at.add(hole) = *at.add(child);
+            }
+            hole = child;
         }
-        {
-            let __i = best;
-            if __i < 0 || __i >= used.len { return Err(-2); }
-            unsafe { *used.ptr.add(__i as usize) = true; }
-        }
-        {
-            let __i = place;
-            if __i < 0 || __i >= order.len { return Err(-2); }
-            unsafe { *order.ptr.add(__i as usize) = best; }
-        }
+        unsafe { *at.add(hole) = moved; }
     }
-    return Ok(order);
+    Ok(list)
 }
 
 fn ml_fn_check_orders(stock: *const i32, stock_len: i32, items: *const i32, items_len: i32, wanted: *const i32, wanted_len: i32, urgency: *const i32, urgency_len: i32) -> Result<(), i32> {
@@ -2512,7 +2522,7 @@ fn ml_fn_check_orders(stock: *const i32, stock_len: i32, items: *const i32, item
 
 fn ml_ls_filled(stock: *const i32, stock_len: i32, items: *const i32, items_len: i32, wanted: *const i32, wanted_len: i32, urgency: *const i32, urgency_len: i32) -> Result<MlList<bool>, i32> {
     if let Err(__e) = ml_fn_check_orders(stock, stock_len, items, items_len, wanted, wanted_len, urgency, urgency_len) { return Err(__e); }
-    let order = match ml_ls_largest_first(urgency, urgency_len) { Ok(__v) => __v, Err(__e) => return Err(__e) };
+    let order = match { ml_positions(urgency_len, |__p, __q| { let (__a, __b) = unsafe { (*urgency.add(__p), *urgency.add(__q)) }; if __a > __b { return true; } if __a < __b { return false; } __p < __q }) } { Ok(__v) => __v, Err(__e) => return Err(__e) };
     let mut left = match MlList::copy(stock, stock_len) { Ok(__v) => __v, Err(__e) => return Err(__e) };
     let mut done = match MlList::fill(false, items_len) { Ok(__v) => __v, Err(__e) => return Err(__e) };
     for place in (0i32)..(order.len) {
@@ -2908,6 +2918,41 @@ impl<T> Drop for MlList<T> {
     }
 }
 
+fn ml_positions(len: i32, before: impl Fn(usize, usize) -> bool) -> Result<MlList<i32>, i32> {
+    let list = MlList::<i32>::room(len)?;
+    let at = list.ptr;
+    let mut end = list.len as usize;
+    for i in 0..end { unsafe { *at.add(i) = i as i32; } }
+    let mut start = end / 2;
+    while end > 1 {
+        let mut hole = 0;
+        let moved = unsafe {
+            if start > 0 {
+                start -= 1;
+                hole = start;
+                *at.add(start)
+            } else {
+                end -= 1;
+                let last = *at.add(end);
+                *at.add(end) = *at;
+                last
+            }
+        };
+        loop {
+            let mut child = 2 * hole + 1;
+            if child >= end { break; }
+            unsafe {
+                if child + 1 < end && before(*at.add(child) as usize, *at.add(child + 1) as usize) { child += 1; }
+                if !before(moved as usize, *at.add(child) as usize) { break; }
+                *at.add(hole) = *at.add(child);
+            }
+            hole = child;
+        }
+        unsafe { *at.add(hole) = moved; }
+    }
+    Ok(list)
+}
+
 fn ml_ls_stops(stations: *const i32, stations_len: i32, distance: i32, reach: i32) -> Result<MlList<i32>, i32> {
     let mut filled = match MlList::fill(0i32, 0i32) { Ok(__v) => __v, Err(__e) => return Err(__e) };
     let mut here = 0i32;
@@ -2935,33 +2980,8 @@ pub extern "C" fn mlx_stops(stations: *const i32, stations_len: i32, distance: i
     match ml_ls_stops(stations, stations_len, distance, reach) { Ok(__v) => __v.give(ml_buf, ml_cap, ml_needed), Err(__e) => __e }
 }
 
-fn ml_ls_largest_first(values: *const i32, values_len: i32) -> Result<MlList<i32>, i32> {
-    let n = values_len;
-    let mut used = match MlList::fill(false, n) { Ok(__v) => __v, Err(__e) => return Err(__e) };
-    let mut order = match MlList::fill(0i32, 0i32) { Ok(__v) => __v, Err(__e) => return Err(__e) };
-    for place in (0i32)..(n) {
-        let mut best = (match i32::try_from((match (((1i32) as i64)).checked_neg() { Some(__o) => __o, None => { return Err(-3); } })) { Ok(__n) => __n, Err(_) => { return Err(-3); } });
-        for i in (0i32)..(n) {
-            if ((!{ let __i = i; if __i < 0 || __i >= used.len { return Err(-2); } unsafe { *used.ptr.add(__i as usize) } }) && ((best < 0i32) || ({ let __i = i; if __i < 0 || __i >= values_len { return Err(-2); } unsafe { *values.add(__i as usize) } } > { let __i = best; if __i < 0 || __i >= values_len { return Err(-2); } unsafe { *values.add(__i as usize) } }))) {
-                best = i;
-            }
-        }
-        {
-            let __i = best;
-            if __i < 0 || __i >= used.len { return Err(-2); }
-            unsafe { *used.ptr.add(__i as usize) = true; }
-        }
-        {
-            let __v = best;
-            let __e = order.push(__v);
-            if __e != 0 { return Err(__e) }
-        }
-    }
-    return Ok(order);
-}
-
 fn ml_ls_best_items(values: *const i32, values_len: i32, count: i32) -> Result<MlList<i32>, i32> {
-    let order = match ml_ls_largest_first(values, values_len) { Ok(__v) => __v, Err(__e) => return Err(__e) };
+    let order = match { ml_positions(values_len, |__p, __q| { let (__a, __b) = unsafe { (*values.add(__p), *values.add(__q)) }; if __a > __b { return true; } if __a < __b { return false; } __p < __q }) } { Ok(__v) => __v, Err(__e) => return Err(__e) };
     return { let __f = 0i32; let __t = { let __l = 0i32; let __r = { let __l = count; let __r = order.len; if __l <= __r { __l } else { __r } }; if __l >= __r { __l } else { __r } }; if __f < 0 || __t < __f || __t > order.len { return Err(-2); } MlList::copy(order.ptr.wrapping_add(__f as usize), __t - __f) };
 }
 #[no_mangle]

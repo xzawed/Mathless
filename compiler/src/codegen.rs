@@ -1189,9 +1189,7 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                         out_of_range_bail(cx)
                     )
                 }
-                IrListFrom::Positions { keys, descending } => {
-                    emit_positions(keys, *descending, cx)
-                }
+                IrListFrom::Positions { keys, descending } => emit_positions(keys, *descending, cx),
             };
             let to = match to {
                 IrListTo::Let {

@@ -222,30 +222,25 @@ export fn different_items(items: [i32], kinds: i32) -> i32! {
 **목록은 `return xs`로 돌려주고, 내부 함수가 돌려준 것은 `try`로 받는다**(SPEC-module-lists):
 
 ```mls
-fn largest_first(values: [i32]) -> [i32]! {
-  let n = len(values)
-  let mut used = [false; n]
-  let mut order = [0; n]
-  for place in 0..n {
-    let mut best = -1
-    for i in 0..n {
-      if !used[i] && (best < 0 || values[i] > values[best]) { best = i }
-    }
-    used[best] = true
-    order[place] = best
-  }
-  return order
-}
-
-export fn ranking(values: [i32]) -> [i32]! {
-  return try largest_first(values)
-}
-
-export fn sum_of_top(values: [i32], count: i32) -> i32! {
-  let order = try largest_first(values)
+fn running(amounts: [i32]) -> [i32]! {
+  let mut sums = [0; len(amounts)]
   let mut sum = 0
-  for place in 0..count { sum = sum + values[order[place]] }
-  return sum
+  for i in 0..len(amounts) {
+    sum = sum + amounts[i]
+    sums[i] = sum
+  }
+  return sums
+}
+
+export fn balances(amounts: [i32]) -> [i32]! {
+  return try running(amounts)
+}
+
+export fn lowest_balance(amounts: [i32]) -> i32! {
+  let sums = try running(amounts)
+  let mut lowest = 0
+  for i in 0..len(sums) { lowest = min(lowest, sums[i]) }
+  return lowest
 }
 ```
 
@@ -313,6 +308,38 @@ export fn without_ends(scores: [i32]) -> i32! {
 - `from`, `to`의 순서로 계산한다. `0 <= from <= to <= len(xs)`가 아니면 `-2`이고, 있는 만큼만 주지 않는다. 비어 있는 일부(`xs[i..i]`)는 된다. 끝이 넘을 수 있으면 `min(k, len(xs))`로 막는다.
 - **두 끝을 모두 적는다.** `xs[..k]` · `xs[k..]` · `xs[a..=b]`는 없다. `from`이 음수인 상수이거나 두 상수가 거꾸로면 컴파일되지 않는다.
 - 일부에 한꺼번에 쓰는 `xs[a..b] = …`는 없다. 문자열은 `s[0..3]`이 아니라 `byte_slice(s, 0, 3)`이다.
+
+**순서대로 늘어놓을 때는 `positions_desc(xs)`(큰 것부터)와 `positions_asc(xs)`(작은 것부터)를 쓴다**(SPEC-sorted-positions). 주는 것은 정렬된 값이 아니라 **위치**의 새 `[i32]` 목록이다:
+
+```mls
+error BAD_LISTS = 1
+error BAD_COUNT = 2
+error EMPTY = 3
+
+export fn standing(points: [i32], differences: [i32]) -> [i32]! {
+  if len(points) != len(differences) { fail BAD_LISTS }
+  return positions_desc(points, differences)
+}
+
+export fn best_days(sales: [i32], count: i32) -> [i32]! {
+  if count < 0 { fail BAD_COUNT }
+  let order = positions_desc(sales)
+  return order[0..min(count, len(order))]
+}
+
+export fn middle(amounts: [i32]) -> i32! {
+  if len(amounts) == 0 { fail EMPTY }
+  let order = positions_asc(amounts)
+  return amounts[order[len(order) / 2]]
+}
+```
+
+- **값은 `xs[order[i]]`로 읽는다.** `order[i]`는 `i`번째로 오는 원소가 `xs`의 어디에 있는지다. 같은 위치로 다른 배열도 읽는다: `names`가 같은 순서로 적힌 배열이면 `names[order[i]]`다.
+- 배열을 더 적으면 앞의 것이 같을 때 다음 것으로 가린다. 방향은 모두 같다. 끝까지 같으면 **앞 위치가 먼저**다. 위의 `standing`은 점수, 골득실, 팀 번호의 순서다.
+- 적는 것은 `[i32]`나 `[f64]`인 파라미터 · 목록의 **이름**이다. 받은 배열은 바뀌지 않는다. 길이가 서로 다르면 `-2`다.
+- `f64`의 NaN은 두 방향 모두 맨 뒤에 온다. `-0.0`과 `0.0`은 같다.
+- 서는 자리는 배열의 일부와 같다: `return` 뒤, `let xs =` · `let mut xs =` · `xs =`의 오른쪽 전체. `try`를 붙이지 않는다. 목록을 만드는 것이므로 함수는 `!`여야 하고 메모리가 없으면 `-4`다.
+- `sort(xs)`처럼 목록 자체를 정렬하는 것은 없다. 키워드가 아니며, 모듈이 같은 이름의 함수를 선언했으면 **그 함수가 불린다**.
 
 **검사만 하는 내부 함수는 결과를 적지 않는다**(SPEC-check-functions). `!`를 매개변수 바로 뒤에 붙이고, 부를 때는 `try`로 한 줄을 쓴다:
 
@@ -723,6 +750,7 @@ export fn sign(name: string, opens: i32, closes: i32) -> string! {
   정확히 같다**(0의 부호·NaN·inf 포함, 실제 C 호스트에서 대조). `round`는 0에서 먼 쪽 사사오입.
   **키워드가 아니라 내장 시그니처**라 `let round = 0` 같은 이름은 계속 쓸 수 있다. 동명 함수 선언은 거부
 - **배열의 일부** `xs[from..to]` — 새 목록이다(위의 표기 절).
+- **내장 함수** `positions_desc(xs, …)` · `positions_asc(xs, …)` — 배열을 큰 것부터 · 작은 것부터 늘어놓은 위치의 새 목록이다(위의 표기 절). 동명 함수 선언은 `min`처럼 허용된다.
 - **내장 문장** `push(xs, v)` — 목록의 끝에 원소 하나를 더한다(위의 표기 절). 함수 선언 `fn push`는 `min`처럼 허용된다.
 - **내장 함수** `min(a, b)` · `max(a, b)` — `i32` 둘이나 `f64` 둘(위의 표기 절). NaN을 돌려주므로 C의 `fmin`과 **다르다**(DP-AD6).
   위의 넷과 달리 동명 함수를 선언할 수 있고, 그러면 그 함수가 이긴다(DP-AD4). `-0.0`과 `0.0`은 같으므로 첫째가 나온다

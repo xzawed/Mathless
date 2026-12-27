@@ -488,6 +488,29 @@ export fn at_once(xs: [i32], how: i32, n: i32) -> [i32]! {
   return [n; n]
 }
 
+// Positions in order, in every place, and every way to leave while there are some.
+fn same_length(xs: [i32], ys: [i32]) -> [i32]! { return positions_asc(xs, ys) }
+export fn orders(xs: [i32], how: i32, n: i32) -> [i32]! {
+  let mut a = [n; n]
+  let half = a[0..n / 2]
+  if how == 1 { return positions_desc(a) }
+  if how == 2 { return positions_desc(a, half) }
+  if how == 3 { let b = positions_desc(half, a) return b }
+  if how == 4 { a = positions_asc(a, half) }
+  if how == 5 { let b = try same_length(half, a) return b }
+  if how == 6 { a = positions_desc(a) push(a, 1) a = positions_asc(a, a) return a }
+  if how == 7 { for i in 0..5 { a = positions_desc(a) let b = positions_asc(a) if b[0] < 0 { fail BAD } } }
+  if how == 8 { let b = positions_desc(a) fail BAD }
+  let order = positions_desc(a)
+  return order
+}
+// The list that is ordered fits in what the test leaves, and its positions beside it do not.
+export fn order_of_many(xs: [i32], how: i32, n: i32) -> i32! {
+  let many = [how; n]
+  let order = positions_desc(many)
+  return len(order)
+}
+
 // One call that makes many lists. If a pass kept its memory, the last one would find none.
 export fn passes(xs: [i32], count: i32, n: i32) -> i32! {
   let mut a = [0; n]
@@ -627,6 +650,8 @@ fn the_child_measures_the_memory() {
     let among: Array = sym(&m, "among");
     let at_once: Array = sym(&m, "at_once");
     let second: F = sym(&m, "second");
+    let orders: Array = sym(&m, "orders");
+    let order_of_many: F = sym(&m, "order_of_many");
 
     // The largest request below is 16 GB. What a test machine has must not decide the answer.
     limit_this_process(256 << 20);
@@ -825,6 +850,15 @@ fn the_child_measures_the_memory() {
         ("at_once", at_once, 0, 0, 50),
         ("at_once", at_once, 1, OUT_OF_RANGE, 0),
         ("at_once", at_once, 2, OUT_OF_MEMORY, 0),
+        ("orders", orders, 0, 0, 50),
+        ("orders", orders, 1, 0, 50),
+        ("orders", orders, 2, OUT_OF_RANGE, 0),
+        ("orders", orders, 3, OUT_OF_RANGE, 0),
+        ("orders", orders, 4, OUT_OF_RANGE, 0),
+        ("orders", orders, 5, OUT_OF_RANGE, 0),
+        ("orders", orders, 6, 0, 51),
+        ("orders", orders, 7, 0, 50),
+        ("orders", orders, 8, BAD, 0),
     ] {
         for cap in [70, 0, 1] {
             steady(&format!("{name} {how}, {cap}"), &mut || {
@@ -840,6 +874,19 @@ fn the_child_measures_the_memory() {
             });
         }
     }
+    // 160 MB, and as much again for the positions: more than the limit allows.
+    let before = taken();
+    for (n_, want) in [(40_000_000, (OUT_OF_MEMORY, -777)), (1_000, (0, 1_000))] {
+        for _ in 0..3 {
+            let mut v = -777;
+            assert_eq!((order_of_many(p, n, 7, n_, &mut v), v), want, "{n_}");
+        }
+    }
+    let after = taken();
+    assert!(
+        after.0 < before.0 + 3 && after.1 < before.1 + 16 * 1024,
+        "order_of_many: {before:?} became {after:?} (blocks, bytes)"
+    );
     // The limit stops it at some power of two, with 64 MB or more in hand. One call that kept
     // its list would leave too little for the next to come as far, and would show here.
     let before = taken();

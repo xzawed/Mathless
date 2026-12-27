@@ -574,6 +574,13 @@ pub fn tokenize_partial(src: &str) -> (Vec<Spanned>, Option<ParseError>) {
             '.' if chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()) => {
                 "a number must start with a digit — write `0.5`, not `.5`".to_string()
             }
+            // The method another language has. Not its other names: guessing at `add` would be
+            // told to someone with a field of that name.
+            '.' if chars[i + 1..].starts_with(&['p', 'u', 's', 'h']) => {
+                "a list has no methods in Mathless — add an element to its end with \
+                 `push(xs, value)`"
+                    .to_string()
+            }
             '.' => "field access is not in Mathless yet — `.` is only part of a number literal"
                 .to_string(),
             // One character, two features. Naming only the option type told the author of

@@ -81,9 +81,10 @@ use crate::typeck::RESULT;
 
 /// What someone who wrote the elements out, or gave a list a type, is told.
 const A_NEW_LIST: &str = "a list is made with `[value; length]`, as in `let mut xs = [0; n]` — \
-     every element starts as the value, and is then written one at a time with `xs[i] = …`. A \
-     function that returns an array (`-> [i32]!`) declares the length with `result n` and then \
-     writes `result[i] = …`";
+     every element starts as the value, and is then written one at a time with `xs[i] = …`. An \
+     empty one is `[0; 0]`, and `push(xs, value)` adds an element to its end. A function that \
+     returns an array (`-> [i32]!`) ends with `return xs`, or declares the length with `result n` \
+     and then writes `result[i] = …`";
 
 pub fn parse(tokens: Vec<Spanned>) -> Result<Module, ParseError> {
     Parser::new(tokens).parse_module()
@@ -1197,6 +1198,13 @@ impl Parser {
                 Self::RECEIVE_THEN_ASSIGN
             )),
             Token::Semicolon => self.err(Self::NO_SEPARATOR),
+            // The name is not what is wrong, the end after it is. That also lets the lexer speak
+            // when it stopped there: `xs.push(1)` and `c.tier = 1` were told about `xs` and `c`.
+            Token::Ident(name) if self.peek_at(1) == &Token::Eof => {
+                let name = name.clone();
+                self.pos += 1;
+                self.err(format!("unexpected end of input after `{name}`"))
+            }
             other => self.err(format!(
                 "expected statement (if|while|for|break|return|fail|let|try|assignment), found {}",
                 other.shown()

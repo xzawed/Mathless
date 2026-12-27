@@ -197,8 +197,9 @@ pub enum Stmt {
         callee: String,
         args: Vec<Expr>,
     },
-    /// `<callee>(<args>)` alone. Never legal: it is parsed so that the typechecker, which knows
-    /// the callee, can say which form the line needs.
+    /// `<callee>(<args>)` alone. Legal for one callee, the built-in `push(xs, v)`
+    /// (SPEC-growing-lists §2.1). Any other is parsed so that the typechecker, which knows the
+    /// callee, can say which form the line needs.
     Call { callee: String, args: Vec<Expr> },
     /// `let (<NAME>, _, …) = [try] <callee>(<args>)` — receive every result of one call
     /// (SPEC-several-results §2.2). `None` is `_`. Always immutable, always new names.

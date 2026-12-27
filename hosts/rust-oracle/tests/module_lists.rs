@@ -373,6 +373,44 @@ export fn gives(xs: [i32], how: i32, n: i32) -> [i32]! {
   return kept
 }
 
+// `SPEC-growing-lists` F: lists that grow, on every way out. 50 elements are past two moves.
+fn longer(xs: [i32], n: i32) -> [i32]! {
+  let mut a = xs
+  for i in 0..n { push(a, i) }
+  if n < 0 { fail BAD }
+  return a
+}
+export fn grows(xs: [i32], how: i32, n: i32) -> [i32]! {
+  let mut a = [0; 0]
+  let mut b = xs
+  for i in 0..n {
+    push(a, i)
+    push(b, i)
+    let mut own = [0.5; 7]
+    push(own, 1.5)
+    push(own, 2.5)
+    if i == 40 {
+      if how == 1 { return b }
+      if how == 2 { fail BAD }
+      if how == 3 { push(a, a[len(a)]) }
+      if how == 4 { push(a, 2147483647 + n) }
+      if how == 5 { return try longer(a, -1) }
+      if how == 6 { let huge = [0.0; 2147483647] }
+      if how == 7 { a = try longer(b, 9) }
+      if how == 8 { a = b push(a, 1) a = a push(a, 2) }
+      if how == 9 { break }
+    }
+  }
+  return a
+}
+// F and G: grows until there is no memory, holding what it has.
+export fn endless(xs: [i32], how: i32, n: i32) -> i32! {
+  let mut a = [1.5; 1]
+  let kept = [n; 1000]
+  while how > 0 { push(a, a[0]) }
+  return len(a) + len(kept)
+}
+
 // One call that makes many lists. If a pass kept its memory, the last one would find none.
 export fn passes(xs: [i32], count: i32, n: i32) -> i32! {
   let mut a = [0; n]
@@ -505,6 +543,8 @@ fn the_child_measures_the_memory() {
     type Array = extern "C" fn(*const i32, i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
     let array: Array = sym(&m, "array");
     let gives: Array = sym(&m, "gives");
+    let grows: Array = sym(&m, "grows");
+    let endless: F = sym(&m, "endless");
 
     // The largest request below is 16 GB. What a test machine has must not decide the answer.
     limit_this_process(256 << 20);
@@ -634,6 +674,47 @@ fn the_child_measures_the_memory() {
             });
         }
     }
+
+    for (how, status, len) in [
+        (0, 0, 50),
+        (1, 0, 44),
+        (2, BAD, 0),
+        (3, OUT_OF_RANGE, 0),
+        (4, OVERFLOW, 0),
+        (5, BAD, 0),
+        (6, OUT_OF_MEMORY, 0),
+        (7, 0, 62),
+        (8, 0, 55),
+        (9, 0, 41),
+    ] {
+        for cap in [70, 0, 2] {
+            steady(&format!("grows {how}, {cap}"), &mut || {
+                let (mut buf, mut needed) = ([-1i32; 70], -777);
+                let got = grows(p, n, how, 50, buf.as_mut_ptr(), cap, &mut needed);
+                let want = match status {
+                    0 if cap < len => (TOO_SMALL, len),
+                    0 => (0, len),
+                    _ => (status, -777),
+                };
+                assert_eq!((got, needed), want, "grows {how}");
+                assert_eq!(buf == [-1; 70], got != 0, "grows {how}");
+            });
+        }
+    }
+    // The limit stops it at some power of two, with 64 MB or more in hand. One call that kept
+    // its list would leave too little for the next to come as far, and would show here.
+    let before = taken();
+    for _ in 0..5 {
+        let mut v = -777;
+        assert_eq!((endless(p, n, 1, 1, &mut v), v), (OUT_OF_MEMORY, -777));
+    }
+    let after = taken();
+    assert!(
+        after.0 < before.0 + 5 && after.1 < before.1 + 16 * 1024,
+        "endless: {before:?} became {after:?} (blocks, bytes)"
+    );
+    let mut v = -777;
+    assert_eq!((endless(p, n, 0, 1, &mut v), v), (0, 1001));
 
     // D, one call: 300 passes over lists of 8 MB are 7 GB if any of them stays, and the limit
     // is 256 MB.

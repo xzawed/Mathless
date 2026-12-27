@@ -895,14 +895,14 @@ extern "system" {
     fn HeapAlloc(heap: *mut core::ffi::c_void, flags: u32, bytes: usize) -> *mut core::ffi::c_void;
     fn HeapFree(heap: *mut core::ffi::c_void, flags: u32, block: *mut core::ffi::c_void) -> i32;
 }
-struct MlList<T> { ptr: *mut T, len: i32 }
+struct MlList<T> { ptr: *mut T, len: i32@FIELD@ }
 impl<T: Copy> MlList<T> {
     fn room(len: i32) -> Result<MlList<T>, i32> {
-        if len <= 0 { return Ok(MlList { ptr: core::ptr::null_mut(), len: 0 }); }
+        if len <= 0 { return Ok(MlList { ptr: core::ptr::null_mut(), len: 0@NONE@ }); }
         let bytes = match (len as usize).checked_mul(core::mem::size_of::<T>()) { Some(b) => b, None => return Err(OUT_OF_MEMORY) };
         let ptr = unsafe { HeapAlloc(GetProcessHeap(), 0, bytes) } as *mut T;
         if ptr.is_null() { return Err(OUT_OF_MEMORY); }
-        Ok(MlList { ptr, len })
+        Ok(MlList { ptr, len@ALL@ })
     }
     fn fill(value: T, len: i32) -> Result<MlList<T>, i32> {
         let list = MlList::<T>::room(len)?;
@@ -914,7 +914,7 @@ impl<T: Copy> MlList<T> {
         for i in 0..list.len as usize { unsafe { *list.ptr.add(i) = *from.add(i); } }
         Ok(list)
     }
-    fn give(&self, buf: *mut T, cap: i32, needed: *mut i32) -> i32 {
+@PUSH@    fn give(&self, buf: *mut T, cap: i32, needed: *mut i32) -> i32 {
         unsafe { *needed = self.len; }
         let cap = if cap < 0 { 0 } else { cap };
         if self.len > cap { return TOO_SMALL; }
@@ -930,11 +930,42 @@ impl<T> Drop for MlList<T> {
 
 "#;
 
+/// What [`LIST_RUNTIME`] has in place of its markers in a module that pushes, and only there
+/// (SPEC-growing-lists §2.4: a module that does not is the same to the byte).
+///
+/// The room doubles, so `n` pushes copy fewer than `2n` elements. It stops at the largest i32,
+/// and only a list of that length cannot grow. The old elements go back when `*self` is replaced,
+/// after the new ones are written; a request that fails leaves the list as it was.
+const LIST_CAPACITY: [(&str, &str); 4] = [
+    ("@FIELD@", ", cap: i32"),
+    ("@NONE@", ", cap: 0"),
+    ("@ALL@", ", cap: len"),
+    ("@PUSH@", LIST_PUSH),
+];
+const LIST_PUSH: &str = r#"    fn push(&mut self, value: T) -> i32 {
+        if self.len == self.cap {
+            if self.len == 2147483647 { return OUT_OF_MEMORY; }
+            let cap = if self.cap < 8 { 8 } else if self.cap > 1073741823 { 2147483647 } else { self.cap * 2 };
+            let mut more = match MlList::<T>::room(cap) { Ok(m) => m, Err(e) => return e };
+            for i in 0..self.len as usize { unsafe { *more.ptr.add(i) = *self.ptr.add(i); } }
+            more.len = self.len;
+            *self = more;
+        }
+        unsafe { *self.ptr.add(self.len as usize) = value; }
+        self.len += 1;
+        0
+    }
+"#;
+
 fn emit_list_runtime(module: &IrModule, out: &mut String) {
     if module_can_run_out_of_memory(module) {
         let status =
             |text: String, name: &str, status: i32| text.replace(name, &status.to_string());
-        let text = LIST_RUNTIME.to_string();
+        let pushes = module_pushes(module);
+        let mut text = LIST_RUNTIME.to_string();
+        for (marker, part) in LIST_CAPACITY {
+            text = text.replace(marker, if pushes { part } else { "" });
+        }
         let text = status(text, "OUT_OF_MEMORY", crate::abi::ML_ST_OUT_OF_MEMORY);
         let text = status(text, "TOO_SMALL", crate::abi::ML_ST_INSUFFICIENT_BUFFER);
         out.push_str(&text);
@@ -1075,6 +1106,14 @@ fn emit_stmt(s: &IrStmt, indent: usize, cx: Cx<'_>, out: &mut String) {
                 "{pad}    unsafe {{ *{elements}.add(__i as usize) = {}; }}",
                 emit_expr(value, cx)
             );
+            let _ = writeln!(out, "{pad}}}");
+        }
+        // The value first, from the list as it was.
+        IrStmt::Push { name, value } => {
+            let _ = writeln!(out, "{pad}{{");
+            let _ = writeln!(out, "{pad}    let __v = {};", emit_expr(value, cx));
+            let _ = writeln!(out, "{pad}    let __e = {name}.push(__v);");
+            let _ = writeln!(out, "{pad}    if __e != 0 {{ {} }}", abi.propagate());
             let _ = writeln!(out, "{pad}}}");
         }
         IrStmt::Return(e) => match abi {
@@ -2554,7 +2593,8 @@ fn uses_byte_len(module: &IrModule) -> bool {
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
-            | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+            | IrStmt::AssignOut { value: e, .. }
+            | IrStmt::Push { value: e, .. } => in_expr(e),
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
@@ -2613,7 +2653,8 @@ fn builds_strings(module: &IrModule) -> bool {
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
-            | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+            | IrStmt::AssignOut { value: e, .. }
+            | IrStmt::Push { value: e, .. } => in_expr(e),
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
@@ -2798,7 +2839,8 @@ fn compares_strings(module: &IrModule) -> bool {
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
-            | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+            | IrStmt::AssignOut { value: e, .. }
+            | IrStmt::Push { value: e, .. } => in_expr(e),
             // A try-call's arguments are ordinary expressions and may compare strings.
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
@@ -2878,7 +2920,8 @@ fn uses_byte_slice(module: &IrModule) -> bool {
             IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
-            | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+            | IrStmt::AssignOut { value: e, .. }
+            | IrStmt::Push { value: e, .. } => in_expr(e),
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),
@@ -2962,6 +3005,7 @@ fn returns_a_span(module: &IrModule) -> bool {
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
+            | IrStmt::Push { .. }
             | IrStmt::TryCall { .. }
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
@@ -3097,7 +3141,8 @@ fn used_rounders(module: &IrModule) -> Vec<crate::typeck::Rounder> {
                 IrStmt::Return(e)
                 | IrStmt::Let { value: e, .. }
                 | IrStmt::Assign { value: e, .. }
-                | IrStmt::AssignOut { value: e, .. } => walk_expr(e, found),
+                | IrStmt::AssignOut { value: e, .. }
+                | IrStmt::Push { value: e, .. } => walk_expr(e, found),
                 // Same for the rounding builtins: a try-call argument may use one, and
                 // missing it here would emit a call to a helper that was never defined.
                 IrStmt::TryCall { args, .. }
@@ -3252,7 +3297,8 @@ fn uses_decimal(module: &IrModule, only_grouped: bool) -> bool {
             | IrStmt::Return(e)
             | IrStmt::Let { value: e, .. }
             | IrStmt::Assign { value: e, .. }
-            | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+            | IrStmt::AssignOut { value: e, .. }
+            | IrStmt::Push { value: e, .. } => in_expr(e),
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(in_expr),

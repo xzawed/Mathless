@@ -38,9 +38,9 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
-/// The complete modules the section shows: an array return, lists, returned lists, checks, several
-/// results, text functions, choosing with `if`, and `break`. The document shows the last two first.
-fn examples() -> [String; 8] {
+/// The complete modules the section shows: an array return, lists, returned lists, `push`, checks,
+/// several results, text functions, choosing with `if`, and `break`. The document shows the last two first.
+fn examples() -> [String; 9] {
     let section = section();
     let mut blocks: Vec<String> = section
         .split("```mls\n")
@@ -48,13 +48,13 @@ fn examples() -> [String; 8] {
         .map(|b| b.split("```").next().expect("a closing fence").to_string())
         .collect();
     blocks.rotate_left(2);
-    blocks.try_into().expect("eight ```mls blocks")
+    blocks.try_into().expect("nine ```mls blocks")
 }
 
 /// The module that chooses with `if`, and what the bullets under it say.
 #[test]
 fn the_documented_choices_compile_and_answer() {
-    let example = &examples()[6];
+    let example = &examples()[7];
     let (_out, m) = load("langref_choices", example);
     let shipping = |goods: i32, coupon: &core::ffi::CStr, island: bool| {
         let f: unsafe extern "C" fn(i32, *const core::ffi::c_char, bool) -> i32 =
@@ -138,7 +138,7 @@ fn the_documented_choices_compile_and_answer() {
 /// The module with `break`, and what the bullets under it say.
 #[test]
 fn the_documented_breaks_compile_and_answer() {
-    let example = &examples()[7];
+    let example = &examples()[8];
     let (_out, m) = load("langref_breaks", example);
     let months = |debt: i32, payment: i32| {
         let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
@@ -334,10 +334,103 @@ fn the_documented_returned_lists_compile_and_answer() {
     }
 }
 
+/// The module that adds to a list, and what the bullets under it say.
+#[test]
+fn the_documented_pushes_compile_and_answer() {
+    let example = &examples()[3];
+    let more = "
+export fn before(n: i32) -> [i32]! {
+  let mut xs = [7; n]
+  push(xs, len(xs))
+  push(xs, xs[len(xs) - 1] + 1)
+  return xs
+}
+export fn asks_once(n: i32) -> [i32]! {
+  let mut xs = [1; n]
+  for i in 0..len(xs) { push(xs, 2) }
+  return xs
+}
+export fn asks_again(n: i32) -> [i32]! {
+  let mut xs = [1; 1]
+  let mut i = 0
+  while i < len(xs) { if len(xs) < n { push(xs, i) } i = i + 1 }
+  push(xs, i)
+  return xs
+}
+export fn front(k: i32) -> [i32]! {
+  let mut xs = [0; 0]
+  for i in 0..5 { push(xs, i * i) }
+  result k
+  for i in 0..k { result[i] = xs[i] }
+}";
+    let (_out, m) = load("langref_push", &format!("{example}{more}"));
+    type Stops = unsafe extern "C" fn(*const i32, i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
+    let stops: Stops = unsafe { std::mem::transmute(m.symbol(b"mlx_stops\0").unwrap()) };
+    let at = |distance: i32, reach: i32| {
+        let stations = [100, 180, 350];
+        let (mut buf, mut needed) = ([-1; 4], -1);
+        let status = unsafe {
+            stops(
+                stations.as_ptr(),
+                3,
+                distance,
+                reach,
+                buf.as_mut_ptr(),
+                4,
+                &mut needed,
+            )
+        };
+        (status, needed, buf)
+    };
+    assert_eq!(at(500, 200), (0, 2, [1, 2, -1, -1]));
+    assert_eq!(at(200, 200), (0, 0, [-1; 4]));
+    assert_eq!(at(500, 160), (1, -1, [-1; 4]));
+
+    type Given = unsafe extern "C" fn(i32, *mut i32, i32, *mut i32) -> i32;
+    let given = |name: &[u8], n: i32| {
+        let f: Given = unsafe { std::mem::transmute(m.symbol(name).unwrap()) };
+        let (mut buf, mut needed) = ([-1; 9], -1);
+        assert_eq!(unsafe { f(n, buf.as_mut_ptr(), 9, &mut needed) }, 0);
+        buf[..needed as usize].to_vec()
+    };
+    assert_eq!(given(b"mlx_before\0", 2), [7, 7, 2, 3]);
+    assert_eq!(given(b"mlx_asks_once\0", 3), [1, 1, 1, 2, 2, 2]);
+    assert_eq!(given(b"mlx_asks_again\0", 4), [1, 0, 1, 2, 4]);
+    assert_eq!(given(b"mlx_front\0", 3), [0, 1, 4]);
+
+    let with = |function: &str| mlc::compile_to_ir(&format!("{example}\n{function}"));
+    for allowed in [
+        "export fn f(n: f64) -> f64! { let mut a = [0.0; 0] push(a, n) return a[0] }",
+        "export fn f(n: i32) -> i32! { let mut a = [false; 0] push(a, n > 1) return len(a) }",
+        "export fn f(n: i32) -> i32! { let mut a = [0; 3] push(a, n) return len(a) }",
+        "export fn f(xs: [i32]) -> [i32]! { let mut a = xs push(a, 1) return a }",
+        "export fn f(xs: [i32]) -> [i32]! { let mut a = try stops(xs, 1, 1) push(a, 1) return a }",
+    ] {
+        with(allowed).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}\n{allowed}"));
+    }
+    let own = "fn push(a: i32, b: i32) -> i32 { return a - b }
+export fn f(n: i32) -> i32 { return push(n, 1) }";
+    mlc::compile_to_ir(own).unwrap_or_else(|e| panic!("LANGUAGE.md allows this: {e}"));
+    for refused in [
+        "export fn f(n: i32) -> i32! { let mut xs = [0; 0] try push(xs, n) return n }",
+        "export fn f(n: i32) -> i32! { let mut xs = [0; 0] let k = push(xs, n) return n }",
+        "export fn f(n: i32) -> i32! { let mut xs = [0; 0] xs.push(n) return n }",
+        "export fn f(n: i32) -> i32! { let mut xs = [0; 0] xs = xs + [n] return n }",
+        "export fn f(n: i32) -> i32! { let xs = [0; 0] push(xs, n) return n }",
+        "export fn f(xs: [i32]) -> i32! { push(xs, 1) return 0 }",
+        "export fn f(xs: [i32]) -> [i32]! { return xs[0..1] }",
+    ] {
+        assert!(
+            with(refused).is_err(),
+            "LANGUAGE.md refuses this: {refused}"
+        );
+    }
+}
+
 /// The module with functions that only check, and what the bullets under it say.
 #[test]
 fn the_documented_checks_compile_and_answer() {
-    let example = &examples()[3];
+    let example = &examples()[4];
     let (_out, m) = load("langref_checks", example);
     let total = |price: i32, qty: i32, coupon: &core::ffi::CStr| {
         let f: unsafe extern "C" fn(i32, i32, *const core::ffi::c_char, *mut i32) -> i32 =
@@ -383,7 +476,7 @@ fn the_documented_checks_compile_and_answer() {
 /// The module with several results, and what the bullets under it say.
 #[test]
 fn the_documented_several_results_compile_and_answer() {
-    let example = &examples()[4];
+    let example = &examples()[5];
     let (_out, m) = load("langref_several", example);
     let call = |name: &str, prices: &[i32], island: bool| {
         let f: unsafe extern "C" fn(*const i32, i32, bool, *mut i32) -> i32 =
@@ -439,7 +532,7 @@ fn the_documented_several_results_compile_and_answer() {
 /// twice is counted in `compiler/tests/text_functions.rs`.
 #[test]
 fn the_documented_text_functions_compile_and_answer() {
-    let example = &examples()[5];
+    let example = &examples()[6];
     let more = "\nfn big(n: i32) -> string { return (n * 2) as string }\n\
                 export fn doubled(n: i32, m: i32) -> string! { return \"#\" + big(n) }\n";
     let (_out, m) = load("langref_text", &format!("{example}{more}"));

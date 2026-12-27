@@ -8,7 +8,7 @@
 //! internal helpers with several results, received with names and `_` or handed on, and text
 //! functions, internal or exported, that call one another as pieces of a returned text, and
 //! helpers without a result, called by `try` as a statement, and lists of i32, made, copied,
-//! written into, replaced, passed on, and returned, to the host or to a caller in the module —
+//! written into, made longer by `push`, replaced, passed on, and returned, to the host or to a caller in the module —
 //! builds them into one DLL, calls each 40 times, and compares everything the host can see
 //! afterwards with [`Eval`], an evaluator written from `LANGUAGE.md` and `HOST_ABI.md`: status,
 //! value, both outs, `*ml_needed`, and a buffer longer than `ml_cap`. What the contract does
@@ -153,6 +153,8 @@ enum Stmt {
     Relist(usize, Made),
     /// `v[index] = value`.
     Write(usize, Num, Num),
+    /// `push(v, value)`.
+    Push(usize, Num),
 }
 
 /// What a new list holds at first.
@@ -501,14 +503,17 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A list, made or replaced or written into. Its length stays small, because the model and
+    /// A list, made or replaced, written into or made longer. Its length stays small, because the model and
     /// the module both make it for real; it is below zero now and then.
     fn list(&mut self) -> Stmt {
         let mutable: Vec<usize> = self.lists.iter().filter(|l| l.1).map(|l| l.0).collect();
         if !mutable.is_empty() && !self.chance(3) {
             let v = *self.rng.pick(&mutable);
-            if self.chance(2) {
+            if self.chance(3) {
                 return Stmt::Relist(v, self.made());
+            }
+            if self.chance(2) {
+                return Stmt::Push(v, self.expr(2));
             }
             self.reads = self.chance(3);
             let index = self.index(1);
@@ -777,13 +782,21 @@ impl<'a> Gen<'a> {
                 Stmt::SetOut(k, value)
             }
             4 if depth > 0 && self.counters.len() < 2 => {
-                let limit = if self.chance(2) {
+                let mut grown = None;
+                let limit = if !self.lists.is_empty() && self.chance(3) {
+                    // The body may make this very list longer. A `for` has asked by then, and a
+                    // `while` asks again; the 6 ends both.
+                    let (list, mutable) = *self.rng.pick(&self.lists);
+                    grown = (mutable && self.chance(2)).then_some(list);
+                    let len = Box::new(Num::Len(list));
+                    Num::Bound(false, len, Box::new(Num::Lit(6)))
+                } else if self.chance(2) {
                     Num::Len(XS + self.rng.below(2))
                 } else {
                     Num::Lit(self.rng.below(6) as i32)
                 };
                 if self.chance(2) {
-                    return self.range(limit, depth);
+                    return self.range(limit, grown, depth);
                 }
                 let extra = if self.chance(3) {
                     Some(self.cond(1))
@@ -794,7 +807,10 @@ impl<'a> Gen<'a> {
                 self.readable.push(counter);
                 self.counters.push(counter);
                 self.loops += 1;
-                let body = self.block(depth - 1);
+                let mut body = self.block(depth - 1);
+                if let Some(list) = grown {
+                    body.push(Stmt::Push(list, self.expr(2)));
+                }
                 self.loops -= 1;
                 self.counters.pop();
                 Stmt::While(counter, limit, extra, body)
@@ -815,8 +831,9 @@ impl<'a> Gen<'a> {
     /// A `for`. Its bounds may be anything, but it must not run for long: a limit that is not
     /// a small one comes with a start close below it, so the edge of i32 is reached and the
     /// call still ends. A range the compiler can see runs backwards is refused (DP-J5), so
-    /// neither end is written when both are known.
-    fn range(&mut self, limit: Num, depth: u32) -> Stmt {
+    /// neither end is written when both are known. `grown` is the list its limit measures, when
+    /// the body is to make that one longer.
+    fn range(&mut self, limit: Num, grown: Option<usize>, depth: u32) -> Stmt {
         let (from, to) = match self.rng.below(6) {
             0 => {
                 let near = self.rng.below(6) as i32;
@@ -840,6 +857,9 @@ impl<'a> Gen<'a> {
         self.counters.push(counter);
         self.loops += 1;
         let mut body = self.block(depth - 1);
+        if let Some(list) = grown {
+            body.push(Stmt::Push(list, self.expr(2)));
+        }
         if self.chance(6) {
             body.push(self.ends_the_pass(depth - 1));
         }
@@ -1268,6 +1288,9 @@ impl Writer<'_> {
                     let (i, e) = (self.num(i, 0), self.num(e, 0));
                     let _ = writeln!(out, "{pad}{}[{i}] = {e}", self.names[*v]);
                 }
+                Stmt::Push(v, e) => {
+                    let _ = writeln!(out, "{pad}push({}, {})", self.names[*v], self.num(e, 0));
+                }
             }
         }
     }
@@ -1341,8 +1364,9 @@ fn plain_names(f: &Function) -> Vec<String> {
 
 /// Names the generated Rust uses, or that Rust already gives a meaning. The length companion
 /// `<array>_len` is added per function, because it depends on what the array is called.
-const HOSTILE: [&str; 37] = [
+const HOSTILE: [&str; 38] = [
     "MlList",
+    "push",
     "__list",
     "give",
     "copy",
@@ -1762,6 +1786,11 @@ impl Eval<'_> {
                         return Err(OUT_OF_RANGE);
                     }
                     self.lists[*v][at] = self.narrow(e)?;
+                    None
+                }
+                Stmt::Push(v, e) => {
+                    let value = self.narrow(e)?;
+                    self.lists[*v].push(value);
                     None
                 }
                 Stmt::Receive(names, call) => {
@@ -2351,10 +2380,15 @@ fn explore(seed: u64) {
         lines(|l| l.starts_with('v') && l.contains("] = ")),
         lines(|l| l.contains("len(v")),
         lines(|l| l.starts_with("let (") && !l.contains("s, ")),
+        lines(|l| l.starts_with("push(v")),
+        lines(|l| l.starts_with("push(v") && l.contains(", len(v")),
+        grown_while_counted(&functions, false),
+        grown_while_counted(&functions, true),
     ];
     println!(
         "  seed {seed:#x}, lists: made, made for good, copied, replaced, by a copy, written \
-         into, measured, passed: {shapes:?}"
+         into, measured, passed, made longer, by a length, by the `while` it bounds, by the \
+         `for`: {shapes:?}"
     );
     assert!(
         shapes.iter().all(|n| *n > 0),
@@ -2495,6 +2529,36 @@ fn explore(seed: u64) {
         "  seed {seed:#x}, hostile names: {} functions, {tally:?}",
         hostile.len()
     );
+}
+
+/// The loops whose end is the length of a list that their own body makes longer.
+fn grown_while_counted(functions: &[Function], by_for: bool) -> usize {
+    fn pushes(body: &[Stmt], list: usize) -> bool {
+        body.iter().any(|s| match s {
+            Stmt::Push(v, _) => *v == list,
+            Stmt::If(_, body, other) => pushes(body, list) || pushes(other, list),
+            Stmt::While(.., body) | Stmt::For(.., body) => pushes(body, list),
+            _ => false,
+        })
+    }
+    fn count(body: &[Stmt], by_for: bool) -> usize {
+        let one = |s: &Stmt| match s {
+            Stmt::If(_, body, other) => count(body, by_for) + count(other, by_for),
+            Stmt::While(_, limit, _, inner) | Stmt::For(_, _, limit, inner) => {
+                let of_this_kind = matches!(s, Stmt::For(..)) == by_for;
+                let grown = matches!(limit, Num::Bound(_, len, _)
+                    if matches!(**len, Num::Len(v) if pushes(inner, v)));
+                usize::from(of_this_kind && grown) + count(inner, by_for)
+            }
+            _ => 0,
+        };
+        body.iter().map(one).sum()
+    }
+    let bodies = |f: &Function| -> usize {
+        let helpers = f.helpers.iter().map(|h| &h.body);
+        helpers.chain([&f.body]).map(|b| count(b, by_for)).sum()
+    };
+    functions.iter().map(bodies).sum()
 }
 
 /// `around` is the innermost loop, `true` for a `for`.

@@ -516,7 +516,8 @@ fn error_provenance(module: &IrModule) -> HashMap<&str, Vec<String>> {
                 | IrStmt::ReturnMany(_)
                 | IrStmt::Let { .. }
                 | IrStmt::Assign { .. }
-                | IrStmt::AssignOut { .. } => {}
+                | IrStmt::AssignOut { .. }
+                | IrStmt::Push { .. } => {}
             }
         }
     }

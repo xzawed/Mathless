@@ -190,6 +190,14 @@ pub enum IrStmt {
         index: IrExpr,
         value: IrExpr,
     },
+    /// `push(<name>, <value>)` — a mutable list becomes one element longer (SPEC-growing-lists
+    /// §2.1).
+    ///
+    /// The value is computed first, from the list as it was. A backend owes the elements that
+    /// were there, and [`crate::abi::ML_ST_OUT_OF_MEMORY`] where there is no memory or the length
+    /// is the largest i32 already. This is the one statement that changes the length of a name
+    /// without giving the name another list: a length read before it is not the length after it.
+    Push { name: String, value: IrExpr },
     /// `<name> = <value>` where `<name>` is an `out` parameter — the same surface statement,
     /// but it lowers to a write THROUGH a pointer. Kept as a separate variant so codegen
     /// cannot confuse the two: emitting a plain `name = …` for an out-param would assign the
@@ -310,7 +318,8 @@ impl IrStmt {
             | IrStmt::Assign { .. }
             | IrStmt::NewList { .. }
             | IrStmt::SetElem { .. }
-            | IrStmt::AssignOut { .. } => false,
+            | IrStmt::AssignOut { .. }
+            | IrStmt::Push { .. } => false,
         }
     }
 }
@@ -521,7 +530,8 @@ pub fn first_index(body: &[IrStmt]) -> Option<String> {
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
-        | IrStmt::AssignOut { value: e, .. } => first_index_in(e),
+        | IrStmt::AssignOut { value: e, .. }
+        | IrStmt::Push { value: e, .. } => first_index_in(e),
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().find_map(first_index_in)
         }
@@ -600,6 +610,7 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
+            | IrStmt::Push { .. }
             | IrStmt::CallMany { .. }
             | IrStmt::Return(_)
             | IrStmt::ReturnMany(_)
@@ -609,6 +620,32 @@ pub fn lists(body: &[IrStmt]) -> Vec<&str> {
         }
     }
     out
+}
+
+/// Is there a `push` in this module? Then its lists carry a capacity beside the length.
+pub fn module_pushes(module: &IrModule) -> bool {
+    fn pushes(body: &[IrStmt]) -> bool {
+        body.iter().any(|s| match s {
+            IrStmt::Push { .. } => true,
+            IrStmt::If { body, other, .. } => pushes(body) || pushes(other),
+            IrStmt::While { body, .. } | IrStmt::For { body, .. } => pushes(body),
+            IrStmt::NewList { .. }
+            | IrStmt::SetElem { .. }
+            | IrStmt::ResultLen(_)
+            | IrStmt::ResultSet { .. }
+            | IrStmt::Let { .. }
+            | IrStmt::Assign { .. }
+            | IrStmt::AssignOut { .. }
+            | IrStmt::TryCall { .. }
+            | IrStmt::CallMany { .. }
+            | IrStmt::Return(_)
+            | IrStmt::ReturnMany(_)
+            | IrStmt::ReturnNothing
+            | IrStmt::Break
+            | IrStmt::Fail(_) => false,
+        })
+    }
+    module.functions.iter().any(|f| pushes(&f.body))
 }
 
 impl IrFunction {
@@ -645,6 +682,7 @@ pub fn list_makers(module: &IrModule) -> BTreeSet<&str> {
                 | IrStmt::Let { .. }
                 | IrStmt::Assign { .. }
                 | IrStmt::AssignOut { .. }
+                | IrStmt::Push { .. }
                 | IrStmt::CallMany { .. }
                 | IrStmt::Return(_)
                 | IrStmt::ReturnMany(_)
@@ -775,7 +813,8 @@ pub fn non_ascii_literal_outside_output(body: &[IrStmt]) -> Option<String> {
         IrStmt::ResultLen(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
-        | IrStmt::AssignOut { value: e, .. } => in_expr(e, false),
+        | IrStmt::AssignOut { value: e, .. }
+        | IrStmt::Push { value: e, .. } => in_expr(e, false),
         // Several results are scalars, so `return (…)` is not an output position for text: a
         // literal inside it is an operand of a comparison or an argument.
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
@@ -854,7 +893,8 @@ pub fn can_fail_out_of_range(body: &[IrStmt]) -> bool {
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
-        | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+        | IrStmt::AssignOut { value: e, .. }
+        | IrStmt::Push { value: e, .. } => in_expr(e),
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
@@ -957,7 +997,8 @@ pub fn can_fail_overflow(body: &[IrStmt]) -> bool {
         IrStmt::ResultLen(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
-        | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+        | IrStmt::AssignOut { value: e, .. }
+        | IrStmt::Push { value: e, .. } => in_expr(e),
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
@@ -1039,7 +1080,8 @@ pub fn infallible_callees(body: &[IrStmt]) -> Vec<&str> {
                 | IrStmt::Return(e)
                 | IrStmt::Let { value: e, .. }
                 | IrStmt::Assign { value: e, .. }
-                | IrStmt::AssignOut { value: e, .. } => in_expr(e, out),
+                | IrStmt::AssignOut { value: e, .. }
+                | IrStmt::Push { value: e, .. } => in_expr(e, out),
                 IrStmt::TryCall { args, .. } | IrStmt::ReturnMany(args) => {
                     args.iter().for_each(|a| in_expr(a, out))
                 }
@@ -1154,8 +1196,12 @@ pub fn module_can_fail_overflow(module: &IrModule) -> bool {
 pub fn loop_free_functions(module: &IrModule) -> BTreeSet<String> {
     fn has_while(body: &[IrStmt]) -> bool {
         body.iter().any(|s| match s {
-            // Making a list walks it. Not that it can stand here: it takes a `!`.
-            IrStmt::While { .. } | IrStmt::For { .. } | IrStmt::NewList { .. } => true,
+            // Making a list walks it, and so does growing one. Not that either can stand here: both
+            // take a `!`.
+            IrStmt::While { .. }
+            | IrStmt::For { .. }
+            | IrStmt::NewList { .. }
+            | IrStmt::Push { .. } => true,
             IrStmt::If { body, other, .. } => has_while(body) || has_while(other),
             IrStmt::ResultSet { .. }
             | IrStmt::SetElem { .. }
@@ -1286,7 +1332,9 @@ pub fn returns_non_ascii_bytes(module: &IrModule) -> bool {
             // this is `false` for the same reason. Spelled rather than merged above, because
             // the day `out string` exists this arm has to change and the merge would hide it.
             IrStmt::AssignOut { value: e, .. } => in_expr(e, false),
-            IrStmt::Let { value: e, .. } | IrStmt::Assign { value: e, .. } => in_expr(e, false),
+            IrStmt::Let { value: e, .. }
+            | IrStmt::Assign { value: e, .. }
+            | IrStmt::Push { value: e, .. } => in_expr(e, false),
             IrStmt::TryCall { args, .. }
             | IrStmt::CallMany { args, .. }
             | IrStmt::ReturnMany(args) => args.iter().any(|a| in_expr(a, false)),
@@ -1347,7 +1395,8 @@ pub fn compares_a_span(body: &[IrStmt]) -> bool {
         | IrStmt::Return(e)
         | IrStmt::Let { value: e, .. }
         | IrStmt::Assign { value: e, .. }
-        | IrStmt::AssignOut { value: e, .. } => in_expr(e),
+        | IrStmt::AssignOut { value: e, .. }
+        | IrStmt::Push { value: e, .. } => in_expr(e),
         IrStmt::TryCall { args, .. } | IrStmt::CallMany { args, .. } | IrStmt::ReturnMany(args) => {
             args.iter().any(in_expr)
         }
@@ -1373,6 +1422,7 @@ fn returned(body: &[IrStmt]) -> Vec<&IrExpr> {
             | IrStmt::Let { .. }
             | IrStmt::Assign { .. }
             | IrStmt::AssignOut { .. }
+            | IrStmt::Push { .. }
             | IrStmt::TryCall { .. }
             | IrStmt::CallMany { .. }
             | IrStmt::ReturnMany(_)
@@ -1572,6 +1622,10 @@ mod tests {
             IrStmt::SetElem {
                 name: "xs".into(),
                 index: expr(),
+                value: expr(),
+            },
+            IrStmt::Push {
+                name: "xs".into(),
                 value: expr(),
             },
             IrStmt::ResultLen(expr()),

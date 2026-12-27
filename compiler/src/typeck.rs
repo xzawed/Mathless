@@ -147,6 +147,10 @@ pub const GROUPED_BUILTIN: &str = "grouped";
 pub const MIN_BUILTIN: &str = "min";
 pub const MAX_BUILTIN: &str = "max";
 
+/// `push(xs, v)`, the one built-in that is a statement (`SPEC-growing-lists` §2.1). Like `min` it
+/// may be declared by the module, and then the module's own is the one called.
+pub const PUSH_BUILTIN: &str = "push";
+
 /// The most decimal places `fixed` will produce. An f64 carries about 15–16 significant
 /// digits, so a tenth place is past what the value can justify — and this slice exists
 /// because silently producing digits nobody can trust is the defect it closes.
@@ -1245,6 +1249,7 @@ fn check_outs_assigned<'a>(
             IrStmt::ResultLen(_)
             | IrStmt::ResultSet { .. }
             | IrStmt::NewList { .. }
+            | IrStmt::Push { .. }
             | IrStmt::SetElem { .. } => {}
             // The last three are only in internal functions, and those have no `out`.
             IrStmt::Return(_)
@@ -1396,13 +1401,22 @@ fn check_block(
 
 /// A call to something this file does not declare. The whole set of built-ins is short enough to
 /// print, which answers `abs`, `sqrt` and `to_text` alike without guessing what was meant.
+///
+/// `push` is no name to look up here: it stands alone as a statement, which
+/// [`check_call_alone`] reads, so whoever asks has it in a value or behind a `try`.
 fn unknown_function(fname: &str, callee: &str) -> TypeError {
+    if callee == PUSH_BUILTIN {
+        return TypeError::new(format!(
+            "function '{fname}': `{PUSH_BUILTIN}` adds one element to the end of a list and gives \
+             no value — it is a statement of its own, without `try`: `{PUSH_BUILTIN}(xs, value)`"
+        ));
+    }
     TypeError::new(format!(
         "function '{fname}': unknown function '{callee}' — a function is declared in the same \
          file with `fn`, and the only built-ins are `floor`, `ceil`, `round`, `trunc`, \
          `{MIN_BUILTIN}`, `{MAX_BUILTIN}`, `{LEN_BUILTIN}`, `{BYTE_LEN_BUILTIN}`, \
-         `{BYTE_SLICE_BUILTIN}`, `{FIXED_BUILTIN}` and `{GROUPED_BUILTIN}`. An i32 \
-         becomes text with `n as string`"
+         `{BYTE_SLICE_BUILTIN}`, `{FIXED_BUILTIN}`, `{GROUPED_BUILTIN}` and the statement \
+         `{PUSH_BUILTIN}(xs, value)`. An i32 becomes text with `n as string`"
     ))
 }
 
@@ -1613,6 +1627,9 @@ fn check_call_alone(
     sigs: &Sigs,
 ) -> Result<IrStmt, TypeError> {
     let Some(sig) = sigs.get(callee) else {
+        if callee == PUSH_BUILTIN && !tried {
+            return check_push(args, scope, fname, sigs);
+        }
         return Err(if is_text_builtin(callee) {
             TypeError::new(format!(
                 "function '{fname}': `{callee}` gives text, and nothing here receives it — a \
@@ -2419,7 +2436,8 @@ fn check_result_placement(f: &ast::Function) -> Result<(), TypeError> {
             | ast::Stmt::Return(_)
             | ast::Stmt::ReturnNothing | ast::Stmt::Break
             | ast::Stmt::ReturnMany(_)
-            // Refused wherever it stands, by a message about the call itself.
+            // Refused wherever it stands, by a message about the call itself; or a `push`, which
+            // fails as making a list does, and that is allowed here (SPEC-growing-lists §2.1).
             | ast::Stmt::Call { .. }
             | ast::Stmt::Let { .. }
             | ast::Stmt::Assign { .. } => false,
@@ -2880,6 +2898,68 @@ fn check_set_elem(
     Ok(IrStmt::SetElem {
         name: name.to_string(),
         index,
+        value,
+    })
+}
+
+/// `push(<list>, <value>)` (SPEC-growing-lists §2.1).
+fn check_push(args: &[Expr], scope: &Scope, fname: &str, sigs: &Sigs) -> Result<IrStmt, TypeError> {
+    let refuse = |why: String| Err(TypeError::new(format!("function '{fname}': {why}")));
+    let form = format!("`{PUSH_BUILTIN}(xs, value)`");
+    let [list, value] = args else {
+        return refuse(format!(
+            "`{PUSH_BUILTIN}` takes a list and one value, {form}, found {}",
+            args.len()
+        ));
+    };
+    let Expr::Var(name) = list else {
+        return refuse(format!(
+            "`{PUSH_BUILTIN}` takes the name of a list, and it comes first: {form}"
+        ));
+    };
+    let Some(&(ty, binding)) = scope.get(name) else {
+        return refuse(format!(
+            "unknown name '{name}' — `{PUSH_BUILTIN}` adds to a list, and an empty one is made \
+             with `let mut {name} = [0; 0]`, where the first `0` is a value of the type it holds"
+        ));
+    };
+    let IrType::Array(elem) = ty else {
+        return refuse(format!(
+            "'{name}' is {ty}, not a list — the list comes first: {form}"
+        ));
+    };
+    match binding {
+        Binding::LetMut => {}
+        Binding::Let => {
+            return refuse(format!(
+                "the list '{name}' is immutable — declare it `let mut {name} = …` to add to it"
+            ))
+        }
+        Binding::Param => {
+            let copy = if name == "left" { "mine" } else { "left" };
+            return refuse(format!(
+                "'{name}' is an array parameter, which is READ-ONLY — it is borrowed for the call \
+                 (D16). Copy it and add to the copy: `let mut {copy} = {name}`, then \
+                 `{PUSH_BUILTIN}({copy}, …)`"
+            ));
+        }
+        Binding::OutParam | Binding::Loop => unreachable!("neither is ever an array"),
+    }
+    let value = check_expr(value, scope, fname, sigs)?;
+    let want = elem.scalar();
+    if value.ty != want {
+        let why = if matches!(value.ty, IrType::Array(_)) {
+            format!("`{PUSH_BUILTIN}` adds one element, so an array takes a loop")
+        } else {
+            "There is no implicit conversion".to_string()
+        };
+        return refuse(format!(
+            "'{name}' has elements of type {want}, but this adds {}. {why}",
+            value.ty
+        ));
+    }
+    Ok(IrStmt::Push {
+        name: name.clone(),
         value,
     })
 }

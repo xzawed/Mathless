@@ -235,10 +235,10 @@
 >
 > **▶ 다음 세션 — 여기서 시작한다.** 순서대로(순서는 측정에서 나온 권고이고, SPEC은 사용자 확인이 먼저다):
 >
-> 1. **목록의 앞부분만 돌려주기** — 길이를 끝에 가서야 아는 결과(§9-98.6). 이번 다섯 작성자가 열 곳 모두에서 넉넉한 목록에 채우고 앞의 `k`개를 한 번 더 옮겼고, §9-94에서도 넷이 그랬다. 먼저 지금까지의 소스에서 몇 곳이고 몇 줄인지 세고, 그 수로 SPEC을 쓸지 정한다. 답은 이미 맞으므로 *쓰지 않는다*도 결론이다.
+> 1. **GL-1: `push(xs, v)` 구현** — `docs/slices/SPEC-growing-lists.md` §6(확정, 구현 전). 이어서 GL-2(`xs[from..to]`), GL-3(새 작성자 측정). 세기와 시제품 측정은 그 SPEC의 §0에 있다. 처음으로 목록의 길이가 대입 없이 바뀌므로 §6의 함정부터 읽는다.
 > 2. **작은 항목**: `as`를 두 번 세는 한도(§9-85.4) · C# 호스트(Phase 4) · LSP(Phase 3, 큰 일).
 >
-> 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors` · `choose` · `fresh` · `break` · `stop`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
+> 측정 키트는 저장소 밖 `D:\Source\Mathless-lab\`에 있다(`kit-626` · `blind-24` · `big-5` · `multi-result` · `for-range` · `text-shapes` · `check-stmt` · `lists-else` · `ls4-authors` · `choose` · `fresh` · `break` · `stop` · `prefix`, 그 머신 전용). 재현 절차와 함정은 각 README에 있다.
 >
 > ⚠ **전체 게이트가 코드와 무관하게 실패하는 환경이 있다**(6회 중 2회, §9-63.5 · 관리자 권한 Git Bash,
 > `CONTRIBUTING.md`) — 실패를 보면 먼저 원인을 읽는다.

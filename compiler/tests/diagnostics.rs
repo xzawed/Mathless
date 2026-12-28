@@ -998,3 +998,56 @@ fn a_long_chain_is_told_that_its_operators_count() {
     }
     assert_eq!(messages.len(), 2, "only one of the two limits was reached");
 }
+
+/// **A piece of a chain costs what it adds to the depth, not what it holds.** `a as string` in
+/// every piece used to be charged in every piece, so 32 of them were refused as 65 levels deep
+/// where the tree had 34 (history 9-85.4). Each chain here is accepted exactly when the depth
+/// worked out beside it is at most 64, whichever piece is the deep one.
+#[test]
+fn a_chain_is_as_deep_as_its_deepest_piece() {
+    let text = |e: &str| format!("export fn f(x: i32) -> string! {{ return {e} }}");
+    let number = |e: &str| format!("export fn f(x: i32) -> f64 {{ return {e} }}");
+    let logic = |e: &str| format!("export fn f(x: i32) -> bool {{ return {e} }}");
+    type Wrap<'a> = &'a dyn Fn(&str) -> String;
+    // A piece, how many levels stand under its own node, and a plain piece beside it.
+    let cases: [(&str, u32, &str, &str, Wrap); 8] = [
+        ("x as string", 1, "\"a\"", " + ", &text),
+        ("grouped(x as f64, 0)", 2, "\"a\"", " + ", &text),
+        (
+            "if x > 0 { \"a\" } else { \"b\" }",
+            2,
+            "\"a\"",
+            " + ",
+            &text,
+        ),
+        ("x as f64", 1, "1.5", " + ", &number),
+        ("x as f64 * 2.0", 2, "1.5", " - ", &number),
+        ("-x as f64", 2, "1.5", " * ", &number),
+        ("x > 0", 1, "true", " && ", &logic),
+        ("!!!(x > 0)", 4, "true", " || ", &logic),
+    ];
+    for (deep, under, plain, op, program) in cases {
+        // `return` is level 1. Of n pieces the first two stand n levels below it, and each
+        // later one a level higher.
+        let below = |n: u32, k: u32| n + 2 - k.max(1);
+        for n in 2..70u32 {
+            for at in [0, 1, n / 2, n - 1] {
+                let pieces: Vec<&str> =
+                    (0..n).map(|k| if k == at { deep } else { plain }).collect();
+                let levels = below(n, 0).max(below(n, at) + under);
+                assert_eq!(
+                    compile_to_ir(&program(&pieces.join(op))).is_ok(),
+                    levels <= 64,
+                    "{n} pieces, {deep} at {at}: {levels} levels"
+                );
+            }
+            let all = vec![deep; n as usize].join(op);
+            let levels = below(n, 0) + under;
+            assert_eq!(
+                compile_to_ir(&program(&all)).is_ok(),
+                levels <= 64,
+                "{n} × {deep}: {levels} levels"
+            );
+        }
+    }
+}

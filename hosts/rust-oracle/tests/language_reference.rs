@@ -520,6 +520,21 @@ export fn numbers_first(points: [i32], differences: [i32]) -> [i32]! {
 }
 export fn unequal(points: [i32], differences: [i32]) -> [i32]! {
   return positions_asc(points, differences)
+}
+export fn queue(urgency: [i32], arrived: [i32]) -> [i32]! {
+  let mut rank = [0; len(urgency)]
+  for i in 0..len(rank) { rank[i] = 5 - urgency[i] }
+  return positions_asc(rank, arrived)
+}
+export fn best_paid(pay: [i32], minutes: [i32]) -> [i32]! {
+  let mut rate = [0.0; len(pay)]
+  for i in 0..len(rate) { rate[i] = pay[i] as f64 / minutes[i] as f64 }
+  return positions_desc(rate)
+}
+export fn best_paid_first_short(pay: [i32], minutes: [i32]) -> [i32]! {
+  let mut rate = [0.0; len(pay)]
+  for i in 0..len(rate) { rate[i] = 0.0 - pay[i] as f64 / minutes[i] as f64 }
+  return positions_asc(rate, minutes)
 }";
     let (_out, m) = load("langref_positions", &format!("{example}{more}"));
     type Two =
@@ -545,6 +560,29 @@ export fn unequal(points: [i32], differences: [i32]) -> [i32]! {
     assert_eq!(
         two(b"mlx_numbers_first\0", &[0, 0, 5, 0, -5], &[0, 1, 1, -1, 1]),
         Ok(vec![4, 1, 3, 2, 0])
+    );
+    // The most urgent first and then the earliest: one key is turned around.
+    assert_eq!(
+        two(b"mlx_queue\0", &[3, 5, 3, 5, 1], &[20, 40, 10, 30, 0]),
+        Ok(vec![3, 1, 2, 0, 4])
+    );
+    // Two neighbouring fractions at the documented limit, and one ratio written three ways.
+    let (pay, minutes) = (
+        [9_999_998, 1, 9_999_999, 3, 3_333_333],
+        [9_999_999, 3, 10_000_000, 9, 9_999_999],
+    );
+    assert_eq!(
+        two(b"mlx_best_paid\0", &pay, &minutes),
+        Ok(vec![2, 0, 1, 3, 4])
+    );
+    // A list of f64 decides here, and a list of i32 where it is equal.
+    assert_eq!(
+        two(
+            b"mlx_best_paid_first_short\0",
+            &[3, 1, 9, 3_333_333],
+            &[9, 3, 9, 9_999_999]
+        ),
+        Ok(vec![2, 1, 0, 3])
     );
     type Days = unsafe extern "C" fn(*const i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
     let days: Days = unsafe { std::mem::transmute(m.symbol(b"mlx_best_days\0").unwrap()) };

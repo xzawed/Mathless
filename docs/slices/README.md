@@ -149,7 +149,7 @@ C# 호스트(D07 3차, ROADMAP Phase 4), 그리고 ROADMAP Phase 2가 이름만 
 닫힌 SPEC의 §5에만 있던 후보: **상수식 오버플로 진단**(컴파일 에러 — `SPEC-checked-arithmetic.md` DP-O9가 가산적으로
 미뤘다. `SPEC-wide-intermediates.md` DP-W7대로 정확한 값을 따라야 하므로 `2147483647 + 1 - 1`은 합법이고 `2147483647 + 1`만 대상이다),
 **생성 테스트의 남은 표면**(문자열 · `f64` · `bool` 원소와 `out` · 결과가 하나인 함수의 호출 · `const` — `history/9-83.md`의 9-83.6),
-**`enum`·타입 있는 상수 집합**(`SPEC-constants.md` §0.3·§5 — `LANGUAGE.md` 공백 블록에도 있다).
+**`enum`·타입 있는 상수 집합**(`SPEC-constants.md` §0.3·§5 — `LANGUAGE.md`의 맨 끝 절에도 있다).
 **struct는 §9-1이 강제되지 않는다고 결론냈다** — 고르려면 그 절을 먼저 읽는다(§9-69도 귀속 0으로 다시 확인했다).
 배열도 같은 결론이었고(§9-9가 다섯 번째로), **입력은 그 사실을 SPEC 첫 절에 적은 채로 열렸다**.
 

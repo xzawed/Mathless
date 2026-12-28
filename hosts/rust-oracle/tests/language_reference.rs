@@ -1,11 +1,11 @@
-//! `docs/LANGUAGE.md`'s notation section, compiled and called (E2).
+//! `docs/LANGUAGE.md`'s examples, values and rules, compiled and called (E2).
 //!
 //! **Why this file exists.** Two authors who had never seen the language wrote 24 business
 //! rules from `LANGUAGE.md` alone (2026-12-25). One of them copied the document's
 //! `result <n>` literally, angle brackets included, and the module did not parse. Both listed
 //! rules the document never stated: which way `/` rounds, whether `as` binds tighter than `+`,
-//! whether `byte_slice`'s third argument is included. The section that states them is only
-//! worth having while it is true, so this test reads the code block and the value table out of
+//! whether `byte_slice`'s third argument is included. The document that states them is only
+//! worth having while it is true, so this test reads the code blocks and the value table out of
 //! the document and runs them, instead of holding a second copy.
 #![cfg(windows)]
 
@@ -14,21 +14,14 @@ use mlc::emit::emit_artifacts;
 
 mod common;
 
-const HEADING: &str = "### 표기와 기본 규칙";
-
-/// The notation section: from its heading to the next one.
+/// Everything the document says the language has: all of it but the last section, the gaps.
 fn section() -> String {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/LANGUAGE.md");
     let doc = std::fs::read_to_string(path)
         .expect("docs/LANGUAGE.md")
         .replace("\r\n", "\n");
-    assert_eq!(
-        doc.matches(HEADING).count(),
-        1,
-        "'{HEADING}' must appear exactly once in LANGUAGE.md"
-    );
-    let rest = &doc[doc.find(HEADING).expect("counted above") + HEADING.len()..];
-    rest[..rest.find("\n### ").expect("a heading after the section")].to_string()
+    let gaps = doc.find("\n## 아직 아님").expect("the section of gaps");
+    doc[..gaps].to_string()
 }
 
 fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
@@ -38,24 +31,65 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
     (out, m)
 }
 
-/// The complete modules the section shows: an array return, lists, returned lists, `push`, a
-/// part of a list, positions in order, checks, several results, lists among them, text functions, choosing with `if`, and `break`. The
-/// document shows the last two first.
-fn examples() -> [String; 12] {
-    let section = section();
-    let mut blocks: Vec<String> = section
-        .split("```mls\n")
-        .skip(1)
-        .map(|b| b.split("```").next().expect("a closing fence").to_string())
+/// The complete modules the document shows, each found by a function only it has.
+const EXAMPLES: [&str; 13] = [
+    "safe_div",
+    "check_qty",
+    "order_parts",
+    "shipping(goods",
+    "months_to_pay",
+    "clock",
+    "left_after",
+    "running",
+    "stops",
+    "last_days",
+    "standing",
+    "placed",
+    "window_sums",
+];
+
+fn blocks() -> Vec<String> {
+    let block = |b: &str| b.split("```").next().expect("a closing fence").to_string();
+    section().split("```mls\n").skip(1).map(block).collect()
+}
+
+fn example(function: &str) -> String {
+    let found: Vec<String> = blocks()
+        .into_iter()
+        .filter(|b| b.contains(&format!("fn {function}")))
         .collect();
-    blocks.rotate_left(2);
-    blocks.try_into().expect("twelve ```mls blocks")
+    assert_eq!(found.len(), 1, "one ```mls block declares `fn {function}`");
+    found[0].clone()
+}
+
+/// A block no test calls would be an example nobody checked.
+#[test]
+fn every_example_of_the_document_is_one_a_test_calls() {
+    assert_eq!(blocks().len(), EXAMPLES.len());
+    for function in EXAMPLES {
+        example(function);
+    }
+}
+
+/// The first module of the document, and what the text under it says of `!`.
+#[test]
+fn the_documented_first_module_compiles_and_answers() {
+    let (_out, m) = load("langref_first", &example("safe_div"));
+    let discount: extern "C" fn(f64, bool) -> f64 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_discount\0").unwrap()) };
+    assert_eq!(discount(100.0, true), 90.0);
+    assert_eq!(discount(100.0, false), 100.0);
+    let safe_div: unsafe extern "C" fn(f64, f64, *mut f64) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_safe_div\0").unwrap()) };
+    let mut out = 7.0;
+    assert_eq!((unsafe { safe_div(1.0, 0.0, &mut out) }, out), (1, 7.0));
+    assert_eq!((unsafe { safe_div(1.0, 4.0, &mut out) }, out), (0, 0.25));
 }
 
 /// The module that chooses with `if`, and what the bullets under it say.
 #[test]
 fn the_documented_choices_compile_and_answer() {
-    let example = &examples()[10];
+    let example = &example("shipping(goods");
     let (_out, m) = load("langref_choices", example);
     let shipping = |goods: i32, coupon: &core::ffi::CStr, island: bool| {
         let f: unsafe extern "C" fn(i32, *const core::ffi::c_char, bool) -> i32 =
@@ -139,7 +173,7 @@ fn the_documented_choices_compile_and_answer() {
 /// The module with `break`, and what the bullets under it say.
 #[test]
 fn the_documented_breaks_compile_and_answer() {
-    let example = &examples()[11];
+    let example = &example("months_to_pay");
     let (_out, m) = load("langref_breaks", example);
     let months = |debt: i32, payment: i32| {
         let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
@@ -191,7 +225,7 @@ fn the_documented_breaks_compile_and_answer() {
 /// The document's one complete array-returning function answers what its own rules say.
 #[test]
 fn the_documented_array_example_compiles_and_answers() {
-    let (_out, m) = load("langref_example", &examples()[0]);
+    let (_out, m) = load("langref_example", &example("window_sums"));
 
     type WindowSums = unsafe extern "C" fn(*const i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
     let f: WindowSums = unsafe { std::mem::transmute(m.symbol(b"mlx_window_sums\0").unwrap()) };
@@ -208,7 +242,7 @@ fn the_documented_array_example_compiles_and_answers() {
 /// The module with lists, and what the bullets under it say.
 #[test]
 fn the_documented_lists_compile_and_answer() {
-    let example = &examples()[1];
+    let example = &example("left_after");
     let (_out, m) = load("langref_lists", example);
     type Left = unsafe extern "C" fn(
         *const i32,
@@ -287,7 +321,7 @@ fn the_documented_lists_compile_and_answer() {
 /// The module whose functions return lists, and what the bullets under it say.
 #[test]
 fn the_documented_returned_lists_compile_and_answer() {
-    let example = &examples()[2];
+    let example = &example("running");
     let (_out, m) = load("langref_returned", example);
     type Balances = unsafe extern "C" fn(*const i32, i32, *mut i32, i32, *mut i32) -> i32;
     type Lowest = unsafe extern "C" fn(*const i32, i32, *mut i32) -> i32;
@@ -339,7 +373,7 @@ fn the_documented_returned_lists_compile_and_answer() {
 /// The module that adds to a list, and what the bullets under it say.
 #[test]
 fn the_documented_pushes_compile_and_answer() {
-    let example = &examples()[3];
+    let example = &example("stops");
     let more = "
 export fn before(n: i32) -> [i32]! {
   let mut xs = [7; n]
@@ -424,7 +458,7 @@ export fn f(n: i32) -> i32 { return push(n, 1) }";
 /// The module that takes parts of arrays, and what the bullets under it say.
 #[test]
 fn the_documented_parts_compile_and_answer() {
-    let example = &examples()[4];
+    let example = &example("last_days");
     let more = "
 export fn mine(xs: [i32], n: i32) -> [i32]! {
   let mut ys = xs
@@ -511,7 +545,7 @@ export fn guarded(xs: [i32], n: i32) -> [i32]! { return xs[0..min(n, len(xs))] }
 /// The module that puts positions in order, and what the bullets under it say.
 #[test]
 fn the_documented_positions_compile_and_answer() {
-    let example = &examples()[5];
+    let example = &example("standing");
     let more = "
 export fn numbers_first(points: [i32], differences: [i32]) -> [i32]! {
   let mut xs = [0.0; 0]
@@ -637,7 +671,7 @@ export fn best_paid_first_short(pay: [i32], minutes: [i32]) -> [i32]! {
 /// The module with functions that only check, and what the bullets under it say.
 #[test]
 fn the_documented_checks_compile_and_answer() {
-    let example = &examples()[6];
+    let example = &example("check_qty");
     let (_out, m) = load("langref_checks", example);
     let total = |price: i32, qty: i32, coupon: &core::ffi::CStr| {
         let f: unsafe extern "C" fn(i32, i32, *const core::ffi::c_char, *mut i32) -> i32 =
@@ -683,7 +717,7 @@ fn the_documented_checks_compile_and_answer() {
 /// The module with several results, and what the bullets under it say.
 #[test]
 fn the_documented_several_results_compile_and_answer() {
-    let example = &examples()[7];
+    let example = &example("order_parts");
     let (_out, m) = load("langref_several", example);
     let call = |name: &str, prices: &[i32], island: bool| {
         let f: unsafe extern "C" fn(*const i32, i32, bool, *mut i32) -> i32 =
@@ -738,7 +772,7 @@ fn the_documented_several_results_compile_and_answer() {
 /// The module with lists among several results, and what the bullets under it say.
 #[test]
 fn the_documented_lists_among_results_compile_and_answer() {
-    let example = &examples()[8];
+    let example = &example("placed");
     let more = "
 fn twice(xs: [i32], k: i32) -> (whole: [i32], again: [i32], some: [i32], n: i32)! {
   let ys = xs
@@ -803,7 +837,7 @@ export fn states(xs: [i32], k: i32) -> i32! { let (all, _) = try traced(xs) retu
 /// twice is counted in `compiler/tests/text_functions.rs`.
 #[test]
 fn the_documented_text_functions_compile_and_answer() {
-    let example = &examples()[9];
+    let example = &example("clock");
     let more = "\nfn big(n: i32) -> string { return (n * 2) as string }\n\
                 export fn doubled(n: i32, m: i32) -> string! { return \"#\" + big(n) }\n";
     let (_out, m) = load("langref_text", &format!("{example}{more}"));
@@ -882,8 +916,9 @@ fn every_row_of_the_value_table_is_what_a_host_gets() {
                 })
                 .collect()
         })
+        .filter(|r: &Vec<String>| r.len() == 4)
         .collect();
-    assert!(rows.len() >= 8, "the value table is gone: {rows:?}");
+    assert!(rows.len() >= 18, "the value table is gone: {rows:?}");
 
     let src: String = rows
         .iter()
@@ -898,6 +933,12 @@ fn every_row_of_the_value_table_is_what_a_host_gets() {
             "i32" => {
                 let f: unsafe extern "C" fn(*mut i32) -> i32 = unsafe { std::mem::transmute(sym) };
                 let mut v = 0;
+                assert_eq!(unsafe { f(&mut v) }, 0, "{}", r[0]);
+                v.to_string()
+            }
+            "f64" => {
+                let f: unsafe extern "C" fn(*mut f64) -> i32 = unsafe { std::mem::transmute(sym) };
+                let mut v = 0.0;
                 assert_eq!(unsafe { f(&mut v) }, 0, "{}", r[0]);
                 v.to_string()
             }
@@ -1182,4 +1223,68 @@ fn a_leading_operator_joins_a_negative_length_is_empty_and_a_bad_span_fails() {
     let (mut buf, mut needed) = ([7; 2], -1);
     let st = unsafe { sized(-1, buf.as_mut_ptr(), 2, &mut needed) };
     assert_eq!((st, needed, buf), (0, 0, [7; 2]));
+}
+
+/// The numbers the section on numbers gives, each from a loaded module.
+#[test]
+fn the_numbers_the_document_gives_are_what_a_host_gets() {
+    let (_out, m) = load(
+        "langref_numbers",
+        "fn sq(x: i32) -> i32 { return x * x }\n\
+         export fn wrapped(a: i32, b: i32) -> i32 { return a + b }\n\
+         export fn saturated(a: f64, b: f64) -> i32 { return (a / b) as i32 }\n\
+         export fn over(a: i32, b: i32) -> i32! { return a / b }\n\
+         export fn rest(a: i32, b: i32) -> i32! { return a % b }\n\
+         export fn squared(a: i32, b: i32) -> i32! { return sq(a) / b }\n\
+         export fn above(a: i32, b: i32) -> i32! { return if a + b > 0 { 1 } else { 0 } }\n\
+         export fn detour(a: i32, b: i32) -> i32! {\n\
+           let p = a as f64 * b as f64 return trunc(p / 1000.0) as i32 }\n\
+         export fn first(a: i32, b: i32) -> i32! { let xs = [0; 1] return a * b + xs[5] }\n\
+         export fn turns(n: i32, b: i32) -> i32 {\n\
+           let mut c = 0 for i in n..n + b { c = c + 1 } return c }\n\
+         export fn nan(a: f64, b: f64, out v: i32) -> i32! { v = 0 return (a / b) as i32 }\n\
+         export fn bytes(s: string) -> i32 { return byte_len(s) }\n",
+    );
+    let plain = |name: &[u8], a: i32, b: i32| {
+        let f: extern "C" fn(i32, i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(name).unwrap()) };
+        f(a, b)
+    };
+    let call = |name: &[u8], a: i32, b: i32| {
+        let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(name).unwrap()) };
+        let mut v = 7;
+        match unsafe { f(a, b, &mut v) } {
+            0 => Ok(v),
+            status => Err(status),
+        }
+    };
+    let quoted = [plain(b"mlx_wrapped\0", 2_000_000_000, 2_000_000_000)];
+    assert_eq!(quoted, [-294_967_296]);
+    assert_eq!(plain(b"mlx_turns\0", i32::MAX, 1), 0);
+    let saturated: extern "C" fn(f64, f64) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_saturated\0").unwrap()) };
+    assert_eq!([saturated(1.0, 0.0), saturated(0.0, 0.0)], [i32::MAX, 0]);
+    let nan: unsafe extern "C" fn(f64, f64, *mut i32, *mut i32) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_nan\0").unwrap()) };
+    let (mut v, mut out) = (7, 7);
+    for (a, b, status) in [(0.0, 0.0, -3), (1.0, 0.0, -3), (2_147_483_647.9, 1.0, 0)] {
+        assert_eq!(unsafe { nan(a, b, &mut v, &mut out) }, status, "{a} / {b}");
+    }
+    assert_eq!(
+        [call(b"mlx_over\0", 7, 0), call(b"mlx_rest\0", 7, 0)],
+        [Ok(0); 2]
+    );
+    assert_eq!(call(b"mlx_squared\0", 46_341, 46_341), Err(-3));
+    assert_eq!(call(b"mlx_squared\0", 46_340, 46_340), Ok(46_340));
+    assert_eq!(call(b"mlx_above\0", i32::MAX, 1), Ok(1));
+    assert_eq!(call(b"mlx_detour\0", 100_000, 100_000), Ok(10_000_000));
+    assert_eq!(call(b"mlx_first\0", 100_000, 100_000), Err(-3));
+    assert_eq!(call(b"mlx_first\0", 2, 3), Err(-2));
+    let bytes: unsafe extern "C" fn(*const core::ffi::c_char) -> i32 =
+        unsafe { std::mem::transmute(m.symbol(b"mlx_bytes\0").unwrap()) };
+    assert_eq!(unsafe { bytes(c"한글".as_ptr()) }, 6);
+    for said in ["`-294967296`", "`sq(46341) / 46341`", "두 글자는 6이다"] {
+        assert!(section().contains(said), "{said}");
+    }
 }

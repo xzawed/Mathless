@@ -12,7 +12,7 @@
 |------|-----|------|
 | **Mathless** | 이 언어/프로젝트 이름 | `docs/VISION.md` |
 | **Surface syntax** | 개발자가 작성하는 표면 문법 | `docs/LANGUAGE.md` |
-| **Meaning / 내부 모델** | 타입·실행 의미. Object Pascal/네이티브에 가깝다 | `docs/LANGUAGE.md` |
+| **Meaning / 내부 모델** | 타입·실행 의미. Object Pascal/네이티브에 가깝다 | `docs/LANGUAGE_DESIGN.md` |
 | **IR** | 컴파일 중간 표현. **런타임 실행 포맷이 아니다** | `docs/ARCHITECTURE.md` |
 | **C ABI** | 호스트와 모듈의 **1급 경계**. 언어별 바인딩은 그 위의 얇은 래퍼다 | `docs/HOST_ABI.md` |
 | **Module** | 컴파일된, 로드 가능한 네이티브 라이브러리 | `docs/ARCHITECTURE.md` |

@@ -74,7 +74,7 @@
 
 ## 2. 오늘 컴파일되는 언어
 
-**정본은 [`LANGUAGE.md`](LANGUAGE.md)의 "현재 구현된 표면"이다 — 여기 요약하지 않는다.** 요약은
+**정본은 [`LANGUAGE.md`](LANGUAGE.md)다 — 여기 요약하지 않는다.** 요약은
 표면이 넓어질 때마다 낡는다. 옛 요약은 [`history/status-1.md`](history/status-1.md).
 
 ## 4. 사용자 결정 대기

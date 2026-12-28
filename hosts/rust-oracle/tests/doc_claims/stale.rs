@@ -143,19 +143,23 @@ fn no_document_says_the_generated_unit_is_unbuilt_while_the_gates_build_it() {
 fn the_language_reference_does_not_deny_what_it_documents() {
     let lang = flatten_prose(&read("docs/LANGUAGE.md"));
     for (evidence, denial, what) in [
-        ("-> string! 반환", "파라미터 위치 전용", "string return"),
         (
-            "-> string! 반환",
+            "문자열은 파라미터로 받고 return으로 돌려준다",
+            "파라미터 위치 전용",
+            "string return",
+        ),
+        (
+            "문자열은 파라미터로 받고 return으로 돌려준다",
             "반환·지역 변수·out은 거부한다",
             "string return",
         ),
         (
-            "배열 반환 export fn schedule",
+            "목록은 return xs로 돌려주고",
             "반환·지역·리터럴·중첩·out은 거부한다",
             "array return",
         ),
         (
-            "export도 try로 부를 수 있다",
+            "export도 모듈 안에서 부를 수 있다",
             "v1의 피호출자는 내부 fn만",
             "try on exports",
         ),
@@ -171,9 +175,11 @@ fn the_language_reference_does_not_deny_what_it_documents() {
             "non-ASCII literals",
         ),
     ] {
-        if !lang.contains(evidence) {
-            continue;
-        }
+        assert!(
+            lang.contains(evidence),
+            "docs/LANGUAGE.md no longer says `{evidence}`, the sentence this row reads as \
+             documenting {what}. Give the row the new wording, or it guards nothing"
+        );
         assert!(
             !lang.contains(denial),
             "docs/LANGUAGE.md documents {what} (it contains `{evidence}`) and also denies it \

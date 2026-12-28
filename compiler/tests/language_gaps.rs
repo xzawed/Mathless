@@ -332,13 +332,10 @@ fn this_file_covers_the_language_md_gap_list() {
     let from = language_md.find(anchor).expect("anchor counted above");
     let rest = &language_md[from..];
     let block = &rest[..rest.find("\n## ").unwrap_or(rest.len())];
-    let bullets = block
-        .lines()
-        .filter(|l| l.trim_start().starts_with("- "))
-        .count();
+    let bullets = block.lines().filter(|l| l.starts_with("| ")).count();
     assert!(
-        bullets >= 5,
-        "the \"아직 아님\" block is down to {bullets} bullets — it was probably truncated, and \
+        bullets >= 15,
+        "the \"아직 아님\" table is down to {bullets} rows — it was probably truncated, and \
          a truncated block is exactly what this test used to miss:\n{block}"
     );
 

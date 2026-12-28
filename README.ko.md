@@ -587,7 +587,8 @@ Mathless/
 | [docs/STATUS.md](docs/STATUS.md) | `main`의 측정된 상태, 열린 결정, 다음 슬라이스 |
 | [docs/HISTORY.md](docs/HISTORY.md) | 날짜별 세션 기록(`§9-N`)의 색인, 최신이 위 — 항목마다 한 줄 스텁이고 본문은 `docs/history/9-N.md`에 있다. 보관소이므로 문서가 인용한 항목만 찾아 읽는다. `docs/history/`에는 ▶ 블록 기록과 2026-09-25에 옮긴 STATUS 절도 있다 |
 | [docs/VISION.md](docs/VISION.md) | Mathless가 왜 존재하고, 성공은 어떤 모습인가 |
-| [docs/LANGUAGE.md](docs/LANGUAGE.md) | 언어: 쓰는 법과 CI가 컴파일하고 호출하는 예제, 컴파일되지 않는 것, 내부 모델 |
+| [docs/LANGUAGE.md](docs/LANGUAGE.md) | 언어, `.mls`를 쓰는 사람용: 주제별 규칙, CI가 컴파일하고 호출하는 예제, 아직 없는 것 |
+| [docs/LANGUAGE_DESIGN.md](docs/LANGUAGE_DESIGN.md) | 언어를 왜 이렇게 정했고 어디로 가려는지, 다른 백엔드가 지켜야 할 것 |
 | [docs/HOST_ABI.md](docs/HOST_ABI.md) | C ABI, 호스트 연동, 생존성 계약 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 보호 목표, 단계, 측정한 프록시 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | MVP → 확장 |

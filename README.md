@@ -605,7 +605,8 @@ Mathless/
 | [docs/STATUS.md](docs/STATUS.md) | Measured state of `main`, open decisions, and the next slice |
 | [docs/HISTORY.md](docs/HISTORY.md) | The index of the dated session log (`§9-N`), newest first — one stub per entry, whose text is in `docs/history/9-N.md`. An archive: look up the entry a document cites, not the whole log. `docs/history/` also holds the ▶ block records and the STATUS sections moved out on 2026-09-25 |
 | [docs/VISION.md](docs/VISION.md) | Why Mathless exists, and what success looks like |
-| [docs/LANGUAGE.md](docs/LANGUAGE.md) | The language: how it is written, with examples that CI compiles and calls, what does not compile, and the internal model |
+| [docs/LANGUAGE.md](docs/LANGUAGE.md) | The language, for whoever writes `.mls`: every rule by subject, with examples that CI compiles and calls, and what is not there yet |
+| [docs/LANGUAGE_DESIGN.md](docs/LANGUAGE_DESIGN.md) | Why the language is the way it is, where it is meant to go, and what another backend has to keep |
 | [docs/HOST_ABI.md](docs/HOST_ABI.md) | The C ABI, host integration, and the liveness contract |
 | [docs/SECURITY.md](docs/SECURITY.md) | Protection goals, stages, and the measured proxies |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | MVP → expansion |

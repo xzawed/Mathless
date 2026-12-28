@@ -32,7 +32,7 @@ fn load(tag: &str, src: &str) -> (common::TempOut, Module) {
 }
 
 /// The complete modules the document shows, each found by a function only it has.
-const EXAMPLES: [&str; 13] = [
+const EXAMPLES: [&str; 14] = [
     "safe_div",
     "check_qty",
     "order_parts",
@@ -41,6 +41,7 @@ const EXAMPLES: [&str; 13] = [
     "clock",
     "left_after",
     "running",
+    "check_hours",
     "stops",
     "last_days",
     "standing",
@@ -1223,6 +1224,88 @@ fn a_leading_operator_joins_a_negative_length_is_empty_and_a_bad_span_fails() {
     let (mut buf, mut needed) = ([7; 2], -1);
     let st = unsafe { sized(-1, buf.as_mut_ptr(), 2, &mut needed) };
     assert_eq!((st, needed, buf), (0, 0, [7; 2]));
+}
+
+/// A list checked whole before anything is computed, and what comes out without
+/// that loop: the overflow of an earlier element, not the refusal of a later one.
+#[test]
+fn the_documented_check_before_computing_decides_which_failure_comes_out() {
+    let example = &example("check_hours");
+    let first = "  for i in 0..len(hours) { try check_hours(hours[i]) }\n";
+    assert_eq!(example.matches(first).count(), 1);
+    type Pays = unsafe extern "C" fn(*const i32, i32, i32, *mut i32, i32, *mut i32) -> i32;
+    for (tag, src, both) in [
+        ("langref_checked", example.clone(), 1),
+        ("langref_unchecked", example.replace(first, ""), -3),
+    ] {
+        let (_out, m) = load(tag, &src);
+        let pays: Pays = unsafe { std::mem::transmute(m.symbol(b"mlx_pays\0").unwrap()) };
+        let call = |hours: [i32; 2], rate: i32| {
+            let (mut buf, mut needed) = ([-1; 2], -1);
+            let status = unsafe { pays(hours.as_ptr(), 2, rate, buf.as_mut_ptr(), 2, &mut needed) };
+            (status, buf)
+        };
+        assert_eq!(call([8, 3], 10_001), (0, [120_012, 45_004]), "{tag}");
+        assert_eq!(
+            call([2, 0], 1_000_000_000).0,
+            -3,
+            "{tag}: 3000000000 is no i32"
+        );
+        assert_eq!(
+            call([1, 0], 1_400_000_000),
+            (0, [2_100_000_000, 0]),
+            "{tag}"
+        );
+        assert_eq!(call([0, 25], 1).0, 1, "{tag}");
+        assert_eq!(call([2, 25], 1_000_000_000).0, both, "{tag}");
+    }
+}
+
+/// The table that says how to write what may leave `i32`, each row as it stands,
+/// and beside it the form the row warns of. The first row is
+/// `a_product_that_is_divided_is_written_as_one_expression`.
+#[test]
+fn the_documented_ways_past_i32_answer_where_the_plain_ones_fail() {
+    let rows = [
+        "if now + now * rate / 100 >= goal",
+        "sum = sum + xs[i] as f64",
+        "let all = a as f64 * b as f64",
+    ];
+    for row in rows {
+        assert!(section().contains(&format!("`{row}`")), "{row}");
+    }
+    let src = format!(
+        "export fn there(now: i32, rate: i32) -> i32! {{\n\
+           let goal = 2000000000 {} {{ return 1 }} return 0 }}\n\
+         export fn there_kept(now: i32, rate: i32) -> i32! {{\n\
+           let goal = 2000000000 let next = now + now * rate / 100\n\
+           if next >= goal {{ return 1 }} return 0 }}\n\
+         export fn summed(a: i32, b: i32) -> i32! {{\n\
+           let mut xs = [a; 2] push(xs, b) let mut sum = 0.0\n\
+           for i in 0..len(xs) {{ {} }} return sum as i32 }}\n\
+         export fn summed_kept(a: i32, b: i32) -> i32! {{\n\
+           let mut xs = [a; 2] push(xs, b) let mut sum = 0\n\
+           for i in 0..len(xs) {{ sum = sum + xs[i] }} return sum }}\n\
+         export fn named(a: i32, b: i32) -> i32! {{\n\
+           {} return trunc(all / 1000.0) as i32 }}\n",
+        rows[0], rows[1], rows[2]
+    );
+    let (_out, m) = load("langref_past_i32", &src);
+    let call = |name: &[u8], a: i32, b: i32| {
+        let f: unsafe extern "C" fn(i32, i32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(m.symbol(name).unwrap()) };
+        let mut v = 7;
+        match unsafe { f(a, b, &mut v) } {
+            0 => Ok(v),
+            status => Err(status),
+        }
+    };
+    let (big, back) = (2_000_000_000, -1_900_000_000);
+    assert_eq!(call(b"mlx_there\0", big, 50), Ok(1));
+    assert_eq!(call(b"mlx_there_kept\0", big, 50), Err(-3));
+    assert_eq!(call(b"mlx_summed\0", big, back), Ok(2_100_000_000));
+    assert_eq!(call(b"mlx_summed_kept\0", big, back), Err(-3));
+    assert_eq!(call(b"mlx_named\0", 100_000, 100_000), Ok(10_000_000));
 }
 
 /// The numbers the section on numbers gives, each from a loaded module.

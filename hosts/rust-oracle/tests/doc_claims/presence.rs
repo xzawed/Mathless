@@ -386,3 +386,50 @@ fn every_document_that_cites_the_output_licence_lists_what_it_covers() {
         }
     }
 }
+
+/// **The Mathless code a README shows is the code of the example it names.**
+///
+/// Why: the front page shows rules out of `examples/` and says what they answer. The examples are
+/// compiled and called; a copy on the front page is not, and nobody would see it drift. A README
+/// may leave a function or a comment out, so each function it shows is looked for on its own. (#424)
+#[test]
+fn the_rules_the_readmes_show_are_those_of_the_examples() {
+    let code = |src: &str| -> String {
+        let lines = src.lines().map(|l| l.split("//").next().unwrap());
+        lines
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut shown = Vec::new();
+    for doc in ["README.md", "README.ko.md"] {
+        let text = read(doc).replace('\r', "");
+        let mut functions = Vec::new();
+        for (at, _) in text.match_indices("```rust\n") {
+            let block = text[at..].split("```").nth(1).unwrap();
+            let block = block.strip_prefix("rust\n").unwrap();
+            // The example is named in the block's first comment or in the text just before it.
+            let until = at + "```rust\n".len() + block.len();
+            let name = text[..until]
+                .rsplit("examples/")
+                .find_map(|rest| rest.split_once(".mls").map(|(n, _)| n))
+                .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                .unwrap_or_else(|| panic!("{doc} shows a rule and names no example:\n{block}"));
+            let example = code(&read(&format!("examples/{name}.mls")));
+            for part in block.split("\n\n").map(code).filter(|p| !p.is_empty()) {
+                assert!(
+                    example.contains(&part),
+                    "{doc} shows this as part of examples/{name}.mls, which has no such code:\n{part}"
+                );
+                functions.push(part);
+            }
+        }
+        shown.push(functions);
+    }
+    assert!(
+        shown[0].len() >= 6,
+        "only {} parts were found",
+        shown[0].len()
+    );
+    assert_eq!(shown[0], shown[1], "the two READMEs show different rules");
+}

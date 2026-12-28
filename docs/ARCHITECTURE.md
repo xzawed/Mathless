@@ -23,7 +23,7 @@
 [배포 모듈 .dll  (⏳ .so/ELF·.mll 컨테이너는 미구현)]
         │  C ABI
         ▼
-[호스트 앱: C ✅ CI 게이트 / Object Pascal(Free Pascal) ✅ CI 게이트 / C++ ✅ 헤더 컴파일만 / C# ⏳ 미검증 / Delphi — 호환 목표, 돌릴 머신 없음]
+[호스트 앱: C ✅ CI 게이트 / Object Pascal(Free Pascal) ✅ CI 게이트 / C++ ✅ 헤더 컴파일만 / C# · Python ⏳ CI 밖에서만 측정(§9-103.5) / Delphi — 호환 목표, 돌릴 머신 없음]
 ```
 
 파일 확장자는 가칭이다. 확정 전.

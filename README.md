@@ -45,6 +45,9 @@ that module over a plain **C ABI**. What you ship is the binary.
 > Mathless is in active development. Phase 1 — the vertical slice from source to a module a real
 > host calls — is complete, and both official hosts, C and Object Pascal, are gated in CI. The
 > surface is small on purpose, and [Honest limits](#honest-limits) says exactly where it stops.
+> Since then the work has gone into the language itself: lists, `for` and `break`, `else`, functions
+> with several results. Each was added after measuring where rules written in Mathless became long
+> or wrong.
 
 ---
 
@@ -257,7 +260,7 @@ compatibility target, but it is not an official host: the real-Delphi gate
 ## Host integration
 
 <p align="center">
-  <img src="docs/assets/abi-hub.svg" width="100%" alt="A Mathless module exports plain C functions. C and C++ hosts bind through the generated header and import library or through LoadLibrary; Object Pascal hosts bind through the generated import unit. C# and other C-FFI hosts use the same boundary but are not verified yet.">
+  <img src="docs/assets/abi-hub.svg" width="100%" alt="A Mathless module exports plain C functions. C and C++ hosts bind through the generated header and import library or through LoadLibrary; Object Pascal hosts bind through the generated import unit. C# and other C-FFI hosts use the same boundary; they are measured outside CI only.">
 </p>
 
 Every module exports the functions you mark `export`, plus two reserved symbols, and nothing
@@ -286,8 +289,9 @@ sequenceDiagram
 
 **Why the fingerprint matters.** Export names stay the same when an interface changes, so a
 module built against a different signature resolves perfectly well — and the call then returns
-a wrong value or crashes. The fingerprint changes when a name, a type, the parameter order, an
-`out` marker or an error code changes; a change to a function *body* does not change it. Both
+a wrong value or crashes. The fingerprint changes when a name (a parameter's too), a type, the
+parameter order, an `out` marker, an error code or an `export const` changes; a change to a rule
+inside a function *body* does not change it. Both
 reference C hosts refuse a drifted module (measured). A third-party host gets this protection
 only if it makes the same check.
 
@@ -318,7 +322,7 @@ Every row below is copied from a header `mlc` generated from the [examples](exam
 | `0` | `ML_ST_OK` | Success | **Yes** |
 | `> 0` | `ML_<MODULE>_ERR_<NAME>` | Your own `error NAME = N`, raised by `fail NAME` | No |
 | `-1` | `ML_ST_INSUFFICIENT_BUFFER` | The host's buffer is too small; `*ml_needed` holds the exact size; nothing was written | No |
-| `-2` | `ML_ST_INDEX_OUT_OF_RANGE` | An array index, or an end of `xs[from..to]`, was out of bounds | No |
+| `-2` | `ML_ST_INDEX_OUT_OF_RANGE` | An array index, or an end of `xs[from..to]` or `byte_slice`, was out of bounds; also arrays of different lengths given to `positions_desc`, and a number `fixed` cannot write | No |
 | `-3` | `ML_ST_OVERFLOW` | An `i32` overflow, or an `f64 as i32` with no value, inside a `-> T!` function | No |
 | `-4` | `ML_ST_OUT_OF_MEMORY` | There was no memory for a list the module makes for itself; a larger buffer does not help | No |
 
@@ -330,7 +334,8 @@ the reference for every reserved code.
 
 ### Strings and arrays: the caller allocates
 
-The module allocates nothing for the host to free, and never owns host memory. When a function returns a string or an
+The module allocates nothing for the host to free, and never owns host memory. Lists a rule makes
+for itself live in the process heap and are given back before the call returns. When a function returns a string or an
 array, the host passes a buffer and its capacity; if that is too small, the call fails and says
 exactly how much to allocate.
 
@@ -380,6 +385,32 @@ Called from C, `mlx_unit_price(100.0, 4, &unit)` returns `0` with `unit = 25.00`
 `mlx_unit_price(100.0, 0, &unit)` returns `1`, which is `ML_QUOTE_ERR_E_BAD_QTY` (measured).
 Neither helper reaches the export table.
 
+Rules over whole lists read the same way. This is the core of
+[`examples/picking.mls`](examples/picking.mls): orders are filled from one stock, the most urgent
+first, each whole or not at all.
+
+```rust
+fn filled(stock: [i32], items: [i32], wanted: [i32], urgency: [i32]) -> [bool]! {
+  try check_orders(stock, items, wanted, urgency)
+  let order = positions_desc(urgency)
+  let mut left = stock
+  let mut done = [false; len(items)]
+  for place in 0..len(order) {
+    let at = order[place]
+    let item = items[at]
+    if left[item] >= wanted[at] {
+      left[item] = left[item] - wanted[at]
+      done[at] = true
+    }
+  }
+  return done
+}
+```
+
+With 5 and 2 pieces in stock, and orders for 3 of the first, 3 of the first and 2 of the second item
+with urgencies 1, 9 and 5, the export that calls it answers `false`, `true`, `true` (measured): the
+second order goes first and leaves too little for the first.
+
 | Area | What compiles today |
 |---|---|
 | **Types** | `f64`, `bool`, `i32`, `string`, and arrays `[i32]`, `[f64]`, `[bool]` |
@@ -419,7 +450,7 @@ push to `main`, CI runs `fmt`, `clippy` and the test suite on two jobs: `windows
 | Object Pascal host, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | the `.pas` unit, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
 | Every generated `.pas` compiles (Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
 | Delphi, real `dcc64` (through `bds.exe -b`) — a compatibility target, not an official host | the `.pas` unit | `MATHLESS_GATE_DELPHI` | **nowhere now** — last passed 2026-09-26 |
-| C# | — | — | not verified yet |
+| C++, C# and Python — not official hosts | the `.h` and `.lib`; P/Invoke; `ctypes` | none | **outside CI** — last run 2026-12-28 |
 
 - **Acceptance A, B, C and D all pass.** It compiles, the oracle calls it, the export and size
   proxies hold, and a real C host loads the same module. Both C hosts check the module's
@@ -428,6 +459,11 @@ push to `main`, CI runs `fmt`, `clippy` and the test suite on two jobs: `windows
   Pascal, and each has a required CI gate: `MATHLESS_GATE_D` for C, `MATHLESS_GATE_FPC_HOST` for
   Object Pascal. Delphi was the second official host until 2026-12-07. It was replaced because
   nothing could verify it any more.
+- **C++, C# and Python call the same modules, but only outside CI.** A separate private repository
+  holds hosts in C, C++, C#, Free Pascal and Python. Each makes the same 21,500 calls to 43 exports
+  in 17 modules, and no answer differs from a reference written apart from the `.mls`. It is a
+  measurement and not a gate: no pull request runs it. In CI, C++ is checked only as far as compiling
+  the generated header, and `mlc` generates no binding for C# or Python.
 - **The module is small.** The stripped `no_std` build of `discount` is about 9.0–9.5 KB; the
   exact byte count depends on the machine's linker, so [docs/SECURITY.md](docs/SECURITY.md)
   keeps the measurements. It exports only the functions you declare plus the reserved symbols
@@ -471,8 +507,8 @@ and every measured proxy.
 - **Windows x64 for now.** A Linux `.so` target is a decision we have not taken yet, rather than
   an oversight.
 - **The surface is small on purpose.** [docs/LANGUAGE.md](docs/LANGUAGE.md) lists exactly what
-  compiles today, and what does not. Structs, callbacks and host functions the module can call
-  are not implemented.
+  compiles today, and what does not. Structs, 64-bit integers, callbacks and host functions the
+  module can call are not implemented.
 - **A call into a module may not return.** A `while` loop can run forever, and nothing across the
   C ABI can time it out or cancel it. Treat modules as trusted code, and call them on a worker
   thread if your host has to stay responsive.
@@ -538,8 +574,8 @@ obfuscation are later stages (P1 and P2) and are not implemented. See [Protectio
 Any host that can call a C function can bind to the module, because the C ABI is the boundary.
 What is **verified** is narrower and is listed under [Status](#status). The two official hosts are
 both gated in CI: C (two ways) and Object Pascal (Free Pascal). Delphi is a compatibility target.
-A local gate verified it until 2026-09-26, and no machine runs that gate now. C# is not verified
-yet.
+A local gate verified it until 2026-09-26, and no machine runs that gate now. C++, C# and Python
+hosts call the same modules outside CI; `mlc` generates no binding for C# or Python.
 
 </details>
 
@@ -569,7 +605,7 @@ Mathless/
 | [docs/STATUS.md](docs/STATUS.md) | Measured state of `main`, open decisions, and the next slice |
 | [docs/HISTORY.md](docs/HISTORY.md) | The index of the dated session log (`§9-N`), newest first — one stub per entry, whose text is in `docs/history/9-N.md`. An archive: look up the entry a document cites, not the whole log. `docs/history/` also holds the ▶ block records and the STATUS sections moved out on 2026-09-25 |
 | [docs/VISION.md](docs/VISION.md) | Why Mathless exists, and what success looks like |
-| [docs/LANGUAGE.md](docs/LANGUAGE.md) | Surface syntax vs the internal model |
+| [docs/LANGUAGE.md](docs/LANGUAGE.md) | The language: how it is written, with examples that CI compiles and calls, what does not compile, and the internal model |
 | [docs/HOST_ABI.md](docs/HOST_ABI.md) | The C ABI, host integration, and the liveness contract |
 | [docs/SECURITY.md](docs/SECURITY.md) | Protection goals, stages, and the measured proxies |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | MVP → expansion |

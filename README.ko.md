@@ -43,7 +43,9 @@
 > [!NOTE]
 > Mathless는 개발 중입니다. Phase 1 — 소스에서 실제 호스트가 호출하는 모듈까지 잇는 수직
 > 슬라이스 — 은 끝났고, 공식 호스트 둘(C, Object Pascal)이 모두 CI에서 게이트됩니다. 표면 문법은 일부러
-> 작게 두었으며, 어디서 멈추는지는 [정직한 한계](#정직한-한계)에 그대로 적었습니다.
+> 작게 두었으며, 어디서 멈추는지는 [정직한 한계](#정직한-한계)에 그대로 적었습니다. 그 뒤의 작업은
+> 언어 자체에 들어갔습니다. 목록, `for`와 `break`, `else`, 결과가 여럿인 함수입니다. 모두 Mathless로 쓴
+> 규칙이 어디서 길어지거나 틀리는지를 먼저 재고 더했습니다.
 
 ---
 
@@ -252,7 +254,7 @@ end.
 ## 호스트 연동
 
 <p align="center">
-  <img src="docs/assets/abi-hub.svg" width="100%" alt="Mathless 모듈은 평범한 C 함수를 export합니다. C·C++ 호스트는 생성 헤더와 임포트 라이브러리, 또는 LoadLibrary로 결합하고, Object Pascal 호스트는 생성 import unit으로 결합합니다. C#과 다른 C-FFI 호스트도 같은 경계를 쓰지만 아직 검증되지 않았습니다.">
+  <img src="docs/assets/abi-hub.svg" width="100%" alt="Mathless 모듈은 평범한 C 함수를 export합니다. C·C++ 호스트는 생성 헤더와 임포트 라이브러리, 또는 LoadLibrary로 결합하고, Object Pascal 호스트는 생성 import unit으로 결합합니다. C#과 다른 C-FFI 호스트도 같은 경계를 쓰며, CI 밖에서만 측정했습니다.">
 </p>
 
 모든 모듈은 `export`를 붙인 함수와 예약 심볼 둘을 export하고, 그 밖에는 아무것도 export하지 않습니다.
@@ -280,8 +282,8 @@ sequenceDiagram
 ```
 
 **지문이 왜 중요한가.** 인터페이스가 바뀌어도 export 이름은 그대로라서, 다른 시그니처로 빌드된
-모듈도 심볼은 멀쩡히 해석됩니다 — 그리고 호출은 틀린 값을 돌려주거나 죽습니다. 지문은 이름·타입·
-파라미터 순서·`out` 표식·에러 코드가 바뀌면 바뀌고, 함수 *본문*만 바뀌면 바뀌지 않습니다. 참조 C
+모듈도 심볼은 멀쩡히 해석됩니다 — 그리고 호출은 틀린 값을 돌려주거나 죽습니다. 지문은 이름(파라미터 이름도)·타입·
+파라미터 순서·`out` 표식·에러 코드·`export const`가 바뀌면 바뀌고, 함수 *본문*의 규칙만 바뀌면 바뀌지 않습니다. 참조 C
 호스트 둘은 드리프트한 모듈을 거부합니다(실측). 서드파티 호스트는 같은 검사를 할 때만 이 보호를
 받습니다.
 
@@ -312,7 +314,7 @@ sequenceDiagram
 | `0` | `ML_ST_OK` | 성공 | **예** |
 | `> 0` | `ML_<MODULE>_ERR_<NAME>` | 직접 선언한 `error NAME = N`을 `fail NAME`으로 낸 것 | 아니오 |
 | `-1` | `ML_ST_INSUFFICIENT_BUFFER` | 호스트 버퍼가 작습니다. `*ml_needed`에 정확한 크기가 들어 있고, 아무것도 쓰지 않았습니다 | 아니오 |
-| `-2` | `ML_ST_INDEX_OUT_OF_RANGE` | 배열 인덱스나 `xs[from..to]`의 끝이 범위를 벗어났습니다 | 아니오 |
+| `-2` | `ML_ST_INDEX_OUT_OF_RANGE` | 배열 인덱스나 `xs[from..to]` · `byte_slice`의 끝이 범위를 벗어났습니다. `positions_desc`에 준 배열의 길이가 다르거나, `fixed`가 적을 수 없는 수일 때도 같습니다 | 아니오 |
 | `-3` | `ML_ST_OVERFLOW` | `-> T!` 함수 안에서 `i32`가 넘쳤거나, 값이 없는 `f64 as i32`입니다 | 아니오 |
 | `-4` | `ML_ST_OUT_OF_MEMORY` | 모듈이 안에서 쓸 목록의 메모리가 없습니다. 버퍼를 늘려도 같습니다 | 아니오 |
 
@@ -323,7 +325,8 @@ sequenceDiagram
 
 ### 문자열과 배열: 버퍼는 호출자가 할당한다
 
-모듈은 호스트가 해제할 것을 할당하지 않고, 호스트 메모리를 소유하지 않습니다. 문자열이나 배열을 반환하는 함수에는 호스트가
+모듈은 호스트가 해제할 것을 할당하지 않고, 호스트 메모리를 소유하지 않습니다. 규칙이 안에서 쓰려고
+만든 목록은 프로세스 힙에 있다가 호출이 끝나기 전에 돌려줍니다. 문자열이나 배열을 반환하는 함수에는 호스트가
 버퍼와 그 용량을 넘깁니다. 용량이 모자라면 호출은 실패하고, 얼마를 할당해야 하는지 정확히 알려 줍니다.
 
 ```mermaid
@@ -371,6 +374,32 @@ C에서 부르면 `mlx_unit_price(100.0, 4, &unit)`은 `unit = 25.00`과 함께 
 `mlx_unit_price(100.0, 0, &unit)`은 `ML_QUOTE_ERR_E_BAD_QTY`인 `1`을 돌려줍니다(실측). 두 헬퍼는
 export 표에 나타나지 않습니다.
 
+목록 전체를 다루는 규칙도 같은 방식으로 씁니다. 아래는
+[`examples/picking.mls`](examples/picking.mls)의 핵심입니다. 주문을 급한 것부터 한 재고에서 채우고,
+주문마다 전부 채우거나 하나도 채우지 않습니다.
+
+```rust
+fn filled(stock: [i32], items: [i32], wanted: [i32], urgency: [i32]) -> [bool]! {
+  try check_orders(stock, items, wanted, urgency)
+  let order = positions_desc(urgency)
+  let mut left = stock
+  let mut done = [false; len(items)]
+  for place in 0..len(order) {
+    let at = order[place]
+    let item = items[at]
+    if left[item] >= wanted[at] {
+      left[item] = left[item] - wanted[at]
+      done[at] = true
+    }
+  }
+  return done
+}
+```
+
+재고가 5개와 2개이고, 첫째 물건 3개 · 첫째 물건 3개 · 둘째 물건 2개의 주문이 급한 정도 1, 9, 5로 오면,
+이것을 부르는 export는 `false`, `true`, `true`를 돌려줍니다(실측). 둘째 주문이 먼저 채워져 첫째 주문에는
+모자랍니다.
+
 | 영역 | 오늘 컴파일되는 것 |
 |---|---|
 | **타입** | `f64`, `bool`, `i32`, `string`, 그리고 배열 `[i32]`, `[f64]`, `[bool]` |
@@ -409,7 +438,7 @@ export 표에 나타나지 않습니다.
 | Object Pascal 호스트, Free Pascal — [`hosts/delphi-host`](hosts/delphi-host/README.md) | `.pas` 유닛, x64 | `MATHLESS_GATE_FPC_HOST` | CI |
 | 생성된 `.pas` 전부 컴파일(Free Pascal) | — | `MATHLESS_GATE_FPC` | CI |
 | Delphi, 진짜 `dcc64`(`bds.exe -b` 경유) — 호환 목표, 공식 호스트 아님 | `.pas` 유닛 | `MATHLESS_GATE_DELPHI` | **지금은 없음** — 마지막 통과 2026-09-26 |
-| C# | — | — | 아직 검증하지 않음 |
+| C++, C#, Python — 공식 호스트 아님 | `.h`와 `.lib` / P/Invoke / `ctypes` | 없음 | **CI 밖** — 마지막 실행 2026-12-28 |
 
 - **수용 A, B, C, D가 모두 통과합니다.** 컴파일되고, 오라클이 호출하고, export·크기 프록시가 유지되고,
   실제 C 호스트가 같은 모듈을 로드합니다. 두 C 호스트는 먼저 모듈의 인터페이스 지문을 확인하고
@@ -418,6 +447,11 @@ export 표에 나타나지 않습니다.
   각각 CI가 require로 거는 게이트가 있습니다(C는 `MATHLESS_GATE_D`, Object Pascal은
   `MATHLESS_GATE_FPC_HOST`). Delphi는 2026-12-07까지 두 번째 공식 호스트였고, 검증할 수단이 사라져
   바뀌었습니다.
+- **C++, C#, Python도 같은 모듈을 부르지만, CI 밖에서만 확인했습니다.** 별도의 비공개 저장소에 C, C++,
+  C#, Free Pascal, Python 호스트가 있습니다. 저마다 모듈 17개의 export 43개를 똑같이 21,500번 부르고,
+  `.mls`와 따로 쓴 기준 구현과 다른 답은 없습니다. 이것은 측정이지 게이트가 아닙니다. PR마다 돌지
+  않습니다. CI가 C++에 대해 보는 것은 생성 헤더의 컴파일까지이고, `mlc`는 C#과 Python용 바인딩을
+  만들지 않습니다.
 - **모듈은 작습니다.** `discount`의 strip된 `no_std` 빌드는 약 9.0–9.5 KB입니다. 정확한 바이트 수는
   머신의 링커에 따라 달라서 측정값은 [docs/SECURITY.md](docs/SECURITY.md)가 보관합니다. 모듈은 선언한
   함수와 ABI가 정한 예약 심볼만 export하며, 자체 PE 리더에만 기대지 않도록 `dumpbin /exports`로
@@ -457,8 +491,8 @@ export 표에 나타나지 않습니다.
 
 - **지금은 Windows x64뿐입니다.** Linux `.so` 대상은 빠뜨린 것이 아니라 아직 내리지 않은 결정입니다.
 - **표면 문법은 일부러 작습니다.** 오늘 무엇이 컴파일되고 무엇이 안 되는지는
-  [docs/LANGUAGE.md](docs/LANGUAGE.md)에 정확히 있습니다. 구조체, 콜백, 모듈이 부를 수 있는 호스트
-  함수는 구현되지 않았습니다.
+  [docs/LANGUAGE.md](docs/LANGUAGE.md)에 정확히 있습니다. 구조체, 64비트 정수, 콜백, 모듈이 부를 수
+  있는 호스트 함수는 구현되지 않았습니다.
 - **모듈 호출은 돌아오지 않을 수 있습니다.** `while` 루프는 영원히 돌 수 있고, C ABI 너머에서는
   그것을 시간 제한하거나 취소할 수단이 없습니다. 모듈을 신뢰하는 코드로 다루고, 호스트가 응답성을
   유지해야 한다면 작업 스레드에서 호출하세요.
@@ -522,7 +556,8 @@ import하는 Microsoft Visual C++ 런타임이 필요합니다 — [정직한 �
 C 함수를 부를 수 있는 호스트라면 어느 것이든 모듈에 결합할 수 있습니다. 경계가 C ABI이기 때문입니다.
 **검증된** 범위는 그보다 좁고 [검증 현황](#검증-현황)에 있습니다: 공식 호스트 둘 — C(두 가지 방식)와
 Object Pascal(Free Pascal) — 이 CI에서 게이트됩니다. Delphi는 호환 목표로, 2026-09-26까지 로컬
-게이트로 검증했고 지금은 그 게이트를 돌릴 머신이 없습니다. C#은 아직 검증하지 않았습니다.
+게이트로 검증했고 지금은 그 게이트를 돌릴 머신이 없습니다. C++, C#, Python 호스트는 CI 밖에서만
+같은 모듈을 부르며, `mlc`는 C#과 Python용 바인딩을 만들지 않습니다.
 
 </details>
 
@@ -552,7 +587,7 @@ Mathless/
 | [docs/STATUS.md](docs/STATUS.md) | `main`의 측정된 상태, 열린 결정, 다음 슬라이스 |
 | [docs/HISTORY.md](docs/HISTORY.md) | 날짜별 세션 기록(`§9-N`)의 색인, 최신이 위 — 항목마다 한 줄 스텁이고 본문은 `docs/history/9-N.md`에 있다. 보관소이므로 문서가 인용한 항목만 찾아 읽는다. `docs/history/`에는 ▶ 블록 기록과 2026-09-25에 옮긴 STATUS 절도 있다 |
 | [docs/VISION.md](docs/VISION.md) | Mathless가 왜 존재하고, 성공은 어떤 모습인가 |
-| [docs/LANGUAGE.md](docs/LANGUAGE.md) | 표면 문법과 내부 모델 |
+| [docs/LANGUAGE.md](docs/LANGUAGE.md) | 언어: 쓰는 법과 CI가 컴파일하고 호출하는 예제, 컴파일되지 않는 것, 내부 모델 |
 | [docs/HOST_ABI.md](docs/HOST_ABI.md) | C ABI, 호스트 연동, 생존성 계약 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 보호 목표, 단계, 측정한 프록시 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | MVP → 확장 |

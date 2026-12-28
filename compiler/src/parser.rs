@@ -209,9 +209,15 @@ const MAX_NESTING: u32 = 64;
 /// `compile_to_ir` dies at 200. The killer is the typechecker, and codegen walks the same
 /// shape right behind it.
 ///
-/// 64 is under half the measured cliff and far above anything hand-written — the deepest
-/// expression in `examples/` is 4. It is checked ITERATIVELY (see `tree_depth`), because a
-/// recursive depth check would be the very thing it is guarding against.
+/// **The cliff moves as the passes grow, and it has passed this limit once**: on the main
+/// thread's 1 MiB a debug build came to die at 48 to 58 levels. The CLI therefore brings its own
+/// stack (`STACK` in `main.rs`), and `the_cli_builds_the_deepest_program_it_accepts` builds one
+/// program of each shape at this depth. A caller of the library needs a thread that can do the
+/// same: 2 MiB, Rust's default for a new thread, is enough for the tests.
+///
+/// 64 is far above anything hand-written — the deepest expression in `examples/` is 4. It is
+/// checked ITERATIVELY (see `tree_depth`), because a recursive depth check would be the very
+/// thing it is guarding against.
 const MAX_TREE_DEPTH: u32 = 64;
 
 /// What both limits say about a chain, which looks flat to its author. Parentheses are the
@@ -269,7 +275,21 @@ impl Parser {
     /// So the level is charged when the node is created and released when the whole expression
     /// is (see [`Parser::parse_expr`]), which keeps the tree bounded during construction and
     /// not merely checked afterwards.
-    fn wrap(&mut self, op: BinOp, lhs: Expr, rhs: Expr) -> Result<Expr, ParseError> {
+    ///
+    /// **The two sides stand beside each other, so the deeper one counts and the other does
+    /// not.** `start` is the counter before `lhs`; `rhs` is parsed from there, and the node goes
+    /// on top of whichever side went further. Adding the two up charged every node of the
+    /// expression: 32 pieces of `n as string` were 65 levels, and their tree has 34.
+    fn wrap(
+        &mut self,
+        op: BinOp,
+        lhs: Expr,
+        start: u32,
+        parse_rhs: fn(&mut Self) -> Result<Expr, ParseError>,
+    ) -> Result<Expr, ParseError> {
+        let after_lhs = std::mem::replace(&mut self.depth, start);
+        let rhs = parse_rhs(self)?;
+        self.depth = self.depth.max(after_lhs);
         self.enter()?;
         Ok(Expr::Binary {
             op,
@@ -1521,9 +1541,9 @@ impl Parser {
         //
         // It releases the WHOLE expression's budget, not one level. The precedence chain below
         // does not recurse into itself — that much of the old comment was true — but it does
-        // build, and every node it builds charges `enter()` through `wrap` and keeps that
-        // charge for as long as the expression is under construction. Restoring the saved
-        // depth is what hands the budget back to the next sibling expression.
+        // build, and the levels of what it has built stay charged through `wrap` for as long as
+        // the expression is under construction. Restoring the saved depth is what hands the
+        // budget back to the next sibling expression.
         self.enter()?;
         let outer = self.depth - 1;
         let e = self.parse_or();
@@ -1533,11 +1553,11 @@ impl Parser {
 
     /// `or := and ('||' and)*` — the loosest binding level.
     fn parse_or(&mut self) -> Result<Expr, ParseError> {
+        let start = self.depth;
         let mut lhs = self.parse_and()?;
         while self.peek() == &Token::OrOr {
             self.pos += 1;
-            let rhs = self.parse_and()?;
-            lhs = self.wrap(BinOp::Or, lhs, rhs)?;
+            lhs = self.wrap(BinOp::Or, lhs, start, Self::parse_and)?;
         }
         Ok(lhs)
     }
@@ -1545,16 +1565,17 @@ impl Parser {
     /// `and := compare ('&&' compare)*` — tighter than `||`, looser than comparison, as in
     /// every C-family language (D15, SPEC-logical-ops DP-B4).
     fn parse_and(&mut self) -> Result<Expr, ParseError> {
+        let start = self.depth;
         let mut lhs = self.parse_compare()?;
         while self.peek() == &Token::AndAnd {
             self.pos += 1;
-            let rhs = self.parse_compare()?;
-            lhs = self.wrap(BinOp::And, lhs, rhs)?;
+            lhs = self.wrap(BinOp::And, lhs, start, Self::parse_compare)?;
         }
         Ok(lhs)
     }
 
     fn parse_compare(&mut self) -> Result<Expr, ParseError> {
+        let start = self.depth;
         let mut lhs = self.parse_add()?;
         loop {
             let op = match self.peek() {
@@ -1567,13 +1588,13 @@ impl Parser {
                 _ => break,
             };
             self.pos += 1;
-            let rhs = self.parse_add()?;
-            lhs = self.wrap(op, lhs, rhs)?;
+            lhs = self.wrap(op, lhs, start, Self::parse_add)?;
         }
         Ok(lhs)
     }
 
     fn parse_add(&mut self) -> Result<Expr, ParseError> {
+        let start = self.depth;
         let mut lhs = self.parse_mul()?;
         loop {
             let op = match self.peek() {
@@ -1582,8 +1603,7 @@ impl Parser {
                 _ => break,
             };
             self.pos += 1;
-            let rhs = self.parse_mul()?;
-            lhs = self.wrap(op, lhs, rhs)?;
+            lhs = self.wrap(op, lhs, start, Self::parse_mul)?;
         }
         Ok(lhs)
     }
@@ -1628,6 +1648,7 @@ impl Parser {
     }
 
     fn parse_mul(&mut self) -> Result<Expr, ParseError> {
+        let start = self.depth;
         let mut lhs = self.parse_cast()?;
         loop {
             let op = match self.peek() {
@@ -1637,8 +1658,7 @@ impl Parser {
                 _ => break,
             };
             self.pos += 1;
-            let rhs = self.parse_cast()?;
-            lhs = self.wrap(op, lhs, rhs)?;
+            lhs = self.wrap(op, lhs, start, Self::parse_cast)?;
         }
         Ok(lhs)
     }

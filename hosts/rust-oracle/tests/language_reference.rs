@@ -1043,8 +1043,8 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
 
     // A receipt line with three grouped amounts reached this limit (2026-12-25).
     let joined = |piece: &str, n: usize| vec![piece; n].join(" + ");
-    // The document gives one budget and three prices; read them, then check that they predict
-    // the compiler at every depth. Two earlier wordings each missed one combination.
+    // The document gives one budget and what a piece costs; read them, then check that they
+    // predict the compiler at every depth. Two earlier wordings each missed one combination.
     let price = |before: &str| -> usize {
         let section = section();
         let at = section
@@ -1057,8 +1057,7 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
         digits.parse().unwrap()
     };
     let budget = price("한도는 ");
-    let plain = price("이름이나 리터럴 조각이 ");
-    let cast = price("`이름 as string` 조각이 ");
+    let plain = price("조각이 하나에 ");
     let level = price("감싼 `if` 한 겹이 ");
     let own = "fn told(n: i32) -> string { return n as string }\n\
                fn part(a: i32, b: i32) -> string! { return byte_slice(\"abc\", a, b) }\n";
@@ -1068,49 +1067,31 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
         let last = if ifs > 0 { "return \"z\" " } else { "" };
         format!("{own}export fn f(n: i32) -> string! {{ {open}return {e} {close}{last}}}")
     };
+    // What stands inside a piece is paid for once in the whole chain, by the deepest piece.
+    // Authors asked for this when they first used `grouped`, and one asked again, three times,
+    // about functions of its own (2026-12-25, 2026-12-26).
+    let near = price("이름을 받는 함수 호출이면 ");
+    let far = price("고르는 값 `if`면 ");
     for ifs in 0..4 {
-        for (piece, each) in [("\"a\"", plain), ("n as string", cast)] {
-            let most = (budget - ifs * level) / each;
-            ok(&nested(ifs, &joined(piece, most)));
-            refused(&nested(ifs, &joined(piece, most + 1)));
-        }
-        let rest = budget - ifs * level - cast;
-        let mixed = |n: usize| format!("{} + n as string", joined("\"a\"", n));
-        ok(&nested(ifs, &mixed(rest / plain)));
-        refused(&nested(ifs, &mixed(rest / plain + 1)));
-    }
-    // A call is a plain piece, and its argument is paid for once in the whole chain. Two authors
-    // asked for this when they first used `grouped` (2026-12-25), and one asked again, three
-    // times, about functions of its own (2026-12-26).
-    let call = price("부르는 조각도 ");
-    let name = price("한 번 더 든다: 이름이면 ");
-    let converted = price("칸, `n as f64`면 ");
-    for ifs in [0, 2] {
-        for (piece, argument) in [
-            ("grouped(1.5, 0)", name),
-            ("fixed(1.5, 1)", name),
-            ("byte_slice(\"ab\", 0, 1)", name),
-            ("grouped(n as f64, 0)", converted),
-            ("told(n)", name),
-            ("try part(n, n)", name),
+        for (piece, inside) in [
+            ("\"a\"", 0),
+            ("n as string", near),
+            ("grouped(1.5, 0)", near),
+            ("fixed(1.5, 1)", near),
+            ("byte_slice(\"ab\", 0, 1)", near),
+            ("told(n)", near),
+            ("try part(n, n)", near),
+            ("grouped(n as f64, 0)", far),
+            ("if n > 0 { \"a\" } else { \"b\" }", far),
         ] {
-            let most = (budget - ifs * level - argument) / call;
+            let most = (budget - ifs * level - inside) / plain;
             ok(&nested(ifs, &joined(piece, most)));
             refused(&nested(ifs, &joined(piece, most + 1)));
+            // One such piece costs the chain as much as all of them.
+            let first = |n: usize| format!("{piece} + {}", joined("\"a\"", n - 1));
+            ok(&nested(ifs, &first(most)));
+            refused(&nested(ifs, &first(most + 1)));
         }
-    }
-    let chosen = price("값 `if`로 고르는 조각은 ");
-    let condition = price("한 번 더 든다: `n > 0`이면 ");
-    for ifs in [0, 2] {
-        let most = (budget - ifs * level - condition) / chosen;
-        let piece = "if n > 0 { \"a\" } else { \"b\" }";
-        ok(&nested(ifs, &joined(piece, most)));
-        refused(&nested(ifs, &joined(piece, most + 1)));
-        // The odd one out: plain pieces up to the last level, and one more.
-        let rest = budget - ifs * level - condition - chosen;
-        let mixed = |n: usize| format!("{} + {piece}", joined("\"a\"", n));
-        ok(&nested(ifs, &mixed(rest / plain)));
-        refused(&nested(ifs, &mixed(rest / plain + 1)));
     }
     // Each `else if` is a level, as an `if` around the `return` is.
     for links in 0..4 {
@@ -1125,7 +1106,8 @@ fn the_notation_the_section_describes_is_what_the_compiler_accepts() {
             assert_eq!(mlc::compile_to_ir(&src).is_ok(), fits, "{links} {n}");
         }
     }
-    let half = joined("n as string", budget / cast);
+    // The `+` between the halves is a level of its own.
+    let half = joined("n as string", budget - near - 1);
     ok(&nested(0, &format!("({half}) + ({half})")));
 }
 

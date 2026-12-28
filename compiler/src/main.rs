@@ -27,9 +27,24 @@ enum Failure {
     Build(String),
 }
 
+/// The stack the compiler runs on. The main thread's is 1 MiB on Windows, and there a debug
+/// build died without a message on programs inside the parser's depth limit
+/// (`the_cli_builds_the_deepest_program_it_accepts`). It is reserved, not used, until a pass
+/// goes that deep.
+const STACK: usize = 16 * 1024 * 1024;
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    let compiler = std::thread::Builder::new()
+        .name("mlc".to_string())
+        .stack_size(STACK)
+        .spawn(|| run(&std::env::args().skip(1).collect::<Vec<String>>()));
+    let done = match compiler {
+        Ok(thread) => thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(e) => Err(Failure::Build(format!("cannot start the compiler: {e}"))),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Invocation(msg)) => {
             eprintln!("mlc: {msg}");

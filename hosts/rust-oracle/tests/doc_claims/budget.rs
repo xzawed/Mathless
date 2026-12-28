@@ -44,6 +44,31 @@ fn the_slice_index_is_one_table_and_lists_every_spec() {
     }
 }
 
+/// **An author of `.mls` reads the whole language in one Read.**
+///
+/// Why: it had grown to 64 KB, with goals, plans, backend notes and dated corrections between
+/// the rules; five authors each named a part of that as in their way. (#425)
+#[test]
+fn the_language_reference_fits_in_one_read_and_holds_rules_only() {
+    let text = read("docs/LANGUAGE.md").replace('\r', "");
+    assert!(
+        text.len() <= 45_000,
+        "docs/LANGUAGE.md is {} bytes, over 45,000. A reason, a goal or a measurement belongs \
+         in LANGUAGE_DESIGN.md or the SPEC",
+        text.len()
+    );
+    for (i, line) in text.lines().enumerate() {
+        for word in ["2026-", "2027-", "SPEC-", "DP-", "§"] {
+            assert!(
+                !line.contains(word),
+                "docs/LANGUAGE.md:{} has `{word}`: dates and decision numbers are the history of \
+                 a rule. Put them in LANGUAGE_DESIGN.md or the SPEC",
+                i + 1
+            );
+        }
+    }
+}
+
 /// **The "여기서 시작한다" block has to be somewhere a session can start.**
 ///
 /// Why: it had grown to 759 lines of dated entries — a log under a heading that says start
@@ -551,7 +576,6 @@ fn live_documents_do_not_accumulate_correction_notes() {
         ("docs/DECISIONS.md", 5),
         ("docs/GLOSSARY.md", 1),
         ("docs/HOST_ABI.md", 5),
-        ("docs/LANGUAGE.md", 4),
         ("docs/OPEN_QUESTIONS.md", 9),
         ("docs/phase1/SPEC.md", 1),
         ("docs/phase1/WBS.md", 3),
